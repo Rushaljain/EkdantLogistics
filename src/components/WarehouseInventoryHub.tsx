@@ -45,6 +45,7 @@ import {
   formatToDDMMYYYY,
   getDerivedInventoryMovements,
   deleteMovementLog,
+  recordMovementLog,
   hydrateInventoryFromSupabase,
   toExactWeight,
   getShortfallStatusForMonth,
@@ -2296,7 +2297,7 @@ export function WarehouseInventoryHub({
                                     // Generate chronological tracks for this invoice
                                     const tracks: {
                                       id: string;
-                                      type: 'INWARD' | 'SPLIT_INTAKE' | 'DISPATCH' | 'UNIT_DISPATCH' | 'TRANSFER' | 'SHORTFALL' | 'SHORTFILL';
+                                      type: 'INWARD' | 'SPLIT_INTAKE' | 'DISPATCH' | 'UNIT_DISPATCH' | 'TRANSFER' | 'SHORTFALL' | 'SHORTFILL' | 'INWARD_EDIT' | 'FLOOR_STOCK';
                                       date: string;
                                       timestamp: number;
                                       pallets: number;
@@ -2308,6 +2309,7 @@ export function WarehouseInventoryHub({
                                       remainingBalPlt: number;
                                       remainingBalBat: number;
                                       remarks?: string;
+                                      operator?: string;
                                       rawRecord?: any;
                                     }[] = [];
 
@@ -2317,17 +2319,21 @@ export function WarehouseInventoryHub({
 
                                     invMovements.forEach((m) => {
                                       const isTransfer = (m.remarks || '').toLowerCase().includes('transfer') || (m.modelDescription || '').toLowerCase().includes('transfer');
-                                      const isUnitDispatch = (m.remarks || '').toLowerCase().includes('units mode') || (m.remarks || '').toLowerCase().includes('floor stock');
+                                      const isFloorStock = (m.remarks || '').toLowerCase().includes('floor stock staged') || (m.remarks || '').toLowerCase().includes('floor stock selected') || (m.modelDescription || '').toLowerCase().includes('floor stock');
+                                      const isUnitDispatch = (m.remarks || '').toLowerCase().includes('units mode') || (m.remarks || '').toLowerCase().includes('units mode dispatch');
                                       const isShortfall = (m.modelDescription || '').toLowerCase().includes('shortfall') || (m.remarks || '').toLowerCase().includes('shortfall');
                                       const isShortfill = (m.modelDescription || '').toLowerCase().includes('shortfill') || (m.remarks || '').toLowerCase().includes('shortfill');
+                                      const isEdit = (m.modelDescription || '').toLowerCase().includes('inward edited') || (m.remarks || '').toLowerCase().includes('inward edited');
                                       const isSplitIntake = (m.modelDescription || '').toLowerCase().includes('split intake') || (m.remarks || '').toLowerCase().includes('partially received');
-                                      const isDispatch = m.status === 'DISPATCHED' || m.direction === 'STOCK_OUT';
+                                      const isDispatch = m.status === 'DISPATCHED' || (m.direction === 'STOCK_OUT' && !isTransfer && !isFloorStock && !isShortfall && !isShortfill);
 
-                                      let trackType: 'INWARD' | 'SPLIT_INTAKE' | 'DISPATCH' | 'UNIT_DISPATCH' | 'TRANSFER' | 'SHORTFALL' | 'SHORTFILL' = 'INWARD';
+                                      let trackType: 'INWARD' | 'SPLIT_INTAKE' | 'DISPATCH' | 'UNIT_DISPATCH' | 'TRANSFER' | 'SHORTFALL' | 'SHORTFILL' | 'INWARD_EDIT' | 'FLOOR_STOCK' = 'INWARD';
                                       if (isTransfer) trackType = 'TRANSFER';
+                                      else if (isFloorStock) trackType = 'FLOOR_STOCK';
                                       else if (isUnitDispatch) trackType = 'UNIT_DISPATCH';
                                       else if (isShortfall) trackType = 'SHORTFALL';
                                       else if (isShortfill) trackType = 'SHORTFILL';
+                                      else if (isEdit) trackType = 'INWARD_EDIT';
                                       else if (isDispatch) trackType = 'DISPATCH';
                                       else if (isSplitIntake) trackType = 'SPLIT_INTAKE';
 
@@ -2350,6 +2356,7 @@ export function WarehouseInventoryHub({
                                         remainingBalPlt: m.remainingBalancePallets,
                                         remainingBalBat: m.remainingBalanceBatteries,
                                         remarks: m.remarks,
+                                        operator: m.operator,
                                         rawRecord: m
                                       });
                                     });
@@ -2471,6 +2478,16 @@ export function WarehouseInventoryHub({
                                                         + INWARD GATE-IN
                                                       </span>
                                                     )}
+                                                    {t.type === 'INWARD_EDIT' && (
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-slate-100 text-slate-800 border border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-600">
+                                                        ✎ INWARD EDIT
+                                                      </span>
+                                                    )}
+                                                    {t.type === 'FLOOR_STOCK' && (
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-amber-50 text-amber-900 border border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-700">
+                                                        ⬡ FLOOR STOCK
+                                                      </span>
+                                                    )}
                                                   </td>
                                                   <td className="p-2 border-r border-divider whitespace-nowrap font-medium text-content-primary">
                                                     {t.date}
@@ -2496,8 +2513,13 @@ export function WarehouseInventoryHub({
                                                   <td className="p-2 border-r border-divider whitespace-nowrap text-[11px] text-content-secondary">
                                                     {t.shippingBillNo ? `SB: ${t.shippingBillNo}` : '—'}
                                                   </td>
-                                                  <td className="p-2 border-r border-divider text-[11px] text-content-muted max-w-[200px] truncate" title={t.remarks}>
-                                                    {t.remarks || '—'}
+                                                  <td className="p-2 border-r border-divider text-[11px] text-content-muted max-w-[200px]" title={`${t.remarks || '—'}${t.operator ? ` • Operator: ${t.operator}` : ''}`}>
+                                                    <div className="flex flex-col">
+                                                      <span className="truncate">{t.remarks || '—'}</span>
+                                                      {t.operator && (
+                                                        <span className="text-[9px] text-content-muted/80">by {t.operator}</span>
+                                                      )}
+                                                    </div>
                                                   </td>
                                                   <td className="p-2 text-center whitespace-nowrap">
                                                     {t.type === 'DISPATCH' ? (
@@ -3439,6 +3461,21 @@ export function WarehouseInventoryHub({
                                 type="button"
                                 onClick={() => {
                                   setShowFloorStockModal(false);
+                                  recordMovementLog({
+                                    sourceLedgerId: item.entryId,
+                                    receivedDate: item.landedDate || formatToDDMMYYYY(new Date()),
+                                    status: 'IN_STOCK',
+                                    direction: 'STOCK_OUT',
+                                    customer: item.customer,
+                                    customInvoiceNo: item.invoiceNo,
+                                    modelDescription: 'Floor Stock Selected',
+                                    pallets: 0,
+                                    batteries: item.looseUnits,
+                                    grossWeightKg: item.grossWeightKg || 0,
+                                    remainingBalancePallets: 0,
+                                    remainingBalanceBatteries: 0,
+                                    remarks: `Floor Stock Selected: Loaded ${item.looseUnits} loose units from PLT #${item.parentPalletNumber || item.palletNumber} into Container Planner`
+                                  });
                                   const shipment = buildShipmentFromStockPallets(
                                     [item.pallet],
                                     item.customer,

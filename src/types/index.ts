@@ -853,6 +853,7 @@ export interface InventoryMovementRecord {
   remainingBalanceBatteries: number;
   createdAt: string;
   remarks?: string;
+  operator?: string;
 }
 
 // =========================================================================

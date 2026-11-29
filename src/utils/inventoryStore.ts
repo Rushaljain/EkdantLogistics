@@ -2872,6 +2872,7 @@ export function savePersistedMovementLogs(records: InventoryMovementRecord[]): v
 export function recordMovementLog(record: Omit<InventoryMovementRecord, 'id' | 'createdAt'>): InventoryMovementRecord {
   const newRecord: InventoryMovementRecord = {
     ...record,
+    operator: record.operator || 'Logistics Operator',
     id: `mov_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     createdAt: new Date().toISOString()
   };
@@ -3613,6 +3614,22 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
       });
 
       addOrUpdateCFSEntry(updatedPriorEntry);
+
+      // Record Shortfill Fulfillment on target invoice
+      recordMovementLog({
+        sourceLedgerId: updatedPriorEntry.id,
+        receivedDate: today,
+        status: 'IN_STOCK',
+        direction: 'STOCK_IN',
+        customer: updatedPriorEntry.customer,
+        customInvoiceNo: updatedPriorEntry.customInvoiceNo,
+        modelDescription: `Shortfill Fulfillment (via Inv #${params.customInvoiceNo})`,
+        pallets: totalPalletsAllocated,
+        batteries: totalUnitsAllocated,
+        remainingBalancePallets: updatedPriorEntry.balancePallets || 0,
+        remainingBalanceBatteries: updatedPriorEntry.balanceBatteries || 0,
+        remarks: `Shortfill Allocated: +${totalUnitsAllocated} units received from Inv #${params.customInvoiceNo} to fulfill prior Shortfall`
+      });
     });
   }
 
@@ -3722,6 +3739,7 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
 
   addOrUpdateCFSEntry(newEntry);
 
+  const isEdit = Boolean(existingEntry);
   recordMovementLog({
     sourceLedgerId: newEntry.id,
     receivedDate: newEntry.cartingInDate || today,
@@ -3729,17 +3747,42 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
     direction: 'STOCK_IN',
     customer: newEntry.customer,
     customInvoiceNo: newEntry.customInvoiceNo,
-    modelDescription: isInwardPending ? 'Carting Inward (Split Intake)' : 'Carting Inward (Gate-In)',
+    modelDescription: isEdit
+      ? 'Inward Edited'
+      : isInwardPending
+      ? 'Carting Inward (Split Intake)'
+      : 'Carting Inward (Gate-In)',
     pallets: actualRecPallets,
     batteries: actualRecBatteries,
     grossWeightKg: actualRecGross,
     vehicleNo: newEntry.vehicleNo,
     remainingBalancePallets: newEntry.balancePallets,
     remainingBalanceBatteries: newEntry.balanceBatteries,
-    remarks: isInwardPending
+    remarks: isEdit
+      ? `Inward Edited: Details & quantities updated (${actualRecPallets} Plt, ${actualRecBatteries} Units landed${pendingInwardBatteries > 0 ? `, ${pendingInwardBatteries} pending` : ''}) • Truck: ${newEntry.vehicleNo || '—'}`
+      : isInwardPending
       ? `Split Intake Gate-In (${actualRecBatteries} units landed, ${pendingInwardBatteries} pending arrival) • Truck: ${newEntry.vehicleNo || '—'}`
       : `Carting Inward Gate-In (${actualRecPallets} Plt, ${actualRecBatteries} Units) • Truck: ${newEntry.vehicleNo || '—'}`
   });
+
+  if (params.shortFillInputs && params.shortFillInputs.length > 0) {
+    const totalSupplied = params.shortFillInputs.reduce((s: number, sf) => s + (sf.unitsFilled || 0), 0);
+    const targets = params.shortFillInputs.map((sf) => `${sf.unitsFilled}u to #${sf.priorShortfallInvoiceNo}`).join(', ');
+    recordMovementLog({
+      sourceLedgerId: newEntry.id,
+      receivedDate: newEntry.cartingInDate || today,
+      status: 'IN_STOCK',
+      direction: 'STOCK_OUT',
+      customer: newEntry.customer,
+      customInvoiceNo: newEntry.customInvoiceNo,
+      modelDescription: 'Shortfill Supplied',
+      pallets: 0,
+      batteries: totalSupplied,
+      remainingBalancePallets: newEntry.balancePallets,
+      remainingBalanceBatteries: newEntry.balanceBatteries,
+      remarks: `Shortfill Supplied: Allocated ${targets} to fulfill prior shortfall`
+    });
+  }
 
   return newEntry;
 }

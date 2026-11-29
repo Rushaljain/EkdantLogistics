@@ -28,7 +28,7 @@ import type {
 } from '../types/index.ts';
 import { CONTAINER_SPECS } from '../types/index.ts';
 import { autoAllocate20GPContainers } from '../utils/manifestKeywordReference.ts';
-import { toExactWeight, getFloorStockItems } from '../utils/inventoryStore.ts';
+import { toExactWeight, getFloorStockItems, recordMovementLog, formatToDDMMYYYY } from '../utils/inventoryStore.ts';
 
 export interface ContainerItem {
   id: string;
@@ -293,6 +293,24 @@ export function ContainerBayWorkspace({
         netWeightKg: p.netWeightKg || 0,
         sourceFile: p.sourceFile || 'CFS_WAREHOUSE'
       }))
+    });
+
+    recordMovementLog({
+      sourceLedgerId: item.entryId,
+      receivedDate: item.landedDate || formatToDDMMYYYY(new Date()),
+      status: 'IN_STOCK',
+      direction: 'STOCK_OUT',
+      customer: item.customer,
+      customInvoiceNo: item.invoiceNo,
+      modelDescription: 'Floor Stock Staged',
+      pallets: 0,
+      batteries: item.looseUnits,
+      grossWeightKg: item.grossWeightKg || 0,
+      containerNo: activeContainer.containerNumber,
+      sealNo: activeContainer.sealNumber,
+      remainingBalancePallets: 0,
+      remainingBalanceBatteries: 0,
+      remarks: `Floor Stock Staged: ${item.looseUnits} loose units from PLT #${item.parentPalletNumber || item.palletNumber} staged into Container ${activeContainer.containerNumber || 'Active Container'}`
     });
 
     setShowFloorStockPicker(false);
