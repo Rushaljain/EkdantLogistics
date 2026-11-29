@@ -553,32 +553,32 @@ export function CompactInvoiceBlock({
         {/* Col 7: Carting Status */}
         <td className="p-3 border-r border-divider/50 text-center whitespace-nowrap min-w-[135px]">
           {cartingStatus === 'Fully Received' && (
-            <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-bold font-mono bg-emerald-50 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 select-none shadow-2xs">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-200 border border-emerald-400 text-emerald-950 select-none shadow-2xs">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-800 shrink-0" />
               <span>Fully Received</span>
             </span>
           )}
           {cartingStatus === 'Partially Received' && (
-            <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-bold font-mono bg-indigo-50 text-indigo-800 border border-indigo-300 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 select-none shadow-2xs">
-              <span className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse shrink-0" />
+            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-orange-200 border border-orange-400 text-orange-950 select-none shadow-2xs">
+              <span className="w-2 h-2 rounded-full bg-orange-600 animate-pulse shrink-0" />
               <span>Partially Received</span>
             </span>
           )}
           {cartingStatus === 'Not Received' && (
-            <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-bold font-mono bg-slate-100 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 select-none shadow-2xs">
-              <AlertTriangle className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-red-200 border border-red-400 text-red-950 select-none shadow-2xs">
+              <AlertTriangle className="w-3.5 h-3.5 text-red-700 shrink-0" />
               <span>Not Received</span>
             </span>
           )}
           {cartingStatus === 'Shortfall' && (
-            <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-bold font-mono bg-rose-50 text-rose-800 border border-rose-300 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 select-none shadow-2xs">
-              <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
+            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-yellow-200 border border-yellow-400 text-yellow-950 select-none shadow-2xs">
+              <span className="w-2 h-2 rounded-full bg-yellow-600 animate-pulse shrink-0" />
               <span>Shortfall</span>
             </span>
           )}
           {cartingStatus === 'Shortfill' && (
-            <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-bold font-mono bg-purple-50 text-purple-800 border border-purple-300 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800 select-none shadow-2xs">
-              <Package className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-200 border border-blue-400 text-blue-950 select-none shadow-2xs">
+              <Package className="w-3.5 h-3.5 text-blue-800 shrink-0" />
               <span>Shortfill</span>
             </span>
           )}
@@ -587,20 +587,20 @@ export function CompactInvoiceBlock({
         {/* Col 8: Stock Status */}
         <td className="p-3 border-r border-divider/50 text-center whitespace-nowrap min-w-[145px]">
           {stockStatus === 'Ready to Dispatch' && (
-            <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-bold font-mono bg-emerald-50 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 select-none shadow-2xs">
-              <Truck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-200 border border-emerald-400 text-emerald-950 select-none shadow-2xs">
+              <Truck className="w-3.5 h-3.5 text-emerald-800 shrink-0" />
               <span>Ready to Dispatch</span>
             </span>
           )}
           {stockStatus === 'Not Ready to Dispatch' && (
-            <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-bold font-mono bg-amber-50 text-amber-900 border border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 select-none shadow-2xs">
-              <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-orange-200 border border-orange-400 text-orange-950 select-none shadow-2xs">
+              <Lock className="w-3.5 h-3.5 text-orange-800 shrink-0" />
               <span>Not Ready to Dispatch</span>
             </span>
           )}
           {stockStatus === 'Dispatched' && (
-            <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-bold font-mono bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700 select-none shadow-2xs">
-              <CheckCircle2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-200 border border-slate-300 text-slate-800 select-none shadow-2xs">
+              <CheckCircle2 className="w-3.5 h-3.5 text-slate-600 shrink-0" />
               <span>Dispatched</span>
             </span>
           )}
