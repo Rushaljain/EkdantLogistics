@@ -1614,14 +1614,18 @@ export function WarehouseInventoryHub({
                   <table className="w-full text-xs font-mono border-collapse select-text">
                     <thead className="bg-surface-secondary/70 border-b border-divider text-left text-[11px] font-semibold text-content-secondary select-none">
                       <tr>
-                        <th className="p-3 border-r border-divider/50 whitespace-nowrap">Invoice #</th>
-                        <th className="p-3 border-r border-divider/50 whitespace-nowrap min-w-[220px]">Product / Description</th>
-                        <th className="p-3 border-r border-divider/50 whitespace-nowrap">POD</th>
-                        <th className="p-3 border-r border-divider/50 whitespace-nowrap">Invoice Date</th>
-                        <th className="p-3 border-r border-divider/50 whitespace-nowrap">Carting / Gate-In</th>
-                        <th className="p-3 border-r border-divider/50 whitespace-nowrap">Ageing</th>
-                        <th className="p-3 border-r border-divider/50 whitespace-nowrap min-w-[340px]">Status</th>
-                        <th className="p-3 w-10 text-center"></th>
+                        <th rowSpan={2} className="p-3 border-r border-divider/50 whitespace-nowrap align-middle">Invoice #</th>
+                        <th rowSpan={2} className="p-3 border-r border-divider/50 whitespace-nowrap min-w-[200px] align-middle">Product / Description</th>
+                        <th rowSpan={2} className="p-3 border-r border-divider/50 whitespace-nowrap align-middle">POD</th>
+                        <th rowSpan={2} className="p-3 border-r border-divider/50 whitespace-nowrap align-middle">Invoice Date</th>
+                        <th rowSpan={2} className="p-3 border-r border-divider/50 whitespace-nowrap align-middle">Carting / Gate-In</th>
+                        <th rowSpan={2} className="p-3 border-r border-divider/50 whitespace-nowrap align-middle">Ageing</th>
+                        <th colSpan={2} className="p-2 border-r border-divider/50 text-center font-semibold whitespace-nowrap">Status</th>
+                        <th rowSpan={2} className="p-3 w-10 text-center align-middle"></th>
+                      </tr>
+                      <tr className="border-t border-divider/60 text-[10px]">
+                        <th className="px-3 py-1.5 border-r border-divider/50 text-center whitespace-nowrap font-medium min-w-[135px]">Carting Status</th>
+                        <th className="px-3 py-1.5 border-r border-divider/50 text-center whitespace-nowrap font-medium min-w-[145px]">Stock Status</th>
                       </tr>
                     </thead>
                     {activeStockInvoices.map((entry) => {
