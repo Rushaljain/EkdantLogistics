@@ -1301,7 +1301,7 @@ export function WarehouseInventoryHub({
                   <span className={`text-xl sm:text-2xl font-bold leading-none ${
                     kpis.totalShortfallPallets > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-900 dark:text-content-primary'
                   }`}>
-                    {kpis.totalShortfallPallets > 0 ? `-${kpis.totalShortfallPallets}` : '0'}
+                    {kpis.totalShortfallPallets > 0 ? `${kpis.totalShortfallPallets}` : '0'}
                   </span>
                 </div>
                 <div className="pl-4 sm:pl-5">
@@ -1311,7 +1311,7 @@ export function WarehouseInventoryHub({
                   <span className={`text-xl sm:text-2xl font-bold leading-none ${
                     kpis.totalShortfallBatteries > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-900 dark:text-content-primary'
                   }`}>
-                    {kpis.totalShortfallBatteries > 0 ? `-${kpis.totalShortfallBatteries.toLocaleString()}` : '0'}
+                    {kpis.totalShortfallBatteries > 0 ? `${kpis.totalShortfallBatteries.toLocaleString()}` : '0'}
                   </span>
                 </div>
               </div>
