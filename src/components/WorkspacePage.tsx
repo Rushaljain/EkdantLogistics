@@ -870,42 +870,6 @@ export function WorkspacePage({
             --------------------------------------------------------------------- */}
         {activeTab === 'container_bay' && (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-app space-y-4">
-            {/* Container Specifications Requirement Notice */}
-            {(!shipmentJson.containerNumber?.trim() || shipmentJson.containerNumber === '---' || shipmentJson.containerNumber.startsWith('Container ') || !shipmentJson.sealNumber?.trim() || shipmentJson.sealNumber === '---') ? (
-              <div className="p-3.5 bg-amber-500/10 border border-amber-500/30 rounded-xl flex flex-wrap items-center justify-between gap-3 shadow-2xs">
-                <div className="flex items-center space-x-2.5 text-xs text-amber-900 dark:text-amber-200">
-                  <div className="w-6 h-6 rounded-lg bg-amber-500/20 flex items-center justify-center shrink-0">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                  </div>
-                  <div>
-                    <span className="font-bold block">Final Requirement before DG &amp; BL Export</span>
-                    <span className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
-                      Container Number &amp; Seal Number must be entered here before downloading official manifests.
-                    </span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowDispatchConfirmModal(true)}
-                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0 cursor-pointer shadow-xs transition-colors"
-                >
-                  Confirm Specifications &amp; Dispatch
-                </button>
-              </div>
-            ) : (
-              <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl flex items-center justify-between shadow-2xs">
-                <div className="flex items-center space-x-2 text-xs text-emerald-800 dark:text-emerald-300 font-mono">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>
-                    <strong>Container Specifications Confirmed:</strong> {shipmentJson.containerNumber} • Seal: {shipmentJson.sealNumber}
-                  </span>
-                </div>
-                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-100 dark:bg-emerald-900/40 px-2 py-0.5 rounded-full border border-emerald-300">
-                  ✓ Ready for Export
-                </span>
-              </div>
-            )}
-
             <ContainerBayWorkspace
               key={shipmentJson.invoiceNumbers.join('-') + '-' + shipmentJson.pallets.length + '-' + (shipmentJson.containerNumber || '') + '-' + (shipmentJson.containerType || '')}
               shipmentJson={shipmentJson}

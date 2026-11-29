@@ -1327,9 +1327,6 @@ export function WarehouseInventoryHub({
                 <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-content-primary tracking-tight group-hover:text-amber-600 transition-colors">
                   Floor Stock
                 </h3>
-                <span className="px-1.5 py-0.2 rounded text-[9px] font-bold font-mono bg-amber-100 text-amber-800 border border-amber-300">
-                  LOOSE
-                </span>
               </div>
               <div className="flex items-center divide-x divide-slate-200 dark:divide-divider pt-0.5">
                 <div className="pr-4 sm:pr-5">
