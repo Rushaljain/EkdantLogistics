@@ -3,7 +3,6 @@
 
 import React, { useMemo, useState, useRef, useEffect } from 'react';
 import {
-  Truck,
   Lock,
   CheckCircle2,
   AlertTriangle,
@@ -553,32 +552,27 @@ export function CompactInvoiceBlock({
         {/* Col 7: Carting Status */}
         <td className="p-3 border-r border-divider/50 text-center whitespace-nowrap min-w-[135px]">
           {cartingStatus === 'Fully Received' && (
-            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-200 border border-emerald-400 text-emerald-950 select-none shadow-2xs">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-800 shrink-0" />
+            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-200 border border-emerald-400 text-emerald-950 select-none shadow-2xs">
               <span>Fully Received</span>
             </span>
           )}
           {cartingStatus === 'Partially Received' && (
-            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-orange-200 border border-orange-400 text-orange-950 select-none shadow-2xs">
-              <span className="w-2 h-2 rounded-full bg-orange-600 animate-pulse shrink-0" />
+            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-orange-200 border border-orange-400 text-orange-950 select-none shadow-2xs">
               <span>Partially Received</span>
             </span>
           )}
           {cartingStatus === 'Not Received' && (
-            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-red-200 border border-red-400 text-red-950 select-none shadow-2xs">
-              <AlertTriangle className="w-3.5 h-3.5 text-red-700 shrink-0" />
+            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-red-200 border border-red-400 text-red-950 select-none shadow-2xs">
               <span>Not Received</span>
             </span>
           )}
           {cartingStatus === 'Shortfall' && (
-            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-yellow-200 border border-yellow-400 text-yellow-950 select-none shadow-2xs">
-              <span className="w-2 h-2 rounded-full bg-yellow-600 animate-pulse shrink-0" />
+            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-yellow-200 border border-yellow-400 text-yellow-950 select-none shadow-2xs">
               <span>Shortfall</span>
             </span>
           )}
           {cartingStatus === 'Shortfill' && (
-            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-200 border border-blue-400 text-blue-950 select-none shadow-2xs">
-              <Package className="w-3.5 h-3.5 text-blue-800 shrink-0" />
+            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-200 border border-blue-400 text-blue-950 select-none shadow-2xs">
               <span>Shortfill</span>
             </span>
           )}
@@ -587,20 +581,17 @@ export function CompactInvoiceBlock({
         {/* Col 8: Stock Status */}
         <td className="p-3 border-r border-divider/50 text-center whitespace-nowrap min-w-[145px]">
           {stockStatus === 'Ready to Dispatch' && (
-            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-200 border border-emerald-400 text-emerald-950 select-none shadow-2xs">
-              <Truck className="w-3.5 h-3.5 text-emerald-800 shrink-0" />
+            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-200 border border-emerald-400 text-emerald-950 select-none shadow-2xs">
               <span>Ready to Dispatch</span>
             </span>
           )}
           {stockStatus === 'Not Ready to Dispatch' && (
-            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-orange-200 border border-orange-400 text-orange-950 select-none shadow-2xs">
-              <Lock className="w-3.5 h-3.5 text-orange-800 shrink-0" />
+            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-orange-200 border border-orange-400 text-orange-950 select-none shadow-2xs">
               <span>Not Ready to Dispatch</span>
             </span>
           )}
           {stockStatus === 'Dispatched' && (
-            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-200 border border-slate-300 text-slate-800 select-none shadow-2xs">
-              <CheckCircle2 className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-200 border border-slate-300 text-slate-800 select-none shadow-2xs">
               <span>Dispatched</span>
             </span>
           )}

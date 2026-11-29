@@ -54,7 +54,8 @@ import {
   emptyCFSTrashBin,
   restoreDispatchedRecord,
   getSuppliedShortFillsForInvoice,
-  convertPendingInwardToShortfall
+  convertPendingInwardToShortfall,
+  getInvoiceMissingUnits
 } from '../utils/inventoryStore.ts';
 import { ManualInwardModal } from './ManualInwardModal.tsx';
 import { CompactInvoiceBlock } from './CompactInvoiceBlock.tsx';
@@ -247,6 +248,20 @@ export function WarehouseInventoryHub({
     entry: CFSLedgerEntry;
     pallets: PalletStockUnit[];
     actionType: 'DG_BL' | 'DISPATCH_TOOL' | 'DISPATCH_MODAL';
+  } | null>(null);
+
+  // Shortfall conversion state when dispatching partially received stock
+  const [dispatchShortfall, setDispatchShortfall] = useState<{
+    hasMissing: boolean;
+    missingUnits: number;
+    missingPallets: number;
+    invoiceNo: string;
+    entryId: string;
+    convertToShortfall: boolean;
+    mode: 'PALLET' | 'UNITS';
+    shortfallUnits: number;
+    shortfallPallets: number;
+    remarks: string;
   } | null>(null);
   const [dispatchDetails, setDispatchDetails] = useState(() => {
     const today = formatToDDMMYYYY(new Date());
@@ -782,24 +797,28 @@ export function WarehouseInventoryHub({
 
   // Action: Open Dispatch Dialog for a specific Invoice in the List
   const handleOpenDispatchForInvoice = (entry: CFSLedgerEntry) => {
-    const pendingBat = (entry.pendingInwardBatteries !== undefined)
-      ? entry.pendingInwardBatteries
-      : (entry.pallets?.reduce((sum, p) => sum + (p.pendingUnits || 0), 0) || 0);
-    const isPendingInward = entry.inwardStatus === 'PENDING_INWARD' || pendingBat > 0;
-
-    if (isPendingInward) {
-      setPendingInwardActionPrompt({
-        entry,
-        pallets: [],
-        actionType: 'DISPATCH_MODAL'
-      });
-      return;
-    }
-
     const availablePallets = (entry.pallets || []).filter((p) => p.status !== 'STUFFED_DISPATCHED');
     if (availablePallets.length === 0) {
       showToast(`Invoice ${entry.customInvoiceNo} has already been fully dispatched.`);
       return;
+    }
+
+    const missing = getInvoiceMissingUnits(entry);
+    if (missing.hasMissingStock || entry.inwardStatus === 'PENDING_INWARD') {
+      setDispatchShortfall({
+        hasMissing: true,
+        missingUnits: missing.missingBatteries,
+        missingPallets: missing.missingPallets,
+        invoiceNo: entry.customInvoiceNo,
+        entryId: entry.id,
+        convertToShortfall: true,
+        mode: missing.missingPallets > 0 ? 'PALLET' : 'UNITS',
+        shortfallUnits: missing.missingBatteries,
+        shortfallPallets: missing.missingPallets,
+        remarks: 'Shortfall - Factory Pending'
+      });
+    } else {
+      setDispatchShortfall(null);
     }
 
     const palletIds = new Set(availablePallets.map((p) => p.id));
@@ -824,6 +843,22 @@ export function WarehouseInventoryHub({
   const handleExecuteDispatch = () => {
     if (selectedPalletsStats.palletList.length === 0) return;
 
+    if (dispatchShortfall && dispatchShortfall.hasMissing && !dispatchShortfall.convertToShortfall) {
+      showToast('You must convert missing inward stock to Shortfall to proceed with dispatch.');
+      return;
+    }
+
+    // Auto-update missing stock to shortfall if requested
+    if (dispatchShortfall && dispatchShortfall.hasMissing && dispatchShortfall.convertToShortfall) {
+      convertPendingInwardToShortfall(
+        dispatchShortfall.entryId,
+        dispatchShortfall.remarks,
+        dispatchShortfall.shortfallUnits,
+        dispatchShortfall.shortfallPallets,
+        dispatchShortfall.mode
+      );
+    }
+
     const containerNo = dispatchDetails.containerNo.trim();
     const sealNo = dispatchDetails.sealNo.trim();
 
@@ -837,8 +872,12 @@ export function WarehouseInventoryHub({
       palletUnitMap
     );
 
-    showToast(`Dispatched ${stuffedCount} pallets into Container ${containerNo}! Stock deducted from warehouse.`);
+    const sfMsg = dispatchShortfall && dispatchShortfall.hasMissing && dispatchShortfall.convertToShortfall
+      ? ` & converted ${dispatchShortfall.shortfallUnits} missing units to Shortfall`
+      : '';
+    showToast(`Dispatched ${stuffedCount} pallets into Container ${containerNo}${sfMsg}! Stock deducted from warehouse.`);
     setShowDispatchModal(false);
+    setDispatchShortfall(null);
     setSelectedPalletIds(new Set());
     setSelectedDispatchCustomer('');
     setPalletUnitMap({});
@@ -1546,22 +1585,29 @@ export function WarehouseInventoryHub({
                 <button
                   type="button"
                   onClick={() => {
-                    const pendingEntry = entries.find((e) => {
+                    const affectedEntry = entries.find((e) => {
                       const hasSelected = (e.pallets || []).some((p) => selectedPalletIds.has(p.id));
                       if (!hasSelected) return false;
-                      const pendingBat = (e.pendingInwardBatteries !== undefined)
-                        ? e.pendingInwardBatteries
-                        : (e.pallets?.reduce((sum, p) => sum + (p.pendingUnits || 0), 0) || 0);
-                      return e.inwardStatus === 'PENDING_INWARD' || pendingBat > 0;
+                      const missing = getInvoiceMissingUnits(e);
+                      return missing.hasMissingStock || e.inwardStatus === 'PENDING_INWARD';
                     });
 
-                    if (pendingEntry) {
-                      setPendingInwardActionPrompt({
-                        entry: pendingEntry,
-                        pallets: selectedPalletsStats.palletList,
-                        actionType: 'DISPATCH_MODAL'
+                    if (affectedEntry) {
+                      const missing = getInvoiceMissingUnits(affectedEntry);
+                      setDispatchShortfall({
+                        hasMissing: true,
+                        missingUnits: missing.missingBatteries,
+                        missingPallets: missing.missingPallets,
+                        invoiceNo: affectedEntry.customInvoiceNo,
+                        entryId: affectedEntry.id,
+                        convertToShortfall: true,
+                        mode: missing.missingPallets > 0 ? 'PALLET' : 'UNITS',
+                        shortfallUnits: missing.missingBatteries,
+                        shortfallPallets: missing.missingPallets,
+                        remarks: 'Shortfall - Factory Pending'
                       });
-                      return;
+                    } else {
+                      setDispatchShortfall(null);
                     }
 
                     setDispatchDetails((prev) => ({
@@ -2709,14 +2755,17 @@ export function WarehouseInventoryHub({
       {/* Stuffing & Dispatch Modal */}
       {showDispatchModal && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface border border-divider rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+          <div className="bg-surface border border-divider rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between pb-2 border-b border-divider">
               <div className="flex items-center space-x-2 text-sm font-bold text-content-primary">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                 <span>Confirm Dispatch (Stock-Out)</span>
               </div>
               <button
-                onClick={() => setShowDispatchModal(false)}
+                onClick={() => {
+                  setShowDispatchModal(false);
+                  setDispatchShortfall(null);
+                }}
                 className="text-content-muted hover:text-content-primary cursor-pointer"
               >
                 ✕
@@ -2726,6 +2775,133 @@ export function WarehouseInventoryHub({
             <p className="text-xs text-content-secondary leading-relaxed">
               Deduct <strong className="font-mono text-content-primary font-bold">{selectedPalletsStats.count} pallets</strong> ({selectedPalletsStats.batteries} units) from warehouse balance for <strong className="text-content-primary">{selectedDispatchCustomer}</strong>.
             </p>
+
+            {/* Partially Received Warning & Convert to Shortfall */}
+            {dispatchShortfall && dispatchShortfall.hasMissing && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/20 border border-amber-300 dark:border-amber-700/60 space-y-3">
+                <div className="flex items-start space-x-2.5">
+                  <div className="p-1.5 rounded-lg bg-amber-100 dark:bg-amber-900/40 border border-amber-300 dark:border-amber-700 shrink-0">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+                  </div>
+                  <div className="text-xs">
+                    <span className="font-bold text-amber-950 dark:text-amber-200 block">
+                      Partially Received Inward Detected
+                    </span>
+                    <span className="text-[11px] text-amber-800 dark:text-amber-300/90 leading-tight block mt-0.5">
+                      Invoice <strong className="font-mono text-brand-primary font-bold">#{dispatchShortfall.invoiceNo}</strong> has{' '}
+                      <strong className="font-mono font-bold text-amber-900 dark:text-amber-100">{dispatchShortfall.missingUnits} missing units</strong> ({dispatchShortfall.missingPallets} pallets) that have not arrived in the warehouse.
+                    </span>
+                  </div>
+                </div>
+
+                {/* 1. Convert to Shortfall Toggle */}
+                <div className="pt-2 border-t border-amber-200 dark:border-amber-800/60">
+                  <label className="flex items-center space-x-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={dispatchShortfall.convertToShortfall}
+                      onChange={(e) => setDispatchShortfall({
+                        ...dispatchShortfall,
+                        convertToShortfall: e.target.checked
+                      })}
+                      className="w-4 h-4 rounded text-brand-primary focus:ring-brand-primary border-amber-300 cursor-pointer"
+                    />
+                    <span className="text-xs font-bold text-amber-950 dark:text-amber-100">
+                      1. Convert to Shortfall
+                    </span>
+                  </label>
+                  <span className="text-[10px] text-amber-800/80 dark:text-amber-300/80 block ml-6.5 mt-0.5">
+                    Opens shortfall fields below with missing stock as shortfall stock to update automatically on dispatch.
+                  </span>
+                </div>
+
+                {/* Expandable Shortfall Fields below */}
+                {dispatchShortfall.convertToShortfall ? (
+                  <div className="p-3 rounded-lg bg-surface border border-amber-300 dark:border-amber-700/80 space-y-2.5 animate-in fade-in duration-150">
+                    <div className="text-[11px] font-semibold text-content-primary flex items-center justify-between">
+                      <span>Shortfall Stock Specifications:</span>
+                      <span className="text-[9px] px-1.5 py-0.2 rounded font-mono font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                        Auto-Updated on Dispatch
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                      <div>
+                        <label className="block text-[11px] text-content-secondary mb-1">
+                          Shortfall Pallets
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={dispatchShortfall.shortfallPallets}
+                          onChange={(e) => setDispatchShortfall({
+                            ...dispatchShortfall,
+                            shortfallPallets: Math.max(0, parseInt(e.target.value) || 0)
+                          })}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono text-xs focus:outline-none focus:border-brand-primary"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] text-content-secondary mb-1">
+                          Shortfall Units (Missing Stock) *
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={dispatchShortfall.shortfallUnits}
+                          onChange={(e) => setDispatchShortfall({
+                            ...dispatchShortfall,
+                            shortfallUnits: Math.max(0, parseInt(e.target.value) || 0)
+                          })}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono text-xs font-bold text-rose-600 focus:outline-none focus:border-brand-primary"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                      <div>
+                        <label className="block text-[11px] text-content-secondary mb-1">
+                          Shortfall Mode
+                        </label>
+                        <select
+                          value={dispatchShortfall.mode}
+                          onChange={(e) => setDispatchShortfall({
+                            ...dispatchShortfall,
+                            mode: e.target.value as 'PALLET' | 'UNITS'
+                          })}
+                          className="w-full px-2 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary text-xs focus:outline-none focus:border-brand-primary"
+                        >
+                          <option value="PALLET">Full Pallet (PALLET)</option>
+                          <option value="UNITS">Partial Units (UNITS)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] text-content-secondary mb-1">
+                          Remarks / Reason
+                        </label>
+                        <input
+                          type="text"
+                          value={dispatchShortfall.remarks}
+                          onChange={(e) => setDispatchShortfall({
+                            ...dispatchShortfall,
+                            remarks: e.target.value
+                          })}
+                          placeholder="e.g. Shortfall - Factory Pending"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary text-xs focus:outline-none focus:border-brand-primary"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-300 dark:border-rose-800 text-[11px] text-rose-800 dark:text-rose-300 flex items-center space-x-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                    <span>Missing stock must be converted to Shortfall before dispatching partial quantities.</span>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div>
@@ -2791,14 +2967,22 @@ export function WarehouseInventoryHub({
 
             <div className="flex justify-end space-x-2 pt-3 border-t border-divider">
               <button
-                onClick={() => setShowDispatchModal(false)}
+                onClick={() => {
+                  setShowDispatchModal(false);
+                  setDispatchShortfall(null);
+                }}
                 className="px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-secondary text-content-primary border border-divider text-xs transition-colors cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 onClick={handleExecuteDispatch}
-                className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                disabled={Boolean(dispatchShortfall?.hasMissing && !dispatchShortfall?.convertToShortfall)}
+                className={`px-4 py-1.5 rounded-lg text-white text-xs font-semibold shadow-xs transition-colors ${
+                  dispatchShortfall?.hasMissing && !dispatchShortfall?.convertToShortfall
+                    ? 'bg-slate-400 cursor-not-allowed opacity-60'
+                    : 'bg-emerald-600 hover:bg-emerald-700 cursor-pointer'
+                }`}
               >
                 Confirm Dispatch
               </button>
