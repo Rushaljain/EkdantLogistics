@@ -25,7 +25,8 @@ import type {
 import {
   toExactWeight,
   formatToDDMMYYYY,
-  getSuppliedShortFillsForInvoice
+  getSuppliedShortFillsForInvoice,
+  getInvoiceMissingUnits
 } from '../utils/inventoryStore.ts';
 
 interface CompactInvoiceBlockProps {
@@ -201,6 +202,7 @@ export function CompactInvoiceBlock({
       pallets.some((p) => p.receiptStatus === 'SHORTFALL');
 
     // Check Not Received & Partially Received
+    const missing = getInvoiceMissingUnits(entry);
     const hasNotReceivedPallet = pallets.some(
       (p) => p.receiptStatus === 'NOT_RECEIVED' || (p.status === 'PENDING_GATE_IN' && p.receiptStatus !== 'SHORTFALL')
     );
@@ -208,7 +210,7 @@ export function CompactInvoiceBlock({
       (p) => p.receiptStatus === 'PARTIALLY_RECEIVED' || ((p.pendingUnits || 0) > 0 && p.receiptStatus !== 'SHORTFALL')
     );
     const isPendingInwardLifecycle = entry.inwardStatus === 'PENDING_INWARD' || (entry.pendingInwardBatteries || 0) > 0;
-    const hasUnreceivedQuantities = (entry.actualReceivedPallets < entry.invoicedPallets) && !hasShortfall;
+    const hasUnreceivedQuantities = missing.hasMissingStock && !hasShortfall;
     const isCompletelyNotReceived =
       (entry.actualReceivedPallets === 0 && entry.invoicedPallets > 0) ||
       (pallets.length > 0 && pallets.every((p) => p.receiptStatus === 'NOT_RECEIVED'));
