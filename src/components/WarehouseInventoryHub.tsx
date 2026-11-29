@@ -18,7 +18,8 @@ import {
   RotateCcw,
   Layers,
   FileSpreadsheet,
-  Eye
+  Eye,
+  Info
 } from 'lucide-react';
 import type {
   CFSLedgerEntry,
@@ -811,7 +812,7 @@ export function WarehouseInventoryHub({
         missingPallets: missing.missingPallets,
         invoiceNo: entry.customInvoiceNo,
         entryId: entry.id,
-        convertToShortfall: true,
+        convertToShortfall: false,
         mode: missing.missingPallets > 0 ? 'PALLET' : 'UNITS',
         shortfallUnits: missing.missingBatteries,
         shortfallPallets: missing.missingPallets,
@@ -843,12 +844,7 @@ export function WarehouseInventoryHub({
   const handleExecuteDispatch = () => {
     if (selectedPalletsStats.palletList.length === 0) return;
 
-    if (dispatchShortfall && dispatchShortfall.hasMissing && !dispatchShortfall.convertToShortfall) {
-      showToast('You must convert missing inward stock to Shortfall to proceed with dispatch.');
-      return;
-    }
-
-    // Auto-update missing stock to shortfall if requested
+    // Optional: Auto-update missing stock to shortfall ONLY if explicitly enabled by user
     if (dispatchShortfall && dispatchShortfall.hasMissing && dispatchShortfall.convertToShortfall) {
       convertPendingInwardToShortfall(
         dispatchShortfall.entryId,
@@ -1600,7 +1596,7 @@ export function WarehouseInventoryHub({
                         missingPallets: missing.missingPallets,
                         invoiceNo: affectedEntry.customInvoiceNo,
                         entryId: affectedEntry.id,
-                        convertToShortfall: true,
+                        convertToShortfall: false,
                         mode: missing.missingPallets > 0 ? 'PALLET' : 'UNITS',
                         shortfallUnits: missing.missingBatteries,
                         shortfallPallets: missing.missingPallets,
@@ -2807,11 +2803,11 @@ export function WarehouseInventoryHub({
                       className="w-4 h-4 rounded text-brand-primary focus:ring-brand-primary border-amber-300 cursor-pointer"
                     />
                     <span className="text-xs font-bold text-amber-950 dark:text-amber-100">
-                      1. Convert to Shortfall
+                      1. Convert Inward Missing Stock to Shortfall (Optional)
                     </span>
                   </label>
                   <span className="text-[10px] text-amber-800/80 dark:text-amber-300/80 block ml-6.5 mt-0.5">
-                    Opens shortfall fields below with missing stock as shortfall stock to update automatically on dispatch.
+                    Leave unchecked to dispatch selected units only. Check only if factory confirmed missing units will not arrive.
                   </span>
                 </div>
 
@@ -2895,9 +2891,9 @@ export function WarehouseInventoryHub({
                     </div>
                   </div>
                 ) : (
-                  <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-300 dark:border-rose-800 text-[11px] text-rose-800 dark:text-rose-300 flex items-center space-x-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                    <span>Missing stock must be converted to Shortfall before dispatching partial quantities.</span>
+                  <div className="p-2 rounded-lg bg-surface-secondary/80 border border-divider text-[11px] text-content-secondary flex items-center space-x-1.5">
+                    <Info className="w-3.5 h-3.5 text-brand-primary shrink-0" />
+                    <span>Only selected units/pallets will be dispatched. Unselected units remain as Floor Stock, and pending pallets (e.g. arriving later) remain awaiting gate-in.</span>
                   </div>
                 )}
               </div>
@@ -2977,9 +2973,9 @@ export function WarehouseInventoryHub({
               </button>
               <button
                 onClick={handleExecuteDispatch}
-                disabled={Boolean(dispatchShortfall?.hasMissing && !dispatchShortfall?.convertToShortfall)}
+                disabled={!dispatchDetails.containerNo.trim() || !dispatchDetails.sealNo.trim()}
                 className={`px-4 py-1.5 rounded-lg text-white text-xs font-semibold shadow-xs transition-colors ${
-                  dispatchShortfall?.hasMissing && !dispatchShortfall?.convertToShortfall
+                  !dispatchDetails.containerNo.trim() || !dispatchDetails.sealNo.trim()
                     ? 'bg-slate-400 cursor-not-allowed opacity-60'
                     : 'bg-emerald-600 hover:bg-emerald-700 cursor-pointer'
                 }`}

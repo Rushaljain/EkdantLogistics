@@ -3790,6 +3790,81 @@ export function convertPendingInwardToShortfall(
   let addedShortfallBatteries = 0;
   let addedShortfallPallets = 0;
 
+  // Case A: Custom shortfall parameters explicitly supplied (e.g. from Dispatch Modal)
+  if (customShortfallUnits !== undefined && customShortfallUnits > 0) {
+    const sMode = customMode || (customShortfallPallets && customShortfallPallets > 0 ? 'PALLET' : 'UNITS');
+    currentShortfalls.push({
+      id: `sf-${entry.customInvoiceNo}-auto-${Date.now()}`,
+      mode: sMode,
+      palletNumber: entry.pallets?.[0]?.palletNumber || 1,
+      billedUnits: customShortfallUnits,
+      shortfallUnits: customShortfallUnits,
+      remainingShortfallUnits: customShortfallUnits,
+      openedDate: today,
+      openedMonth: entryMonth,
+      status: 'OPEN',
+      linkedShortFills: []
+    });
+    addedShortfallBatteries = customShortfallUnits;
+    addedShortfallPallets = customShortfallPallets ?? (sMode === 'PALLET' ? 1 : 0);
+
+    // Only convert unreceived 0-unit pallets if explicit pallet-mode shortfall was chosen
+    let palletsToConvert = sMode === 'PALLET' ? addedShortfallPallets : 0;
+    const updatedPallets = (entry.pallets || []).map((p) => {
+      const recU = p.receivedBatteries || 0;
+      if (recU === 0 && (p.receiptStatus === 'NOT_RECEIVED' || p.status === 'PENDING_GATE_IN') && palletsToConvert > 0) {
+        palletsToConvert--;
+        return {
+          ...p,
+          receiptStatus: 'SHORTFALL' as const,
+          status: 'PENDING_GATE_IN' as const
+        };
+      }
+      return p;
+    });
+
+    const hasRemainingPending = updatedPallets.some(
+      (p) => p.status === 'PENDING_GATE_IN' && p.receiptStatus === 'NOT_RECEIVED'
+    );
+
+    const finalShortfallBat = (entry.shortfallBatteries || 0) + addedShortfallBatteries;
+    const finalShortfallPlt = (entry.shortfallPallets || 0) + addedShortfallPallets;
+
+    const updatedEntry = recomputeCFSDerivedFields({
+      ...entry,
+      inwardStatus: hasRemainingPending ? 'PENDING_INWARD' : 'COMPLETED',
+      shortfallBatteries: finalShortfallBat,
+      shortfallPallets: finalShortfallPlt,
+      shortfalls: currentShortfalls,
+      receiptMode: 'SHORT_FALL',
+      pallets: updatedPallets,
+      remarks: remarksReason,
+      updatedAt: new Date().toISOString()
+    });
+
+    addOrUpdateCFSEntry(updatedEntry);
+
+    recordMovementLog({
+      sourceLedgerId: entry.id,
+      receivedDate: entry.cartingInDate || today,
+      dispatchedDate: today,
+      movementDate: today,
+      status: 'IN_STOCK',
+      direction: 'STOCK_OUT',
+      customer: entry.customer,
+      customInvoiceNo: entry.customInvoiceNo,
+      modelDescription: 'Factory Pending Shortfall',
+      pallets: addedShortfallPallets,
+      batteries: addedShortfallBatteries,
+      remainingBalancePallets: updatedEntry.balancePallets || 0,
+      remainingBalanceBatteries: updatedEntry.balanceBatteries || 0,
+      remarks: `${remarksReason} - ${addedShortfallBatteries} units recorded as Shortfall`
+    });
+
+    return updatedEntry;
+  }
+
+  // Case B: General inward conversion (e.g. from DG/BL action prompt)
   const updatedPallets = (entry.pallets || []).map((p, idx) => {
     const pend = p.pendingUnits || 0;
     const invU = p.invoicedBatteries || 0;
@@ -3822,31 +3897,12 @@ export function convertPendingInwardToShortfall(
       return {
         ...p,
         pendingUnits: 0,
-        receiptStatus: 'SHORTFALL' as const,
+        receiptStatus: recU > 0 ? ('PARTIALLY_RECEIVED' as const) : ('SHORTFALL' as const),
         status: recU > 0 ? ('IN_WAREHOUSE' as const) : ('PENDING_GATE_IN' as const)
       };
     }
     return p;
   });
-
-  // If custom shortfall parameters were explicitly supplied and no pallet matched
-  if (customShortfallUnits !== undefined && customShortfallUnits > 0 && addedShortfallBatteries === 0) {
-    const sMode = customMode || (customShortfallPallets && customShortfallPallets > 0 ? 'PALLET' : 'UNITS');
-    currentShortfalls.push({
-      id: `sf-${entry.customInvoiceNo}-auto-${Date.now()}`,
-      mode: sMode,
-      palletNumber: entry.pallets?.[0]?.palletNumber || 1,
-      billedUnits: customShortfallUnits,
-      shortfallUnits: customShortfallUnits,
-      remainingShortfallUnits: customShortfallUnits,
-      openedDate: today,
-      openedMonth: entryMonth,
-      status: 'OPEN',
-      linkedShortFills: []
-    });
-    addedShortfallBatteries = customShortfallUnits;
-    addedShortfallPallets = customShortfallPallets ?? (sMode === 'PALLET' ? 1 : 0);
-  }
 
   const finalShortfallBat = (entry.shortfallBatteries || 0) + addedShortfallBatteries;
   const finalShortfallPlt = (entry.shortfallPallets || 0) + addedShortfallPallets;

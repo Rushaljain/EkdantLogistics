@@ -299,19 +299,19 @@ export function CompactInvoiceBlock({
 
               // Determine Pallet Type: "Shortfall" | "Shortfill" | "Partial" | "Pending" | "Full"
               const isShortfillType = hasAttachedShortFill || Boolean(supplierLink);
-              const hasExplicitShortfall = Boolean(
-                matchingShortfall && (matchingShortfall.shortfallUnits > 0 || matchingShortfall.remainingShortfallUnits > 0)
-              ) || pallet.receiptStatus === 'SHORTFALL';
-
-              const isPartialType = pallet.receiptStatus === 'PARTIALLY_RECEIVED';
-              const isPendingType = pallet.receiptStatus === 'NOT_RECEIVED' || pallet.status === 'PENDING_GATE_IN';
+              const recBat = pallet.receivedBatteries || 0;
+              const isPartialType = pallet.receiptStatus === 'PARTIALLY_RECEIVED' || (recBat > 0 && ((pallet.pendingUnits || 0) > 0 || (pallet.invoicedBatteries || 0) > recBat));
+              const isPendingType = (pallet.receiptStatus === 'NOT_RECEIVED' || pallet.status === 'PENDING_GATE_IN') && recBat === 0 && pallet.receiptStatus !== 'SHORTFALL';
+              const hasExplicitShortfall = (pallet.receiptStatus === 'SHORTFALL' && recBat === 0) || Boolean(
+                matchingShortfall && (matchingShortfall.shortfallUnits > 0 || matchingShortfall.remainingShortfallUnits > 0) && recBat === 0
+              );
 
               const palletType: 'Full' | 'Shortfall' | 'Shortfill' | 'Partial' | 'Pending' = isShortfillType
                 ? 'Shortfill'
-                : hasExplicitShortfall
-                ? 'Shortfall'
                 : isPartialType
                 ? 'Partial'
+                : hasExplicitShortfall
+                ? 'Shortfall'
                 : isPendingType
                 ? 'Pending'
                 : 'Full';
