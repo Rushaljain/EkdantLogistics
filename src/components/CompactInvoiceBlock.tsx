@@ -512,26 +512,31 @@ export function CompactInvoiceBlock({
         <td className="p-3 border-r border-divider/50 text-center whitespace-nowrap min-w-[135px]">
           {cartingStatus === 'Fully Received' && (
             <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-200 border border-emerald-400 text-emerald-950 select-none shadow-2xs">
+              <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-700 mr-1.5" />
               <span>Fully Received</span>
             </span>
           )}
           {cartingStatus === 'Partially Received' && (
             <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-orange-200 border border-orange-400 text-orange-950 select-none shadow-2xs">
+              <span className="inline-block w-1.5 h-1.5 rounded-full bg-orange-700 mr-1.5" />
               <span>Partially Received</span>
             </span>
           )}
           {cartingStatus === 'Not Received' && (
             <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-red-200 border border-red-400 text-red-950 select-none shadow-2xs">
+              <span className="inline-block w-1.5 h-1.5 rounded-full bg-red-700 mr-1.5" />
               <span>Not Received</span>
             </span>
           )}
           {cartingStatus === 'Shortfall' && (
             <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-yellow-200 border border-yellow-400 text-yellow-950 select-none shadow-2xs">
+              <span className="inline-block w-1.5 h-1.5 rounded-full bg-yellow-700 mr-1.5" />
               <span>Shortfall</span>
             </span>
           )}
           {cartingStatus === 'Shortfill' && (
             <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-200 border border-blue-400 text-blue-950 select-none shadow-2xs">
+              <span className="inline-block w-1.5 h-1.5 rounded-full bg-blue-700 mr-1.5" />
               <span>Shortfill</span>
             </span>
           )}
@@ -541,11 +546,13 @@ export function CompactInvoiceBlock({
         <td className="p-3 border-r border-divider/50 text-center whitespace-nowrap min-w-[145px]">
           {stockStatus === 'Ready to Dispatch' && (
             <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-200 border border-emerald-400 text-emerald-950 select-none shadow-2xs">
+              <CheckCircle2 className="w-3.5 h-3.5 mr-1 text-emerald-800" />
               <span>Ready to Dispatch</span>
             </span>
           )}
           {stockStatus === 'Not Ready to Dispatch' && (
             <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-orange-200 border border-orange-400 text-orange-950 select-none shadow-2xs">
+              <Lock className="w-3.5 h-3.5 mr-1 text-orange-800" />
               <span>Not Ready to Dispatch</span>
             </span>
           )}
