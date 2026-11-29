@@ -40,7 +40,8 @@ import {
   type ManualInwardShortFillInput,
   type RecordManualInwardParams,
   toExactWeight,
-  formatToDDMMYYYY
+  formatToDDMMYYYY,
+  recordMovementLog
 } from '../utils/inventoryStore.ts';
 import { parseDocumentsToJSON } from '../utils/documentParser.ts';
 
@@ -717,6 +718,22 @@ export function ManualInwardModal({
         });
       }
 
+      const today = formatToDDMMYYYY(new Date());
+      recordMovementLog({
+        sourceLedgerId: editingEntry?.id,
+        receivedDate: today,
+        status: 'IN_STOCK',
+        direction: 'STOCK_OUT',
+        customer: editingEntry?.customer || 'Consignee',
+        customInvoiceNo: customInvoiceNo || editingEntry?.customInvoiceNo || 'N/A',
+        modelDescription: `Pallet Transfer (PLT #${sourcePalletNum} → PLT #${targetPalletNum})`,
+        pallets: isFullTransfer ? 1 : 0,
+        batteries: unitsToMove,
+        remainingBalancePallets: editingEntry?.balancePallets || 0,
+        remainingBalanceBatteries: remainingSourceUnits,
+        remarks: `Transferred ${unitsToMove} units from PLT #${sourcePalletNum} to PLT #${targetPalletNum} within invoice #${customInvoiceNo || editingEntry?.customInvoiceNo || 'Current'}`
+      });
+
       // Show Acknowledgement pop-up
       setTransferAck({
         sourcePalletNum: `PLT #${sourcePalletNum}`,
@@ -811,6 +828,36 @@ export function ManualInwardModal({
 
       saveCFSLedgerEntries(newLedgerList);
       reloadModalEntries();
+
+      const today = formatToDDMMYYYY(new Date());
+      recordMovementLog({
+        sourceLedgerId: editingEntry?.id,
+        receivedDate: today,
+        status: 'IN_STOCK',
+        direction: 'STOCK_OUT',
+        customer: editingEntry?.customer || targetEntry.customer || 'Consignee',
+        customInvoiceNo: customInvoiceNo || editingEntry?.customInvoiceNo || 'N/A',
+        modelDescription: `Invoice Transfer to #${targetEntry.customInvoiceNo}`,
+        pallets: isFullTransfer ? 1 : 0,
+        batteries: unitsToMove,
+        remainingBalancePallets: editingEntry?.balancePallets || 0,
+        remainingBalanceBatteries: remainingSourceUnits,
+        remarks: `Transferred ${unitsToMove} units from PLT #${sourcePalletNum} to PLT #${targetPalletNum} on Inv #${targetEntry.customInvoiceNo}`
+      });
+      recordMovementLog({
+        sourceLedgerId: targetEntry.id,
+        receivedDate: today,
+        status: 'IN_STOCK',
+        direction: 'STOCK_IN',
+        customer: targetEntry.customer,
+        customInvoiceNo: targetEntry.customInvoiceNo,
+        modelDescription: `Invoice Transfer from #${customInvoiceNo || editingEntry?.customInvoiceNo || 'Inward'}`,
+        pallets: isFullTransfer ? 1 : 0,
+        batteries: unitsToMove,
+        remainingBalancePallets: updatedTargetEntry.balancePallets || 0,
+        remainingBalanceBatteries: updatedTargetEntry.balanceBatteries || 0,
+        remarks: `Received ${unitsToMove} transferred units from PLT #${sourcePalletNum} (Inv #${customInvoiceNo || editingEntry?.customInvoiceNo || 'Inward'}) onto PLT #${targetPalletNum}`
+      });
 
       // If full transfer: discard source pallet from current inward. If partial: preserve with remaining units
       if (isFullTransfer) {

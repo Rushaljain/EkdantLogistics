@@ -1579,7 +1579,14 @@ export function confirmStuffingDispatch(
         vehicleNo: dispatchDetails.vehicleNo || entry.vehicleNo,
         remainingBalancePallets: updated.balancePallets,
         remainingBalanceBatteries: updated.balanceBatteries,
-        remarks: updated.balancePallets === 0 ? 'Full Dispatch (Stock-Out)' : 'PARTIAL / BALANCE IN CFS'
+        remarks: (() => {
+          const isUnitMode = Boolean(palletUnitMap && Object.keys(palletUnitMap).length > 0);
+          const hasFloorStockSpawned = updatedPallets.some((p) => p.isFloorStock && p.status === 'IN_WAREHOUSE');
+          if (isUnitMode || hasFloorStockSpawned) {
+            return `Units Mode Dispatch: ${newlyStuffedBatteries} units loaded into Cont: ${dispatchDetails.containerNo} (balance loose in Floor Stock)`;
+          }
+          return updated.balancePallets === 0 ? 'Full Dispatch (Stock-Out)' : 'PARTIAL / BALANCE IN CFS';
+        })()
       });
     }
 
@@ -3714,6 +3721,26 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
   });
 
   addOrUpdateCFSEntry(newEntry);
+
+  recordMovementLog({
+    sourceLedgerId: newEntry.id,
+    receivedDate: newEntry.cartingInDate || today,
+    status: 'IN_STOCK',
+    direction: 'STOCK_IN',
+    customer: newEntry.customer,
+    customInvoiceNo: newEntry.customInvoiceNo,
+    modelDescription: isInwardPending ? 'Carting Inward (Split Intake)' : 'Carting Inward (Gate-In)',
+    pallets: actualRecPallets,
+    batteries: actualRecBatteries,
+    grossWeightKg: actualRecGross,
+    vehicleNo: newEntry.vehicleNo,
+    remainingBalancePallets: newEntry.balancePallets,
+    remainingBalanceBatteries: newEntry.balanceBatteries,
+    remarks: isInwardPending
+      ? `Split Intake Gate-In (${actualRecBatteries} units landed, ${pendingInwardBatteries} pending arrival) • Truck: ${newEntry.vehicleNo || '—'}`
+      : `Carting Inward Gate-In (${actualRecPallets} Plt, ${actualRecBatteries} Units) • Truck: ${newEntry.vehicleNo || '—'}`
+  });
+
   return newEntry;
 }
 

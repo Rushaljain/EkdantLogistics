@@ -761,14 +761,12 @@ export function WarehouseInventoryHub({
       return;
     }
 
-    // Intercept if any selected pallet belongs to an invoice with pending inward
+    // Intercept if any selected pallet belongs to an invoice with pending inward or shortage
     const pendingEntry = entries.find((e) => {
       const hasSelected = (e.pallets || []).some((p) => selectedPalletIds.has(p.id));
       if (!hasSelected) return false;
-      const pendingBat = (e.pendingInwardBatteries !== undefined)
-        ? e.pendingInwardBatteries
-        : (e.pallets?.reduce((sum, p) => sum + (p.pendingUnits || 0), 0) || 0);
-      return e.inwardStatus === 'PENDING_INWARD' || pendingBat > 0;
+      const missing = getInvoiceMissingUnits(e);
+      return missing.hasMissingStock || e.inwardStatus === 'PENDING_INWARD';
     });
 
     if (pendingEntry) {
@@ -1714,10 +1712,8 @@ export function WarehouseInventoryHub({
                           onConfirmFullGateIn={(entryId) => handleConfirmFullGateIn(entryId)}
                           onOpenDispatch={(invEntry) => handleOpenDispatchForInvoice(invEntry)}
                           onLoadDispatchTool={(invEntry) => {
-                            const pendingBat = (invEntry.pendingInwardBatteries !== undefined)
-                              ? invEntry.pendingInwardBatteries
-                              : (invEntry.pallets?.reduce((sum, p) => sum + (p.pendingUnits || 0), 0) || 0);
-                            const isPendingInward = invEntry.inwardStatus === 'PENDING_INWARD' || pendingBat > 0;
+                            const missing = getInvoiceMissingUnits(invEntry);
+                            const isPendingInward = invEntry.inwardStatus === 'PENDING_INWARD' || missing.hasMissingStock || missing.missingBatteries > 0;
 
                             if (isPendingInward) {
                               setPendingInwardActionPrompt({
@@ -1739,10 +1735,8 @@ export function WarehouseInventoryHub({
                             showToast(`Loaded ${targetPallets.length} ready pallets from #${invEntry.customInvoiceNo} into Dispatch Tool.`);
                           }}
                           onLoadCheckedIntoWorkspace={(pallets) => {
-                            const pendingBat = (entry.pendingInwardBatteries !== undefined)
-                              ? entry.pendingInwardBatteries
-                              : (entry.pallets?.reduce((sum, p) => sum + (p.pendingUnits || 0), 0) || 0);
-                            const isPendingInward = entry.inwardStatus === 'PENDING_INWARD' || pendingBat > 0;
+                            const missing = getInvoiceMissingUnits(entry);
+                            const isPendingInward = entry.inwardStatus === 'PENDING_INWARD' || missing.hasMissingStock || missing.missingBatteries > 0;
 
                             if (isPendingInward) {
                               setPendingInwardActionPrompt({
@@ -2302,7 +2296,7 @@ export function WarehouseInventoryHub({
                                     // Generate chronological tracks for this invoice
                                     const tracks: {
                                       id: string;
-                                      type: 'INWARD' | 'DISPATCH';
+                                      type: 'INWARD' | 'SPLIT_INTAKE' | 'DISPATCH' | 'UNIT_DISPATCH' | 'TRANSFER' | 'SHORTFALL' | 'SHORTFILL';
                                       date: string;
                                       timestamp: number;
                                       pallets: number;
@@ -2322,11 +2316,25 @@ export function WarehouseInventoryHub({
                                     );
 
                                     invMovements.forEach((m) => {
+                                      const isTransfer = (m.remarks || '').toLowerCase().includes('transfer') || (m.modelDescription || '').toLowerCase().includes('transfer');
+                                      const isUnitDispatch = (m.remarks || '').toLowerCase().includes('units mode') || (m.remarks || '').toLowerCase().includes('floor stock');
+                                      const isShortfall = (m.modelDescription || '').toLowerCase().includes('shortfall') || (m.remarks || '').toLowerCase().includes('shortfall');
+                                      const isShortfill = (m.modelDescription || '').toLowerCase().includes('shortfill') || (m.remarks || '').toLowerCase().includes('shortfill');
+                                      const isSplitIntake = (m.modelDescription || '').toLowerCase().includes('split intake') || (m.remarks || '').toLowerCase().includes('partially received');
                                       const isDispatch = m.status === 'DISPATCHED' || m.direction === 'STOCK_OUT';
+
+                                      let trackType: 'INWARD' | 'SPLIT_INTAKE' | 'DISPATCH' | 'UNIT_DISPATCH' | 'TRANSFER' | 'SHORTFALL' | 'SHORTFILL' = 'INWARD';
+                                      if (isTransfer) trackType = 'TRANSFER';
+                                      else if (isUnitDispatch) trackType = 'UNIT_DISPATCH';
+                                      else if (isShortfall) trackType = 'SHORTFALL';
+                                      else if (isShortfill) trackType = 'SHORTFILL';
+                                      else if (isDispatch) trackType = 'DISPATCH';
+                                      else if (isSplitIntake) trackType = 'SPLIT_INTAKE';
+
                                       const dateStr = m.dispatchedDate || m.movementDate || m.receivedDate || formatToDDMMYYYY(m.createdAt);
                                       tracks.push({
                                         id: m.id,
-                                        type: isDispatch ? 'DISPATCH' : 'INWARD',
+                                        type: trackType,
                                         date: dateStr,
                                         timestamp: parseDateStrToTime(dateStr) || new Date(m.createdAt).getTime(),
                                         pallets: isDispatch && (inv.actualStuffedPallets || 0) > 0 && m.pallets > (inv.actualStuffedPallets || 0)
@@ -2428,13 +2436,41 @@ export function WarehouseInventoryHub({
                                               {tracks.map((t) => (
                                                 <tr key={t.id} className="hover:bg-surface-secondary/40 transition-colors">
                                                   <td className="p-2 border-r border-divider whitespace-nowrap">
-                                                    <span className={`px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider ${
-                                                      t.type === 'DISPATCH'
-                                                        ? 'bg-blue-50 text-blue-800 border border-blue-200'
-                                                        : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                                    }`}>
-                                                      {t.type === 'DISPATCH' ? '→ DISPATCH' : '+ INWARD GATE-IN'}
-                                                    </span>
+                                                    {t.type === 'TRANSFER' && (
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-amber-50 text-amber-800 border border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-700">
+                                                        ⇄ TRANSFER
+                                                      </span>
+                                                    )}
+                                                    {t.type === 'UNIT_DISPATCH' && (
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-indigo-50 text-indigo-800 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
+                                                        → UNIT DISPATCH
+                                                      </span>
+                                                    )}
+                                                    {t.type === 'DISPATCH' && (
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-blue-50 text-blue-800 border border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800">
+                                                        → DISPATCH
+                                                      </span>
+                                                    )}
+                                                    {t.type === 'SHORTFALL' && (
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-rose-50 text-rose-800 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800">
+                                                        ⚠ SHORTFALL
+                                                      </span>
+                                                    )}
+                                                    {t.type === 'SHORTFILL' && (
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-purple-50 text-purple-800 border border-purple-200 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800">
+                                                        ★ SHORTFILL
+                                                      </span>
+                                                    )}
+                                                    {t.type === 'SPLIT_INTAKE' && (
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-teal-50 text-teal-800 border border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800">
+                                                        + SPLIT INTAKE
+                                                      </span>
+                                                    )}
+                                                    {t.type === 'INWARD' && (
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800">
+                                                        + INWARD GATE-IN
+                                                      </span>
+                                                    )}
                                                   </td>
                                                   <td className="p-2 border-r border-divider whitespace-nowrap font-medium text-content-primary">
                                                     {t.date}
@@ -3617,12 +3653,9 @@ export function WarehouseInventoryHub({
       {pendingInwardActionPrompt && (() => {
         const pEntry = pendingInwardActionPrompt.entry;
         const actionType = pendingInwardActionPrompt.actionType;
-        const pendBat = (pEntry.pendingInwardBatteries !== undefined)
-          ? pEntry.pendingInwardBatteries
-          : (pEntry.pallets?.reduce((sum, p) => sum + (p.pendingUnits || 0), 0) || 0);
-        const pendPlt = (pEntry.pendingInwardPallets !== undefined)
-          ? pEntry.pendingInwardPallets
-          : (pEntry.pallets?.filter((p) => (p.pendingUnits || 0) > 0 || p.status === 'PENDING_GATE_IN').length || 0);
+        const missing = getInvoiceMissingUnits(pEntry);
+        const pendBat = missing.missingBatteries;
+        const pendPlt = missing.missingPallets;
 
         const isDgBl = actionType === 'DG_BL';
         const isDispatchModal = actionType === 'DISPATCH_MODAL';
@@ -3632,10 +3665,17 @@ export function WarehouseInventoryHub({
           ? 'Material Inward Incomplete'
           : 'Material Inward Incomplete — Carting In Progress';
 
-        const modalSubtitle = `Invoice #${pEntry.customInvoiceNo} has ${pendBat} pending units`;
+        const modalSubtitle = `Invoice #${pEntry.customInvoiceNo} has ${pendBat} pending units (${pendPlt} pallets unreceived)`;
+
+        const readyPallets = (pEntry.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0);
+        const promptPallets = pendingInwardActionPrompt.pallets;
+        const targetPallets = promptPallets.length > 0
+          ? readyPallets.filter((p) => promptPallets.some((sp) => sp.id === p.id || sp.palletNumber === p.palletNumber))
+          : readyPallets;
+        const palletsToLoad = targetPallets.length > 0 ? targetPallets : readyPallets;
 
         return (
-          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in font-sans">
             <div className="bg-surface border border-divider rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
               <div className="flex items-center space-x-3 pb-3 border-b border-divider">
                 <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-300">
@@ -3653,73 +3693,104 @@ export function WarehouseInventoryHub({
                   <strong className="text-amber-700 font-mono font-bold">{pendBat} units</strong> ({pendPlt} pallets) that have not yet arrived in the warehouse.
                 </p>
 
-                <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 space-y-1">
-                  <div className="font-semibold flex items-center space-x-1.5">
-                    <span>⚠️ Operational &amp; Compliance Requirement:</span>
+                <div className="p-3 rounded-lg bg-surface-secondary/70 border border-divider text-content-primary space-y-1.5">
+                  <div className="font-semibold text-xs flex items-center space-x-1.5">
+                    <span>Operational Options:</span>
                   </div>
-                  <p className="text-[11px] leading-normal">
-                    {isDgBl
-                      ? 'Container DG & BL documents can only be generated for stock that is fully accounted for. Unreceived goods cannot be dispatched unless officially classified as Shortfall.'
-                      : 'The Dispatch Tool cannot load unreceived inward stock. To proceed with dispatching only the arrived cargo, unreceived units must be officially converted to Shortfall - Factory Pending. Otherwise, access to the dispatch tool is disabled until remaining material arrives.'}
-                  </p>
+                  <ul className="text-[11px] text-content-secondary space-y-1 list-disc pl-4">
+                    <li>
+                      <strong className="text-emerald-700 dark:text-emerald-400">Proceed with Arrived Stock:</strong> Dispatches only the arrived {palletsToLoad.length} pallets. The {pendBat} missing units remain safely pending arrival on future deliveries.
+                    </li>
+                    <li>
+                      <strong className="text-amber-700 dark:text-amber-400">Declare Shortfall:</strong> Factory confirmed remaining goods will not arrive; records missing units into the Shortfall reconciliation ledger.
+                    </li>
+                  </ul>
                 </div>
-
-                <p>
-                  Would you like to record these <strong className="font-mono">{pendBat} pending units</strong> as{' '}
-                  <strong className="text-content-primary">Shortfall - Factory Pending</strong> in the reconciliation logs and proceed with{' '}
-                  {isDgBl ? 'DG & BL generation' : isDispatchModal ? 'container dispatch' : 'Dispatch Tool loading'}?
-                </p>
               </div>
 
               <div className="pt-3 border-t border-divider flex flex-col sm:flex-row items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setPendingInwardActionPrompt(null)}
-                  className="w-full sm:w-auto px-4 py-2 rounded-lg border border-divider hover:bg-surface-secondary text-content-secondary text-xs font-semibold transition-colors cursor-pointer"
+                  className="w-full sm:w-auto px-3.5 py-2 rounded-lg border border-divider hover:bg-surface-secondary text-content-secondary text-xs font-semibold transition-colors cursor-pointer"
                 >
-                  Wait for Inward
+                  Cancel
                 </button>
+
                 <button
                   type="button"
                   onClick={() => {
                     const updated = convertPendingInwardToShortfall(pEntry.id, 'Shortfall - Factory Pending');
                     if (updated) {
+                      reloadEntries();
+                      const updatedReady = (updated.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0);
+                      const updatedTarget = promptPallets.length > 0
+                        ? updatedReady.filter((p) => promptPallets.some((sp) => sp.id === p.id || sp.palletNumber === p.palletNumber))
+                        : updatedReady;
+                      const finalToLoad = updatedTarget.length > 0 ? updatedTarget : updatedReady;
+
                       if (isDgBl) {
                         markLedgerDocumentCreated([updated.id], 'DG');
                         markLedgerDocumentCreated([updated.id], 'BL');
-                        reloadEntries();
-                        const readyPallets = (updated.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE' && p.receivedBatteries > 0);
-                        const shipment = buildShipmentFromStockPallets(readyPallets, updated.customer, updated.pod, updated.exporterShipper);
-                        onLoadShipmentIntoWorkspace(shipment);
-                        onNavigateToWorkspace();
-                        showToast(`Recorded ${pendBat} units as Shortfall - Factory Pending. DG Manifest & BL ready!`);
-                      } else if (isDispatchTool) {
-                        reloadEntries();
-                        const readyPallets = (updated.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE' && p.receivedBatteries > 0);
-                        const promptPallets = pendingInwardActionPrompt.pallets;
-                        const targetPallets = promptPallets.length > 0
-                          ? readyPallets.filter((p) => promptPallets.some((sp) => sp.id === p.id || sp.palletNumber === p.palletNumber))
-                          : readyPallets;
-                        const palletsToLoad = targetPallets.length > 0 ? targetPallets : readyPallets;
-                        if (palletsToLoad.length === 0) {
-                          showToast('All remaining units converted to Shortfall. No floor pallets available to dispatch.');
-                        } else {
-                          const shipment = buildShipmentFromStockPallets(palletsToLoad, updated.customer, updated.pod, updated.exporterShipper);
+                        if (finalToLoad.length > 0) {
+                          const shipment = buildShipmentFromStockPallets(finalToLoad, updated.customer, updated.pod, updated.exporterShipper, palletUnitMap);
                           onLoadShipmentIntoWorkspace(shipment);
                           onNavigateToWorkspace();
-                          showToast(`Recorded ${pendBat} units as Shortfall. Loaded ${palletsToLoad.length} ready pallets into Dispatch Tool.`);
+                        }
+                        showToast(`Recorded ${pendBat} units as Shortfall. DG & BL generated.`);
+                      } else if (isDispatchTool) {
+                        if (finalToLoad.length === 0) {
+                          showToast('All units recorded as Shortfall. No floor stock to load.');
+                        } else {
+                          const shipment = buildShipmentFromStockPallets(finalToLoad, updated.customer, updated.pod, updated.exporterShipper, palletUnitMap);
+                          onLoadShipmentIntoWorkspace(shipment);
+                          onNavigateToWorkspace();
+                          showToast(`Recorded ${pendBat} units as Shortfall. Loaded ${finalToLoad.length} pallets into Dispatch Tool.`);
                         }
                       } else if (isDispatchModal) {
-                        reloadEntries();
-                        showToast(`Recorded ${pendBat} units as Shortfall - Factory Pending.`);
+                        showToast(`Recorded ${pendBat} units as Shortfall.`);
                         handleOpenDispatchForInvoice(updated);
                       }
                     }
                     setPendingInwardActionPrompt(null);
                   }}
-                  className="w-full sm:w-auto px-4 py-2 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                  className="w-full sm:w-auto px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shadow-xs transition-colors flex items-center justify-center space-x-1.5 cursor-pointer"
                 >
-                  Add to Shortfall &amp; Proceed
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>Declare Shortfall &amp; Proceed</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isDgBl) {
+                      markLedgerDocumentCreated([pEntry.id], 'DG');
+                      markLedgerDocumentCreated([pEntry.id], 'BL');
+                      reloadEntries();
+                      if (palletsToLoad.length > 0) {
+                        const shipment = buildShipmentFromStockPallets(palletsToLoad, pEntry.customer, pEntry.pod, pEntry.exporterShipper, palletUnitMap);
+                        onLoadShipmentIntoWorkspace(shipment);
+                        onNavigateToWorkspace();
+                      }
+                      showToast(`Proceeded with arrived stock. DG & BL ready! (${pendBat} units remain pending arrival).`);
+                    } else if (isDispatchTool) {
+                      if (palletsToLoad.length === 0) {
+                        showToast('No arrived floor pallets available to load.');
+                      } else {
+                        const shipment = buildShipmentFromStockPallets(palletsToLoad, pEntry.customer, pEntry.pod, pEntry.exporterShipper, palletUnitMap);
+                        onLoadShipmentIntoWorkspace(shipment);
+                        onNavigateToWorkspace();
+                        showToast(`Loaded ${palletsToLoad.length} arrived pallets into Dispatch Tool. (${pendBat} units remain pending arrival).`);
+                      }
+                    } else if (isDispatchModal) {
+                      handleOpenDispatchForInvoice(pEntry);
+                    }
+                    setPendingInwardActionPrompt(null);
+                  }}
+                  className="w-full sm:w-auto px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors flex items-center justify-center space-x-1.5 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Proceed with Arrived Stock</span>
                 </button>
               </div>
             </div>
