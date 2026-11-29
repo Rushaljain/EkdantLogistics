@@ -56,7 +56,8 @@ import {
   restoreDispatchedRecord,
   getSuppliedShortFillsForInvoice,
   convertPendingInwardToShortfall,
-  getInvoiceMissingUnits
+  getInvoiceMissingUnits,
+  getInvoiceCartingStatus
 } from '../utils/inventoryStore.ts';
 import { ManualInwardModal } from './ManualInwardModal.tsx';
 import { CompactInvoiceBlock } from './CompactInvoiceBlock.tsx';
@@ -187,7 +188,9 @@ export function WarehouseInventoryHub({
   const [selectedPalletIds, setSelectedPalletIds] = useState<Set<string>>(new Set());
   const [selectedDispatchCustomer, setSelectedDispatchCustomer] = useState<string>('');
   const [expandedInventoryInvoiceIds, setExpandedInventoryInvoiceIds] = useState<Set<string>>(new Set());
-  const [inventoryStatusFilter, setInventoryStatusFilter] = useState<'ALL' | 'IN_WAREHOUSE' | 'SHORTFILL' | 'DISPATCHED' | 'SHORTFALL'>('ALL');
+  const [inventoryStatusFilter, setInventoryStatusFilter] = useState<
+    'ALL' | 'IN_WAREHOUSE' | 'PARTIALLY_RECEIVED' | 'NOT_RECEIVED' | 'SHORTFILL' | 'SHORTFALL'
+  >('ALL');
 
   // 2. Status Logs States (Consolidated Status Tracker + Chronological Activity Tracks)
   const [statusLogFilter, setStatusLogFilter] = useState<
@@ -650,24 +653,21 @@ export function WarehouseInventoryHub({
         const hasOpenShortfall = sfStats.remainingPlt > 0 || sfStats.remainingBat > 0;
         return (e.balancePallets || 0) > 0 || hasOpenShortfall;
       }
+      const cStatus = getInvoiceCartingStatus(e, entries);
       if (inventoryStatusFilter === 'IN_WAREHOUSE') {
-        const sfStats = getEntryShortfallStats(e, selectedMonth);
-        const hasOpenShortfall = sfStats.remainingPlt > 0 || sfStats.remainingBat > 0;
-        return (e.balancePallets || 0) > 0 && e.actualReceivedPallets >= e.invoicedPallets && !hasOpenShortfall;
+        return cStatus === 'Fully Received';
+      }
+      if (inventoryStatusFilter === 'PARTIALLY_RECEIVED') {
+        return cStatus === 'Partially Received';
+      }
+      if (inventoryStatusFilter === 'NOT_RECEIVED') {
+        return cStatus === 'Not Received';
       }
       if (inventoryStatusFilter === 'SHORTFILL') {
-        const hasLinkedShortFill = getSuppliedShortFillsForInvoice(e, entries).length > 0;
-        const hasShortfallWithShortFill = (e.shortfalls || []).some(
-          (sf) => (sf.linkedShortFills || []).length > 0
-        );
-        return hasLinkedShortFill || hasShortfallWithShortFill;
-      }
-      if (inventoryStatusFilter === 'DISPATCHED') {
-        return (e.actualStuffedPallets || 0) > 0 || (e.pallets || []).some((p) => p.status === 'STUFFED_DISPATCHED');
+        return cStatus === 'Shortfill';
       }
       if (inventoryStatusFilter === 'SHORTFALL') {
-        const sfStats = getEntryShortfallStats(e, selectedMonth);
-        return sfStats.remainingPlt > 0 || sfStats.remainingBat > 0;
+        return cStatus === 'Shortfall';
       }
       return true;
     });
@@ -1469,9 +1469,10 @@ export function WarehouseInventoryHub({
                   >
                     <option value="ALL">All Stocks</option>
                     <option value="IN_WAREHOUSE">Fully Received</option>
+                    <option value="PARTIALLY_RECEIVED">Partially Received</option>
+                    <option value="NOT_RECEIVED">Not Received</option>
                     <option value="SHORTFILL">Shortfill</option>
                     <option value="SHORTFALL">Shortfall</option>
-                    <option value="DISPATCHED">Dispatched</option>
                   </select>
                   <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 </div>

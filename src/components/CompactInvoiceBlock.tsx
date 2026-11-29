@@ -26,7 +26,7 @@ import {
   toExactWeight,
   formatToDDMMYYYY,
   getSuppliedShortFillsForInvoice,
-  getInvoiceMissingUnits
+  getInvoiceCartingStatus
 } from '../utils/inventoryStore.ts';
 
 interface CompactInvoiceBlockProps {
@@ -185,50 +185,7 @@ export function CompactInvoiceBlock({
   //       Not Received, Partially Received -> Not Ready to Dispatch
   //       Even if 1 pallet is partially received or not received -> Not Ready to Dispatch
   const { cartingStatus, stockStatus } = useMemo(() => {
-    const pallets = entry.pallets || [];
-
-    // Check if Shortfill (inward contains recovered shortfill units or linked shortfill)
-    const hasShortfill =
-      entry.receiptMode === 'SHORT_FILL' ||
-      (entry.shortFillLinks && entry.shortFillLinks.length > 0) ||
-      suppliedShortFills.length > 0 ||
-      pallets.some((p) => p.receiptStatus === 'SHORTFILL');
-
-    // Check if Shortfall (unreconciled short units/pallets)
-    const hasShortfall =
-      (entry.shortfallBatteries || 0) > 0 ||
-      (entry.shortfallPallets || 0) > 0 ||
-      Boolean(entry.shortfalls && entry.shortfalls.some((s) => (s.shortfallUnits || 0) > 0 || (s.remainingShortfallUnits || 0) > 0)) ||
-      pallets.some((p) => p.receiptStatus === 'SHORTFALL');
-
-    // Check Not Received & Partially Received
-    const missing = getInvoiceMissingUnits(entry);
-    const hasNotReceivedPallet = pallets.some(
-      (p) => p.receiptStatus === 'NOT_RECEIVED' || (p.status === 'PENDING_GATE_IN' && p.receiptStatus !== 'SHORTFALL')
-    );
-    const hasPartiallyReceivedPallet = pallets.some(
-      (p) => p.receiptStatus === 'PARTIALLY_RECEIVED' || ((p.pendingUnits || 0) > 0 && p.receiptStatus !== 'SHORTFALL')
-    );
-    const isPendingInwardLifecycle = entry.inwardStatus === 'PENDING_INWARD' || (entry.pendingInwardBatteries || 0) > 0;
-    const hasUnreceivedQuantities = missing.hasMissingStock && !hasShortfall;
-    const isCompletelyNotReceived =
-      (entry.actualReceivedPallets === 0 && entry.invoicedPallets > 0) ||
-      (pallets.length > 0 && pallets.every((p) => p.receiptStatus === 'NOT_RECEIVED'));
-
-    let cStatus: 'Fully Received' | 'Partially Received' | 'Not Received' | 'Shortfall' | 'Shortfill' = 'Fully Received';
-
-    if (isCompletelyNotReceived) {
-      cStatus = 'Not Received';
-    } else if (hasNotReceivedPallet || hasPartiallyReceivedPallet || isPendingInwardLifecycle || hasUnreceivedQuantities) {
-      cStatus = 'Partially Received';
-    } else if (hasShortfill) {
-      cStatus = 'Shortfill';
-    } else if (hasShortfall) {
-      cStatus = 'Shortfall';
-    } else {
-      cStatus = 'Fully Received';
-    }
-
+    const cStatus = getInvoiceCartingStatus(entry);
     let sStatus: 'Ready to Dispatch' | 'Not Ready to Dispatch' | 'Dispatched' = 'Ready to Dispatch';
 
     if (isFullyDispatched) {
@@ -240,7 +197,7 @@ export function CompactInvoiceBlock({
     }
 
     return { cartingStatus: cStatus, stockStatus: sStatus };
-  }, [entry, suppliedShortFills, isFullyDispatched]);
+  }, [entry, isFullyDispatched]);
 
   // Helper to render one side-by-side pallet table
   const renderPalletTable = (pallets: PalletStockUnit[]) => {

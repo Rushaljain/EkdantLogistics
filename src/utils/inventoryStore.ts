@@ -3768,6 +3768,57 @@ export function getInvoiceMissingUnits(entry: CFSLedgerEntry): {
 }
 
 /**
+ * Computes standard Carting Status for any ledger entry:
+ * 'Fully Received' | 'Partially Received' | 'Not Received' | 'Shortfall' | 'Shortfill'
+ */
+export function getInvoiceCartingStatus(
+  entry: CFSLedgerEntry,
+  allEntries?: CFSLedgerEntry[]
+): 'Fully Received' | 'Partially Received' | 'Not Received' | 'Shortfall' | 'Shortfill' {
+  const pallets = entry.pallets || [];
+
+  const suppliedShortFills = getSuppliedShortFillsForInvoice(entry, allEntries);
+  const hasShortfill =
+    entry.receiptMode === 'SHORT_FILL' ||
+    (entry.shortFillLinks && entry.shortFillLinks.length > 0) ||
+    suppliedShortFills.length > 0 ||
+    pallets.some((p) => p.receiptStatus === 'SHORTFILL');
+
+  const hasShortfall =
+    (entry.shortfallBatteries || 0) > 0 ||
+    (entry.shortfallPallets || 0) > 0 ||
+    Boolean(entry.shortfalls && entry.shortfalls.some((s) => (s.shortfallUnits || 0) > 0 || (s.remainingShortfallUnits || 0) > 0)) ||
+    pallets.some((p) => p.receiptStatus === 'SHORTFALL');
+
+  const missing = getInvoiceMissingUnits(entry);
+  const hasNotReceivedPallet = pallets.some(
+    (p) => p.receiptStatus === 'NOT_RECEIVED' || (p.status === 'PENDING_GATE_IN' && p.receiptStatus !== 'SHORTFALL')
+  );
+  const hasPartiallyReceivedPallet = pallets.some(
+    (p) => p.receiptStatus === 'PARTIALLY_RECEIVED' || ((p.pendingUnits || 0) > 0 && p.receiptStatus !== 'SHORTFALL')
+  );
+  const isPendingInwardLifecycle = entry.inwardStatus === 'PENDING_INWARD' || (entry.pendingInwardBatteries || 0) > 0;
+  const hasUnreceivedQuantities = missing.hasMissingStock && !hasShortfall;
+  const isCompletelyNotReceived =
+    (entry.actualReceivedPallets === 0 && entry.invoicedPallets > 0) ||
+    (pallets.length > 0 && pallets.every((p) => p.receiptStatus === 'NOT_RECEIVED'));
+
+  if (isCompletelyNotReceived) {
+    return 'Not Received';
+  }
+  if (hasNotReceivedPallet || hasPartiallyReceivedPallet || isPendingInwardLifecycle || hasUnreceivedQuantities) {
+    return 'Partially Received';
+  }
+  if (hasShortfill) {
+    return 'Shortfill';
+  }
+  if (hasShortfall) {
+    return 'Shortfall';
+  }
+  return 'Fully Received';
+}
+
+/**
  * Converts remaining pending unreceived units for an in-progress carting invoice into a formal
  * ShortfallRecord (mode: 'PALLET' or 'UNITS') labeled "Shortfall - Factory Pending", closing the pending inward
  * and immediately unlocking DG and BL document generation and dispatch execution.
