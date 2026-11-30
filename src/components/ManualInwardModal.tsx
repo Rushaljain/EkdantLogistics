@@ -2900,10 +2900,10 @@ export function ManualInwardModal({
 
           {/* Pending Inward Notice */}
           {summaryMetrics.pendingUnits > 0 && (
-            <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex items-center space-x-2 shadow-2xs">
+            <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 text-black text-xs flex items-center space-x-2 shadow-2xs">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>
-                <strong>Partial Inward In-Progress:</strong> {summaryMetrics.pendingUnits} units ({summaryMetrics.pendingPallets} pallets) are pending arrival in future shipments. This invoice will be marked <strong>Pending Inward</strong>. Future deliveries can be logged directly into this invoice anytime.
+              <span className="text-black">
+                <strong className="text-black">Partial Inward In-Progress:</strong> {summaryMetrics.pendingUnits} units ({summaryMetrics.pendingPallets} pallets) are pending arrival in future shipments. This invoice will be marked <strong className="text-black">Pending Inward</strong>. Future deliveries can be logged directly into this invoice anytime.
               </span>
             </div>
           )}
