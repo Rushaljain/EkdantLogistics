@@ -173,8 +173,16 @@ export function CompactInvoiceBlock({
   const isFullyDispatched = entry.balancePallets === 0 && (entry.balanceBatteries === 0 || entry.balanceBatteries === undefined) && ((entry.actualStuffedPallets || 0) > 0 || (entry.actualStuffedBatteries || 0) > 0);
 
   // Formatted date fallbacks
-  const invoiceDateStr = entry.invoiceDate || (entry.createdAt ? formatToDDMMYYYY(new Date(entry.createdAt)) : '—');
-  const gateInDateStr = entry.cartingInDate || entry.truckReportingDate || entry.lastPltRecdDate || '—';
+  const cleanDateStr = (d?: string | null): string => {
+    if (!d) return '';
+    const s = String(d).trim();
+    if (s === '-' || s === '—' || s === 'N/A' || s === 'null' || s === 'undefined' || s === '0' || s === 'false') return '';
+    return s;
+  };
+
+  const invoiceDateStr = cleanDateStr(entry.invoiceDate) || cleanDateStr(entry.createdAt ? formatToDDMMYYYY(new Date(entry.createdAt)) : '') || '—';
+  const gateInDateStr = cleanDateStr(entry.cartingInDate) || cleanDateStr(entry.truckReportingDate) || cleanDateStr(entry.lastPltRecdDate) || cleanDateStr(entry.createdAt ? formatToDDMMYYYY(new Date(entry.createdAt)) : '') || '—';
+  const secondVehDateStr = cleanDateStr(entry.secondVehicleDate);
 
   // -------------------------------------------------------------------------
   // Carting Status & Stock Status Determination
@@ -374,6 +382,11 @@ export function CompactInvoiceBlock({
                     >
                       {palletType}
                     </span>
+                    {palletType === 'Partial' && pallet.partialReceipts && pallet.partialReceipts.length > 0 && (
+                      <div className="text-[9px] text-indigo-700 font-mono mt-0.5 leading-tight" title={pallet.partialReceipts.map((r) => `${r.arrivalDate}: +${r.unitsReceived}u`).join(', ')}>
+                        {pallet.partialReceipts.map((r) => r.arrivalDate).join(', ')}
+                      </div>
+                    )}
                   </td>
 
                   {/* Qty (u) */}
@@ -498,7 +511,12 @@ export function CompactInvoiceBlock({
 
         {/* Col 6: Carting / Gate-In */}
         <td className="p-3 border-r border-divider/50 whitespace-nowrap text-xs font-mono text-content-secondary">
-          {gateInDateStr}
+          <div>{gateInDateStr}</div>
+          {secondVehDateStr && secondVehDateStr !== gateInDateStr && (
+            <div className="text-[10px] text-indigo-600 font-semibold mt-0.5" title={`Second Vehicle Arrival Date: ${secondVehDateStr}`}>
+              Part 2: {secondVehDateStr}
+            </div>
+          )}
         </td>
 
         {/* Col 7: Ageing */}

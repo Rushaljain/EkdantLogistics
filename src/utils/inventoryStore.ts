@@ -3717,9 +3717,17 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
     })(),
     dgCreated: existingEntry ? existingEntry.dgCreated : false,
     blCreated: existingEntry ? existingEntry.blCreated : false,
-    cartingInDate: params.cartingInDate || (existingEntry?.cartingInDate) || today,
+    cartingInDate: (params.cartingInDate && params.cartingInDate !== '-' && params.cartingInDate !== '—')
+      ? params.cartingInDate
+      : ((existingEntry?.cartingInDate && existingEntry?.cartingInDate !== '-' && existingEntry?.cartingInDate !== '—')
+        ? existingEntry.cartingInDate
+        : today),
     vehicleNo: params.vehicleNo || (existingEntry?.vehicleNo) || '',
-    truckReportingDate: params.truckReportingDate || (existingEntry?.truckReportingDate) || today,
+    truckReportingDate: (params.truckReportingDate && params.truckReportingDate !== '-' && params.truckReportingDate !== '—')
+      ? params.truckReportingDate
+      : ((existingEntry?.truckReportingDate && existingEntry?.truckReportingDate !== '-' && existingEntry?.truckReportingDate !== '—')
+        ? existingEntry.truckReportingDate
+        : today),
     lastPltRecdDate: actualRecPallets === computedInvoicedPallets ? today : (existingEntry?.lastPltRecdDate || ''),
     actualStuffedPallets: stuffedPallets,
     actualStuffedBatteries: stuffedBatteries,
@@ -3740,9 +3748,15 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
   addOrUpdateCFSEntry(newEntry);
 
   const isEdit = Boolean(existingEntry);
+  const validReceivedDate = (newEntry.cartingInDate && newEntry.cartingInDate !== '-' && newEntry.cartingInDate !== '—')
+    ? newEntry.cartingInDate
+    : (newEntry.truckReportingDate && newEntry.truckReportingDate !== '-' && newEntry.truckReportingDate !== '—')
+    ? newEntry.truckReportingDate
+    : today;
+
   recordMovementLog({
     sourceLedgerId: newEntry.id,
-    receivedDate: newEntry.cartingInDate || today,
+    receivedDate: validReceivedDate,
     status: 'IN_STOCK',
     direction: 'STOCK_IN',
     customer: newEntry.customer,
@@ -3764,6 +3778,46 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
       ? `Split Intake Gate-In (${actualRecBatteries} units landed, ${pendingInwardBatteries} pending arrival) • Truck: ${newEntry.vehicleNo || '—'}`
       : `Carting Inward Gate-In (${actualRecPallets} Plt, ${actualRecBatteries} Units) • Truck: ${newEntry.vehicleNo || '—'}`
   });
+
+  // Also record distinct partial arrival batch logs if present on pallets
+  const partialBatchesByDate: Record<string, { units: number; pallets: number; pltNums: (string | number)[] }> = {};
+  (finalPalletUnits || []).forEach((p) => {
+    (p.partialReceipts || []).forEach((pr) => {
+      const pDate = (pr.arrivalDate && pr.arrivalDate !== '-' && pr.arrivalDate !== '—') ? pr.arrivalDate : today;
+      if (!partialBatchesByDate[pDate]) {
+        partialBatchesByDate[pDate] = { units: 0, pallets: 0, pltNums: [] };
+      }
+      partialBatchesByDate[pDate].units += pr.unitsReceived;
+      if (!partialBatchesByDate[pDate].pltNums.includes(p.palletNumber)) {
+        partialBatchesByDate[pDate].pltNums.push(p.palletNumber);
+        partialBatchesByDate[pDate].pallets += 1;
+      }
+    });
+  });
+
+  const dateKeys = Object.keys(partialBatchesByDate);
+  if (dateKeys.length > 1) {
+    dateKeys.forEach((d) => {
+      if (d !== validReceivedDate) {
+        const batch = partialBatchesByDate[d];
+        recordMovementLog({
+          sourceLedgerId: newEntry.id,
+          receivedDate: d,
+          status: 'IN_STOCK',
+          direction: 'STOCK_IN',
+          customer: newEntry.customer,
+          customInvoiceNo: newEntry.customInvoiceNo,
+          modelDescription: 'Carting Inward (Split Intake)',
+          pallets: batch.pallets,
+          batteries: batch.units,
+          vehicleNo: newEntry.vehicleNo,
+          remainingBalancePallets: newEntry.balancePallets,
+          remainingBalanceBatteries: newEntry.balanceBatteries,
+          remarks: `Partial Delivery Arrived: +${batch.units} units across ${batch.pallets} pallet(s) (PLT #${batch.pltNums.slice(0, 4).join(', #')}) on ${d}`
+        });
+      }
+    });
+  }
 
   if (params.shortFillInputs && params.shortFillInputs.length > 0) {
     const totalSupplied = params.shortFillInputs.reduce((s: number, sf) => s + (sf.unitsFilled || 0), 0);

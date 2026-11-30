@@ -2295,6 +2295,13 @@ export function WarehouseInventoryHub({
                                 <td colSpan={16} className="p-4">
                                   {(() => {
                                     // Generate chronological tracks for this invoice
+                                    const cleanDateStr = (d?: string | null): string => {
+                                      if (!d) return '';
+                                      const s = String(d).trim();
+                                      if (s === '-' || s === '—' || s === 'N/A' || s === 'null' || s === 'undefined' || s === '0' || s === 'false') return '';
+                                      return s;
+                                    };
+
                                     const tracks: {
                                       id: string;
                                       type: 'INWARD' | 'SPLIT_INTAKE' | 'DISPATCH' | 'UNIT_DISPATCH' | 'TRANSFER' | 'SHORTFALL' | 'SHORTFILL' | 'INWARD_EDIT' | 'FLOOR_STOCK';
@@ -2337,7 +2344,7 @@ export function WarehouseInventoryHub({
                                       else if (isDispatch) trackType = 'DISPATCH';
                                       else if (isSplitIntake) trackType = 'SPLIT_INTAKE';
 
-                                      const dateStr = m.dispatchedDate || m.movementDate || m.receivedDate || formatToDDMMYYYY(m.createdAt);
+                                      const dateStr = cleanDateStr(m.dispatchedDate) || cleanDateStr(m.movementDate) || cleanDateStr(m.receivedDate) || cleanDateStr(formatToDDMMYYYY(m.createdAt)) || '—';
                                       tracks.push({
                                         id: m.id,
                                         type: trackType,
@@ -2361,10 +2368,119 @@ export function WarehouseInventoryHub({
                                       });
                                     });
 
+                                    // Extract pallet-level partial arrival intake logs
+                                    const palletPartialIntakes: {
+                                      arrivalDate: string;
+                                      palletNumber: string | number;
+                                      unitsReceived: number;
+                                      recordedAt: string;
+                                      notes?: string;
+                                    }[] = [];
+
+                                    (inv.pallets || []).forEach((p) => {
+                                      (p.partialReceipts || []).forEach((pr) => {
+                                        const pDate = cleanDateStr(pr.arrivalDate);
+                                        if (pDate) {
+                                          palletPartialIntakes.push({
+                                              arrivalDate: pDate,
+                                              palletNumber: p.palletNumber,
+                                              unitsReceived: pr.unitsReceived,
+                                              recordedAt: pr.recordedAt,
+                                              notes: pr.notes
+                                          });
+                                        }
+                                      });
+                                    });
+
+                                    if (palletPartialIntakes.length > 0) {
+                                      const groupedIntakesByDate: Record<string, {
+                                        arrivalDate: string;
+                                        palletsCount: number;
+                                        unitsReceived: number;
+                                        palletNumbers: (string | number)[];
+                                        recordedAt: string;
+                                      }> = {};
+
+                                      palletPartialIntakes.forEach((pr) => {
+                                        if (!groupedIntakesByDate[pr.arrivalDate]) {
+                                          groupedIntakesByDate[pr.arrivalDate] = {
+                                            arrivalDate: pr.arrivalDate,
+                                            palletsCount: 0,
+                                            unitsReceived: 0,
+                                            palletNumbers: [],
+                                            recordedAt: pr.recordedAt
+                                          };
+                                        }
+                                        groupedIntakesByDate[pr.arrivalDate].unitsReceived += pr.unitsReceived;
+                                        if (!groupedIntakesByDate[pr.arrivalDate].palletNumbers.includes(pr.palletNumber)) {
+                                          groupedIntakesByDate[pr.arrivalDate].palletNumbers.push(pr.palletNumber);
+                                          groupedIntakesByDate[pr.arrivalDate].palletsCount += 1;
+                                        }
+                                      });
+
+                                      Object.values(groupedIntakesByDate).forEach((group, gIdx) => {
+                                        const alreadyTracked = tracks.some(
+                                          (t) => (t.type === 'SPLIT_INTAKE' || t.type === 'INWARD') && t.date === group.arrivalDate
+                                        );
+                                        if (!alreadyTracked) {
+                                          tracks.push({
+                                            id: `partial_intake_${inv.id}_${gIdx}`,
+                                            type: 'SPLIT_INTAKE',
+                                            date: group.arrivalDate,
+                                            timestamp: parseDateStrToTime(group.arrivalDate) || (group.recordedAt ? new Date(group.recordedAt).getTime() : Date.now()),
+                                            pallets: group.palletsCount,
+                                            batteries: group.unitsReceived,
+                                            vehicleNo: inv.vehicleNo,
+                                            remainingBalPlt: inv.actualReceivedPallets !== undefined ? inv.actualReceivedPallets : inv.invoicedPallets,
+                                            remainingBalBat: inv.actualReceivedBatteries !== undefined ? inv.actualReceivedBatteries : inv.invoicedBatteries,
+                                            remarks: `Partial Intake Landed: +${group.unitsReceived} units across ${group.palletsCount} pallet(s) (PLT #${group.palletNumbers.slice(0, 5).join(', #')}${group.palletNumbers.length > 5 ? '...' : ''})`,
+                                            rawRecord: inv
+                                          });
+                                        }
+                                      });
+                                    }
+
+                                    // Second Delivery Vehicle Track
+                                    const secVehDate = cleanDateStr(inv.secondVehicleDate);
+                                    if (secVehDate && !tracks.some((t) => t.date === secVehDate)) {
+                                      tracks.push({
+                                        id: `second_veh_${inv.id}`,
+                                        type: 'SPLIT_INTAKE',
+                                        date: secVehDate,
+                                        timestamp: parseDateStrToTime(secVehDate) || Date.now(),
+                                        pallets: 0,
+                                        batteries: 0,
+                                        vehicleNo: inv.secondVehicleNo || inv.vehicleNo,
+                                        remainingBalPlt: inv.balancePallets || 0,
+                                        remainingBalBat: inv.balanceBatteries || 0,
+                                        remarks: `Second Delivery Vehicle Arrived: Truck ${inv.secondVehicleNo || inv.vehicleNo || 'Partial Delivery'}`,
+                                        rawRecord: inv
+                                      });
+                                    }
+
+                                    // Last Pallet Received Date Track
+                                    const lastRecdDate = cleanDateStr(inv.lastPltRecdDate);
+                                    const initialInwDate = cleanDateStr(inv.cartingInDate);
+                                    if (lastRecdDate && lastRecdDate !== initialInwDate && !tracks.some((t) => t.date === lastRecdDate)) {
+                                      tracks.push({
+                                        id: `last_plt_${inv.id}`,
+                                        type: 'SPLIT_INTAKE',
+                                        date: lastRecdDate,
+                                        timestamp: parseDateStrToTime(lastRecdDate) || Date.now(),
+                                        pallets: 0,
+                                        batteries: 0,
+                                        vehicleNo: inv.vehicleNo,
+                                        remainingBalPlt: inv.balancePallets || 0,
+                                        remainingBalBat: inv.balanceBatteries || 0,
+                                        remarks: `Final Pallet Delivery Received (Completed Inward Delivery)`,
+                                        rawRecord: inv
+                                      });
+                                    }
+
                                     // If no dispatch record in movements but invoice has stuffed quantity, add synthesized dispatch
                                     const hasDispatchTrack = tracks.some((t) => t.type === 'DISPATCH');
                                     if (!hasDispatchTrack && (inv.actualStuffedPallets || 0) > 0) {
-                                      const dispDate = inv.stuffingDate || inv.portGateInDate || inv.pickupDate || formatToDDMMYYYY(inv.updatedAt || inv.createdAt);
+                                      const dispDate = cleanDateStr(inv.stuffingDate) || cleanDateStr(inv.portGateInDate) || cleanDateStr(inv.pickupDate) || cleanDateStr(formatToDDMMYYYY(inv.updatedAt || inv.createdAt)) || '—';
                                       tracks.push({
                                         id: `disp_synth_${inv.id}`,
                                         type: 'DISPATCH',
@@ -2384,9 +2500,19 @@ export function WarehouseInventoryHub({
                                     }
 
                                     // Ensure inward track exists
-                                    const hasInwardTrack = tracks.some((t) => t.type === 'INWARD');
-                                    if (!hasInwardTrack) {
-                                      const inwDate = inv.cartingInDate || inv.truckReportingDate || inv.invoiceDate || formatToDDMMYYYY(inv.createdAt);
+                                    if (!tracks.some((t) => t.type === 'INWARD')) {
+                                      let inwDate = cleanDateStr(inv.cartingInDate) ||
+                                                    cleanDateStr(inv.truckReportingDate) ||
+                                                    cleanDateStr(inv.invoiceDate) ||
+                                                    cleanDateStr(inv.lastPltRecdDate);
+
+                                      if (!inwDate && palletPartialIntakes.length > 0) {
+                                        inwDate = palletPartialIntakes[0].arrivalDate;
+                                      }
+                                      if (!inwDate) {
+                                        inwDate = cleanDateStr(formatToDDMMYYYY(inv.createdAt)) || formatToDDMMYYYY(new Date());
+                                      }
+
                                       tracks.push({
                                         id: `inw_synth_${inv.id}`,
                                         type: 'INWARD',
@@ -2490,7 +2616,7 @@ export function WarehouseInventoryHub({
                                                     )}
                                                   </td>
                                                   <td className="p-2 border-r border-divider whitespace-nowrap font-medium text-content-primary">
-                                                    {t.date}
+                                                    {cleanDateStr(t.date) || cleanDateStr(inv.cartingInDate) || cleanDateStr(inv.truckReportingDate) || cleanDateStr(formatToDDMMYYYY(inv.createdAt)) || '—'}
                                                   </td>
                                                   <td className="p-2 border-r border-divider text-right font-semibold">
                                                     {t.pallets} Plt
