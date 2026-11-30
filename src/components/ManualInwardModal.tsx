@@ -14,7 +14,6 @@ import {
   AlertTriangle,
   ArrowDownToLine,
   Boxes,
-  RefreshCw,
   Sparkles,
   Loader2,
   Check,
@@ -948,38 +947,6 @@ export function ManualInwardModal({
     );
   };
 
-  const handleAutoPopulatePalletRows = () => {
-    if (invPallets <= 0) return;
-    const avgUnits = invBatteries > 0 ? Math.floor(invBatteries / invPallets) : 0;
-    const remainder = invBatteries > 0 ? invBatteries - avgUnits * invPallets : 0;
-    const avgNet = netKg && invPallets > 0 ? toExactWeight(netKg / invPallets) : undefined;
-    const avgGross = grossKg > 0 && invPallets > 0 ? toExactWeight(grossKg / invPallets) : undefined;
-
-    const newRows: InwardPalletRow[] = [];
-    for (let i = 1; i <= invPallets; i++) {
-      const units = i === invPallets ? avgUnits + remainder : avgUnits;
-      newRows.push({
-        id: `plt_row_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`,
-        palletNumber: String(i),
-        model: 'STANDARD',
-        billedUnits: units > 0 ? units : '',
-        netWeightKg: avgNet,
-        grossWeightKg: avgGross,
-        receiptStatus: 'NOT_RECEIVED',
-        isFullMissing: false,
-        shortfallUnits: '',
-        priorInvoiceNo: '',
-        priorShortfallPalletNumber: '',
-        shortfillEntirePallet: false,
-        shortfillUnits: '',
-        regularUnits: 0,
-        palletNumberChanged: false,
-        arrivedPalletNumber: ''
-      });
-    }
-    setPalletRows(newRows);
-  };
-
   // Helper to get open shortfall pallets for a specific prior invoice
   const getOpenPalletsForInvoice = (invNo?: string) => {
     if (!invNo) return [];
@@ -1872,17 +1839,6 @@ export function ManualInwardModal({
                 </span>
               </div>
               <div className="flex items-center space-x-2">
-                {invPallets > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleAutoPopulatePalletRows}
-                    className="px-2.5 py-1 rounded-lg bg-surface border border-divider hover:bg-surface-secondary text-content-secondary hover:text-content-primary text-xs font-medium flex items-center space-x-1 cursor-pointer transition-colors"
-                    title={`Auto-generate ${invPallets} pallet rows matching Invoiced Pallets`}
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    <span>Auto-Fill Rows ({invPallets})</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={handleAddPalletRow}
