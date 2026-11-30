@@ -4453,8 +4453,15 @@ export function restoreDispatchedRecord(
   let recombinedFloorUnits = 0;
   let recombinedFloorPallets = 0;
 
-  if (recombineFloorStock && restoredPalletIds.size > 0) {
+  if (recombineFloorStock) {
     const floorPalletIdsToRemove = new Set<string>();
+
+    const cleanPalletNo = (val: any) =>
+      String(val || '')
+        .replace(/^PLT\s*#?/i, '')
+        .replace(/^#/, '')
+        .trim()
+        .toLowerCase();
 
     // Identify loose floor stock pallets spawned from or associated with this dispatch/invoice
     const floorStockPallets = updatedPallets.filter(
@@ -4465,15 +4472,26 @@ export function restoreDispatchedRecord(
     );
 
     floorStockPallets.forEach((fp) => {
-      // Find matching restored parent pallet
-      const parentPallet = updatedPallets.find(
-        (p) =>
-          restoredPalletIds.has(p.id) &&
-          ((fp.parentPalletNumber !== undefined && p.palletNumber === fp.parentPalletNumber) ||
-            (fp.palletNumber !== undefined && p.palletNumber === fp.palletNumber) ||
-            fp.id.startsWith(`${p.id}_floor_`) ||
-            fp.id.includes(p.id))
-      ) || (restoredPalletIds.size === 1 ? updatedPallets.find((p) => restoredPalletIds.has(p.id)) : undefined);
+      const fpTargetNum = cleanPalletNo(fp.parentPalletNumber || fp.palletNumber);
+
+      // Strictly find the matching parent pallet: must NOT be loose floor stock and must match ID prefix or pallet number
+      const parentPallet = updatedPallets.find((p) => {
+        if (p.id === fp.id) return false;
+        if (p.isFloorStock || p.id.includes('_floor_')) return false;
+
+        // 1. Direct ID prefix match (fp.id was generated as `${p.id}_floor_${timestamp}`)
+        if (fp.id.startsWith(`${p.id}_floor_`) || (fp.id.includes('_floor_') && fp.id.split('_floor_')[0] === p.id)) {
+          return true;
+        }
+
+        // 2. Normalized pallet number match (e.g. "3" === "3", "4" === "4")
+        const pNum = cleanPalletNo(p.palletNumber);
+        if (fpTargetNum && pNum && pNum === fpTargetNum) {
+          return true;
+        }
+
+        return false;
+      });
 
       if (parentPallet) {
         const looseUnits = fp.receivedBatteries || fp.invoicedBatteries || 0;
