@@ -3183,15 +3183,73 @@ export function WarehouseInventoryHub({
                 />
               </div>
 
-              <div>
-                <label className="block text-content-secondary mb-1">Shipping Bill No.</label>
-                <input
-                  type="text"
-                  value={dispatchDetails.shippingBillNo}
-                  onChange={(e) => setDispatchDetails({ ...dispatchDetails, shippingBillNo: e.target.value })}
-                  placeholder="e.g. 5622160"
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono focus:outline-none focus:border-brand-primary"
-                />
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="block text-content-secondary">Shipping Bill No.</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const current = dispatchDetails.shippingBillNo ? dispatchDetails.shippingBillNo.split(/[,/]/).map(s => s.trim()) : [''];
+                      const updated = [...current, ''].join(', ');
+                      setDispatchDetails({ ...dispatchDetails, shippingBillNo: updated });
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-primary hover:text-brand-primary/80 transition-colors px-1.5 py-0.5 rounded border border-brand-primary/30 hover:border-brand-primary/60 bg-brand-primary/5"
+                    title="Add another Shipping Bill No."
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add</span>
+                  </button>
+                </div>
+
+                {(() => {
+                  const bills = dispatchDetails.shippingBillNo
+                    ? dispatchDetails.shippingBillNo.split(/[,/]/).map(s => s.trim())
+                    : [''];
+                  const list = bills.length > 0 ? bills : [''];
+
+                  const updateBillAtIndex = (idx: number, val: string) => {
+                    const next = [...list];
+                    next[idx] = val;
+                    setDispatchDetails({
+                      ...dispatchDetails,
+                      shippingBillNo: next.join(', ')
+                    });
+                  };
+
+                  const removeBillAtIndex = (idx: number) => {
+                    const next = list.filter((_, i) => i !== idx);
+                    setDispatchDetails({
+                      ...dispatchDetails,
+                      shippingBillNo: next.length > 0 ? next.join(', ') : ''
+                    });
+                  };
+
+                  return (
+                    <div className="space-y-1.5">
+                      {list.map((bill, idx) => (
+                        <div key={idx} className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={bill}
+                            onChange={(e) => updateBillAtIndex(idx, e.target.value)}
+                            placeholder={idx === 0 ? "e.g. 5622160" : `SB #${idx + 1}`}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono focus:outline-none focus:border-brand-primary"
+                          />
+                          {list.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => removeBillAtIndex(idx)}
+                              className="p-1.5 rounded-lg text-content-secondary hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors border border-transparent hover:border-rose-200"
+                              title="Remove this shipping bill"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div>
