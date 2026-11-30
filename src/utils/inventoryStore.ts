@@ -4362,13 +4362,16 @@ export function markLedgerDocumentCreated(ledgerIds: string[], docType: 'DG' | '
 export function restoreDispatchedRecord(
   dispatchOrLogId: string,
   customInvoiceNo?: string,
-  directLedgerId?: string
+  directLedgerId?: string,
+  recombineFloorStock: boolean = true
 ): {
   success: boolean;
   error?: string;
   restoredEntry?: CFSLedgerEntry;
   restoredPallets?: number;
   restoredBatteries?: number;
+  recombinedFloorUnits?: number;
+  recombinedFloorPallets?: number;
 } {
   const rawId = (dispatchOrLogId || '').trim();
   const cleanId = rawId
@@ -4418,11 +4421,13 @@ export function restoreDispatchedRecord(
   const entry = existingEntries[entryIndex];
   const containerNo = targetLog?.containerNo?.trim().toUpperCase() || entry.containerNo?.trim().toUpperCase() || '';
   const dispatchedIds = new Set(entry.dispatchedPalletIds || []);
+  const restoredPalletIds = new Set<string>();
+  const restoredPalletNumbers = new Set<string | number>();
 
   let restoredPalletsCount = 0;
   let restoredBatteriesCount = 0;
 
-  const updatedPallets = (entry.pallets || []).map((p) => {
+  let updatedPallets = (entry.pallets || []).map((p) => {
     const isMatchingContainer = Boolean(containerNo && p.containerNo && p.containerNo.trim().toUpperCase() === containerNo);
     const isDispatched = p.status === 'STUFFED_DISPATCHED';
 
@@ -4430,6 +4435,10 @@ export function restoreDispatchedRecord(
       restoredPalletsCount += 1;
       restoredBatteriesCount += p.receivedBatteries || p.invoicedBatteries || 0;
       dispatchedIds.delete(p.id);
+      restoredPalletIds.add(p.id);
+      if (p.palletNumber !== undefined) restoredPalletNumbers.add(p.palletNumber);
+      if (p.parentPalletNumber !== undefined) restoredPalletNumbers.add(p.parentPalletNumber);
+
       return {
         ...p,
         status: 'IN_WAREHOUSE' as const,
@@ -4441,7 +4450,60 @@ export function restoreDispatchedRecord(
     return p;
   });
 
-  const recPallets = Number(entry.actualReceivedPallets) || Number(entry.invoicedPallets) || 0;
+  let recombinedFloorUnits = 0;
+  let recombinedFloorPallets = 0;
+
+  if (recombineFloorStock && restoredPalletIds.size > 0) {
+    const floorPalletIdsToRemove = new Set<string>();
+
+    // Identify loose floor stock pallets spawned from or associated with this dispatch/invoice
+    const floorStockPallets = updatedPallets.filter(
+      (p) =>
+        p.status === 'IN_WAREHOUSE' &&
+        !restoredPalletIds.has(p.id) &&
+        (p.isFloorStock || p.id.includes('_floor_') || p.parentPalletNumber !== undefined)
+    );
+
+    floorStockPallets.forEach((fp) => {
+      // Find matching restored parent pallet
+      const parentPallet = updatedPallets.find(
+        (p) =>
+          restoredPalletIds.has(p.id) &&
+          ((fp.parentPalletNumber !== undefined && p.palletNumber === fp.parentPalletNumber) ||
+            (fp.palletNumber !== undefined && p.palletNumber === fp.palletNumber) ||
+            fp.id.startsWith(`${p.id}_floor_`) ||
+            fp.id.includes(p.id))
+      ) || (restoredPalletIds.size === 1 ? updatedPallets.find((p) => restoredPalletIds.has(p.id)) : undefined);
+
+      if (parentPallet) {
+        const looseUnits = fp.receivedBatteries || fp.invoicedBatteries || 0;
+        const looseGross = fp.grossWeightKg || 0;
+        const looseNet = fp.netWeightKg || 0;
+
+        parentPallet.receivedBatteries = (parentPallet.receivedBatteries || 0) + looseUnits;
+        parentPallet.invoicedBatteries = (parentPallet.invoicedBatteries || 0) + looseUnits;
+        parentPallet.grossWeightKg = toExactWeight((parentPallet.grossWeightKg || 0) + looseGross);
+        if (parentPallet.netWeightKg !== undefined || looseNet > 0) {
+          parentPallet.netWeightKg = toExactWeight((parentPallet.netWeightKg || 0) + looseNet);
+        }
+        parentPallet.isFloorStock = false;
+        parentPallet.parentPalletNumber = undefined;
+
+        recombinedFloorUnits += looseUnits;
+        recombinedFloorPallets += 1;
+        floorPalletIdsToRemove.add(fp.id);
+      }
+    });
+
+    if (floorPalletIdsToRemove.size > 0) {
+      updatedPallets = updatedPallets.filter((p) => !floorPalletIdsToRemove.has(p.id));
+    }
+  }
+
+  const rawRecPallets = Number(entry.actualReceivedPallets) || Number(entry.invoicedPallets) || 0;
+  const recPallets = recombinedFloorPallets > 0
+    ? Math.max(1, rawRecPallets - recombinedFloorPallets)
+    : rawRecPallets;
   const recBatteries = Number(entry.actualReceivedBatteries) || Number(entry.invoicedBatteries) || 0;
 
   const effectiveRestoredPallets = restoredPalletsCount > 0
@@ -4477,6 +4539,7 @@ export function restoreDispatchedRecord(
 
   const updatedEntry: CFSLedgerEntry = recomputeCFSDerivedFields({
     ...entry,
+    actualReceivedPallets: recPallets,
     pallets: updatedPallets,
     shortfalls: updatedShortfalls,
     dispatchedPalletIds: isFullyOnFloor ? [] : Array.from(dispatchedIds),
@@ -4563,7 +4626,9 @@ export function restoreDispatchedRecord(
     success: true,
     restoredEntry: updatedEntry,
     restoredPallets: effectiveRestoredPallets,
-    restoredBatteries: effectiveRestoredBatteries
+    restoredBatteries: effectiveRestoredBatteries,
+    recombinedFloorUnits,
+    recombinedFloorPallets
   };
 }
 

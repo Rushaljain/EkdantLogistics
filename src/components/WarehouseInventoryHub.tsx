@@ -923,6 +923,58 @@ export function WarehouseInventoryHub({
     }
   };
 
+  // Undo Dispatch: State for Loose Floor Stock Prompt Modal
+  const [undoFloorStockPrompt, setUndoFloorStockPrompt] = useState<{
+    act: {
+      id: string;
+      customInvoiceNo: string;
+      receivedPallets?: number;
+      invoicedPallets?: number;
+      receivedUnits?: number;
+      invoicedUnits?: number;
+      ledgerEntry?: CFSLedgerEntry;
+      shortfillUnits?: number;
+    };
+    entry: CFSLedgerEntry;
+    floorStockPallets: PalletStockUnit[];
+    totalLooseUnits: number;
+    recombineOption: boolean;
+  } | null>(null);
+
+  const executeUndoDispatch = (
+    act: {
+      id: string;
+      customInvoiceNo: string;
+      receivedPallets?: number;
+      invoicedPallets?: number;
+      receivedUnits?: number;
+      invoicedUnits?: number;
+      ledgerEntry?: CFSLedgerEntry;
+      shortfillUnits?: number;
+    },
+    recombineFloorStock: boolean = true
+  ) => {
+    const invoiceNo = act.customInvoiceNo;
+    const plts = act.receivedPallets || act.invoicedPallets || 0;
+    const units = act.receivedUnits || act.invoicedUnits || 0;
+
+    const res = restoreDispatchedRecord(act.id, act.customInvoiceNo, act.ledgerEntry?.id, recombineFloorStock);
+    if (res.success) {
+      if (recombineFloorStock && (res.recombinedFloorUnits || 0) > 0) {
+        showToast(
+          `Dispatch for #${invoiceNo} undone! Restored ${res.restoredPallets ?? plts} pallet(s) (${(res.restoredBatteries ?? units).toLocaleString()} units) and merged ${res.recombinedFloorUnits} loose units back into pallet stock.`
+        );
+      } else {
+        showToast(
+          `Dispatch for #${invoiceNo} undone! Restored ${res.restoredPallets ?? plts} pallet(s) (${(res.restoredBatteries ?? units).toLocaleString()} units) to active floor stock.`
+        );
+      }
+      reloadEntries();
+    } else {
+      showToast(res.error || 'Failed to undo dispatch.');
+    }
+  };
+
   // Action: Undo Dispatch & Restore Stock to Active Warehouse Floor
   const handleUndoDispatch = (act: {
     id: string;
@@ -942,6 +994,33 @@ export function WarehouseInventoryHub({
       (act.shortfillUnits && act.shortfillUnits > 0)
     );
 
+    const targetEntry =
+      entries.find(
+        (e) =>
+          (act.ledgerEntry?.id && e.id === act.ledgerEntry.id) ||
+          (act.customInvoiceNo && e.customInvoiceNo?.trim().toUpperCase() === act.customInvoiceNo.trim().toUpperCase())
+      ) || act.ledgerEntry;
+
+    // Check if there is active loose floor stock associated with this invoice / partial dispatch
+    const floorStockPallets = (targetEntry?.pallets || []).filter(
+      (p) =>
+        (p.isFloorStock || p.id.includes('_floor_') || p.parentPalletNumber !== undefined) &&
+        p.status === 'IN_WAREHOUSE' &&
+        (p.receivedBatteries || p.invoicedBatteries || 0) > 0
+    );
+    const totalLooseUnits = floorStockPallets.reduce((s, p) => s + (p.receivedBatteries || p.invoicedBatteries || 0), 0);
+
+    if (floorStockPallets.length > 0 && targetEntry) {
+      setUndoFloorStockPrompt({
+        act,
+        entry: targetEntry,
+        floorStockPallets,
+        totalLooseUnits,
+        recombineOption: true
+      });
+      return;
+    }
+
     const confirmMsg =
       `Are you sure you want to undo the dispatch for Invoice #${invoiceNo}?\n\n` +
       `• Restores: ${plts} pallet(s) / ${units.toLocaleString()} unit(s) back to active warehouse floor stock.\n` +
@@ -953,15 +1032,7 @@ export function WarehouseInventoryHub({
 
     if (!window.confirm(confirmMsg)) return;
 
-    const res = restoreDispatchedRecord(act.id, act.customInvoiceNo, act.ledgerEntry?.id);
-    if (res.success) {
-      showToast(
-        `Dispatch for #${invoiceNo} undone! Restored ${res.restoredPallets ?? plts} pallet(s) (${(res.restoredBatteries ?? units).toLocaleString()} units) to active floor stock.`
-      );
-      reloadEntries();
-    } else {
-      showToast(res.error || 'Failed to undo dispatch.');
-    }
+    executeUndoDispatch(act, false);
   };
 
   // Trash Bin State & Modals
@@ -2653,7 +2724,7 @@ export function WarehouseInventoryHub({
                                                     </div>
                                                   </td>
                                                   <td className="p-2 text-center whitespace-nowrap">
-                                                    {t.type === 'DISPATCH' ? (
+                                                    {t.type === 'DISPATCH' || t.type === 'UNIT_DISPATCH' ? (
                                                       <button
                                                         type="button"
                                                         onClick={() => handleUndoDispatch({
@@ -3689,6 +3760,144 @@ export function WarehouseInventoryHub({
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Confirm Delete</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Undo Dispatch: Loose Floor Stock Prompt Modal */}
+      {undoFloorStockPrompt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="bg-surface rounded-2xl shadow-2xl border border-divider max-w-xl w-full overflow-hidden flex flex-col">
+            {/* Modal Header */}
+            <div className="p-4 border-b border-divider flex items-center justify-between bg-amber-50/60 dark:bg-amber-950/30">
+              <div className="flex items-center space-x-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-300 dark:bg-amber-900/40 dark:border-amber-700 flex items-center justify-center text-amber-700 dark:text-amber-300">
+                  <RotateCcw className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-content-primary flex items-center space-x-2">
+                    <span>Undo Dispatch & Floor Stock Prompt</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-200/80 text-amber-900 dark:bg-amber-800 dark:text-amber-100 font-mono">
+                      #{undoFloorStockPrompt.entry.customInvoiceNo}
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-content-secondary">
+                    Loose Floor Stock units were detected from a previous units-mode dispatch.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUndoFloorStockPrompt(null)}
+                className="p-1 rounded-lg hover:bg-surface-secondary text-content-muted hover:text-content-primary"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-surface-secondary/70 border border-divider flex items-start space-x-3">
+                <Info className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+                <div className="text-[11.5px] leading-relaxed text-content-secondary">
+                  Invoice <strong className="text-content-primary">#{undoFloorStockPrompt.entry.customInvoiceNo}</strong> currently has{' '}
+                  <strong className="text-amber-700 dark:text-amber-400 font-semibold">{undoFloorStockPrompt.totalLooseUnits} loose units</strong> across{' '}
+                  <strong className="text-content-primary">{undoFloorStockPrompt.floorStockPallets.length} pallet record(s)</strong> in active Floor Stock.
+                  <br />
+                  How would you like to handle these loose units during this dispatch undo?
+                </div>
+              </div>
+
+              {/* Options */}
+              <div className="space-y-3">
+                {/* Option 1: Recombine */}
+                <label
+                  onClick={() => setUndoFloorStockPrompt({ ...undoFloorStockPrompt, recombineOption: true })}
+                  className={`flex items-start space-x-3.5 p-3.5 rounded-xl border cursor-pointer transition-all ${
+                    undoFloorStockPrompt.recombineOption
+                      ? 'border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/20 shadow-xs ring-1 ring-emerald-400/40'
+                      : 'border-divider hover:border-slate-300 dark:hover:border-slate-700 bg-surface'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="undoFloorStockOption"
+                    checked={undoFloorStockPrompt.recombineOption === true}
+                    onChange={() => setUndoFloorStockPrompt({ ...undoFloorStockPrompt, recombineOption: true })}
+                    className="mt-1 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <div className="space-y-1">
+                    <div className="flex items-center space-x-2">
+                      <span className="font-bold text-[12.5px] text-content-primary">
+                        Include Loose Stock back to Pallet (Recombine)
+                      </span>
+                      <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-900/50 dark:text-emerald-200">
+                        Recommended
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-content-secondary leading-normal">
+                      Merges the <strong>{undoFloorStockPrompt.totalLooseUnits} loose units</strong> back into the restored parent pallet(s).
+                      Restores original full pallet quantities and clears loose units from the Floor Stock metric card.
+                    </p>
+                  </div>
+                </label>
+
+                {/* Option 2: Keep Loose Stock */}
+                <label
+                  onClick={() => setUndoFloorStockPrompt({ ...undoFloorStockPrompt, recombineOption: false })}
+                  className={`flex items-start space-x-3.5 p-3.5 rounded-xl border cursor-pointer transition-all ${
+                    !undoFloorStockPrompt.recombineOption
+                      ? 'border-indigo-500 bg-indigo-50/50 dark:bg-indigo-950/20 shadow-xs ring-1 ring-indigo-400/40'
+                      : 'border-divider hover:border-slate-300 dark:hover:border-slate-700 bg-surface'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="undoFloorStockOption"
+                    checked={undoFloorStockPrompt.recombineOption === false}
+                    onChange={() => setUndoFloorStockPrompt({ ...undoFloorStockPrompt, recombineOption: false })}
+                    className="mt-1 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <div className="space-y-1">
+                    <span className="font-bold text-[12.5px] text-content-primary">
+                      Keep Loose Stock as Separate Floor Units
+                    </span>
+                    <p className="text-[11px] text-content-secondary leading-normal">
+                      Restores only the dispatched units back to warehouse floor stock.
+                      Leaves the <strong>{undoFloorStockPrompt.totalLooseUnits} loose units</strong> as independent Floor Stock pallets.
+                    </p>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-4 bg-slate-50 dark:bg-slate-900/60 border-t border-divider flex items-center justify-end space-x-3">
+              <button
+                type="button"
+                onClick={() => setUndoFloorStockPrompt(null)}
+                className="px-4 py-2 rounded-lg border border-divider text-content-secondary hover:bg-surface-secondary text-xs font-semibold transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const act = undoFloorStockPrompt.act;
+                  const recombine = undoFloorStockPrompt.recombineOption;
+                  setUndoFloorStockPrompt(null);
+                  executeUndoDispatch(act, recombine);
+                }}
+                className={`px-4 py-2 rounded-lg text-xs font-bold text-white shadow-sm flex items-center space-x-1.5 transition-all ${
+                  undoFloorStockPrompt.recombineOption
+                    ? 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800'
+                    : 'bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800'
+                }`}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Confirm & Undo Dispatch</span>
               </button>
             </div>
           </div>
