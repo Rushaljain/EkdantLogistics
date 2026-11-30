@@ -2528,8 +2528,13 @@ export function WarehouseInventoryHub({
                                       });
                                     }
 
-                                    // Sort latest event first
-                                    tracks.sort((a, b) => b.timestamp - a.timestamp);
+                                    // Sort latest event first (with tie-breaker for events on the same date)
+                                    tracks.sort((a, b) => {
+                                      if (b.timestamp !== a.timestamp) return b.timestamp - a.timestamp;
+                                      const bCreated = b.rawRecord?.createdAt ? new Date(b.rawRecord.createdAt).getTime() : 0;
+                                      const aCreated = a.rawRecord?.createdAt ? new Date(a.rawRecord.createdAt).getTime() : 0;
+                                      return bCreated - aCreated;
+                                    });
 
                                     return (
                                       <div className="space-y-4 bg-surface rounded-xl p-4 border border-divider shadow-inner font-sans">
