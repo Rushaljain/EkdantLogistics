@@ -96,28 +96,38 @@ export const IMDG_UN_LOOKUP: Record<string, ImdgUnDefinition> = {
 export function synthesizePalletRanges(pallets: ExtractedPallet[]): string[] {
   if (!pallets || pallets.length === 0) return [];
 
-  // Group pallets by sourceFile while preserving file appearance order
-  const fileGroups: Map<string, ExtractedPallet[]> = new Map();
-  pallets.forEach((p, idx) => {
-    const fileKey = p.sourceFile ? p.sourceFile.trim() : `file_group_${idx}`;
-    if (!fileGroups.has(fileKey)) {
-      fileGroups.set(fileKey, []);
+  // Group pallets per Packing List / Invoice first (falling back to sourceFile) while preserving appearance order
+  const packingListGroups: Map<string, ExtractedPallet[]> = new Map();
+  pallets.forEach((p) => {
+    const invKey = (p.invoiceNumber || '').trim().toUpperCase();
+    const fileKey = (p.sourceFile || '').trim();
+    const groupKey = invKey
+      ? `INV:${invKey}`
+      : fileKey && fileKey !== 'CFS_WAREHOUSE'
+        ? `FILE:${fileKey}`
+        : '__UNGROUPED__';
+    if (!packingListGroups.has(groupKey)) {
+      packingListGroups.set(groupKey, []);
     }
-    fileGroups.get(fileKey)!.push(p);
+    packingListGroups.get(groupKey)!.push(p);
   });
 
-  const isNumericPalletNumber = (id: string): boolean => {
-    const trimmed = (id || '').trim();
-    if (!trimmed) return false;
-    // Strictly filter out dates, invoice strings, or slash patterns (e.g. TAL/1709/2026 or 01/09/2026)
-    if (trimmed.includes('/') || trimmed.includes('\\')) return false;
-    // Must match purely numeric (e.g. 1..21, 4533..4553) or explicit pallet identifier (e.g. P-1..P-21, PLT-1)
-    return /^(?:P-?|PLT-?)?\d+$/i.test(trimmed);
-  };
+  const isCalendarDate = (id: string): boolean =>
+    /^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$/.test(id) ||
+    /^\d{4}[./-]\d{1,2}[./-]\d{1,2}$/.test(id);
 
   const extractPrefixAndNum = (id: string): { prefix: string; num: number | null; suffix: string } => {
     const trimmed = (id || '').trim();
-    const endMatch = trimmed.match(/^(.*?)(\d+)$/);
+    if (!trimmed || isCalendarDate(trimmed)) {
+      return { prefix: trimmed, num: null, suffix: '' };
+    }
+    // 1. Slash/hyphen middle counter (e.g. TAL/1703/2026 -> prefix 'TAL/', num 1703, suffix '/2026')
+    const midMatch = trimmed.match(/^([A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*[\/-])(\d+)([\/-]\d{2,4})$/);
+    if (midMatch) {
+      return { prefix: midMatch[1], num: parseInt(midMatch[2], 10), suffix: midMatch[3] };
+    }
+    // 2. Trailing integer (e.g. 4533, P-01, PLT-12, TAL/2026/01)
+    const endMatch = trimmed.match(/^([A-Za-z0-9_\/-]*?)(\d+)$/);
     if (endMatch) {
       return { prefix: endMatch[1], num: parseInt(endMatch[2], 10), suffix: '' };
     }
@@ -126,46 +136,237 @@ export function synthesizePalletRanges(pallets: ExtractedPallet[]): string[] {
 
   const allRanges: string[] = [];
 
-  for (const group of fileGroups.values()) {
-    // Strictly filter to valid numeric pallet numbers, never dates or invoice numbers
-    const validPallets = group.filter(p => isNumericPalletNumber(p.palletNumber));
-    if (validPallets.length === 0) continue;
+  for (const group of packingListGroups.values()) {
+    const seriesBuckets: Map<string, Array<{ id: string; num: number }>> = new Map();
 
-    // Subgroup within this file by prefix + suffix pattern
-    const prefixBuckets: ExtractedPallet[][] = [];
-    let currentBucket: ExtractedPallet[] = [validPallets[0]];
-    const firstInfo = extractPrefixAndNum(validPallets[0].palletNumber);
-    let currentKey = `${firstInfo.prefix}__${firstInfo.suffix}`;
-
-    for (let i = 1; i < validPallets.length; i++) {
-      const p = validPallets[i];
-      const info = extractPrefixAndNum(p.palletNumber);
+    for (const p of group) {
+      const id = (p.palletNumber || '').trim();
+      const info = extractPrefixAndNum(id);
+      if (info.num === null) continue;
       const key = `${info.prefix}__${info.suffix}`;
-      if (key === currentKey) {
-        currentBucket.push(p);
-      } else {
-        prefixBuckets.push(currentBucket);
-        currentBucket = [p];
-        currentKey = key;
+      if (!seriesBuckets.has(key)) {
+        seriesBuckets.set(key, []);
       }
-    }
-    if (currentBucket.length > 0) {
-      prefixBuckets.push(currentBucket);
+      seriesBuckets.get(key)!.push({ id, num: info.num });
     }
 
-    // For each bucket, collapse first to last
-    for (const b of prefixBuckets) {
-      const firstId = (b[0].palletNumber || '').trim();
-      const lastId = (b[b.length - 1].palletNumber || '').trim();
-      if (b.length === 1 || firstId === lastId) {
-        allRanges.push(firstId);
-      } else {
-        allRanges.push(`${firstId} TO ${lastId}`);
+    for (const entries of seriesBuckets.values()) {
+      entries.sort((a, b) => a.num - b.num);
+      let runStart = entries[0];
+      let runEnd = entries[0];
+
+      for (let i = 1; i < entries.length; i++) {
+        const curr = entries[i];
+        if (curr.num <= runEnd.num + 1) {
+          runEnd = curr;
+        } else {
+          allRanges.push(runStart.id === runEnd.id ? runStart.id : `${runStart.id} TO ${runEnd.id}`);
+          runStart = curr;
+          runEnd = curr;
+        }
       }
+      allRanges.push(runStart.id === runEnd.id ? runStart.id : `${runStart.id} TO ${runEnd.id}`);
     }
   }
 
   return allRanges;
+}
+
+/**
+ * Strips any legacy "PALLET NOS:" prefixes/lines and stale cross-invoice range lines,
+ * and appends clean per-packing-list pallet ranges (one range per line, without "PALLET NOS:").
+ */
+export function normalizeShippingMarksWithPalletRanges(
+  rawMarks: string,
+  pallets?: ExtractedPallet[],
+  stripConsigneeName?: string
+): string {
+  const cleanedConsignee = (stripConsigneeName || '').trim().toLowerCase();
+  const palletIdSet = new Set(
+    (pallets || [])
+      .map((p) => (p.palletNumber || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const hasPallets = (pallets || []).length > 0;
+  const synthesizedRanges = hasPallets ? synthesizePalletRanges(pallets!) : [];
+
+  const isStandalonePalletRangeLine = (trimmedLine: string): boolean => {
+    if (!trimmedLine) return false;
+    if (/^PALLET\s*NOS?:?\b/i.test(trimmedLine)) return true;
+    if (!hasPallets) return false;
+    if (/^[A-Z0-9_/-]*\d+[A-Z0-9_/-]*\s+TO\s+[A-Z0-9_/-]*\d+[A-Z0-9_/-]*$/i.test(trimmedLine)) {
+      return true;
+    }
+    const parts = trimmedLine.split(',').map((s) => s.trim()).filter(Boolean);
+    if (
+      parts.length > 0 &&
+      parts.every(
+        (part) =>
+          /^[A-Z0-9_/-]*\d+[A-Z0-9_/-]*\s+TO\s+[A-Z0-9_/-]*\d+[A-Z0-9_/-]*$/i.test(part) ||
+          palletIdSet.has(part.toUpperCase())
+      )
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const baseLines = (rawMarks || '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*PALLET\s*NOS?:\s*/i, '').trim())
+    .filter((line) => {
+      if (!line) return false;
+      if (cleanedConsignee && line.toLowerCase() === cleanedConsignee) return false;
+      if (isStandalonePalletRangeLine(line)) return false;
+      return true;
+    });
+
+  const combined = [...baseLines, ...synthesizedRanges];
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const line of combined) {
+    const key = line.trim().toUpperCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(line.trim());
+  }
+  return deduped.join('\n');
+}
+
+/**
+ * Cleans the technical / commodity description for DG and BL documents:
+ * - Strips "AUTOMOTIVE"
+ * - Strips commercial marketing & brand lines (e.g. "BRAND NEW CAR BATTERY", "BRAND NAME : DYNEX MATRIX / DYNEX MAX")
+ * - Strips redundant parenthetical duplicates (e.g. "(LEAD ACID STORAGE BATTERIES)")
+ * - Deduplicates repeated lines and falls back cleanly to 'LEAD ACID STORAGE BATTERIES'
+ */
+export function cleanTechnicalName(desc?: string): string {
+  if (!desc || !desc.trim()) return 'LEAD ACID STORAGE BATTERIES';
+
+  const cleanedLines = desc
+    .split(/\r?\n/)
+    .map((rawLine) => {
+      let line = rawLine.trim();
+      if (!line) return '';
+      line = line
+        .replace(/\bBRAND\s*NAME\s*[:\-].*?(?=\s*\[HSN:|$)/gi, '')
+        .replace(/\bBRAND\s*[:\-]\s*(?:DYNEX|MATRIX|MAX)[^\r\n]*/gi, '')
+        .replace(/\bBRAND\s+NEW\s+CAR\s+BATTER(?:Y|IES)\b/gi, '')
+        .replace(/\bCAR\s+BATTER(?:Y|IES)\b/gi, '')
+        .replace(/\bDYNEX(?:\s+(?:MATRIX|MAX))?(?:\s*\/\s*DYNEX\s+MAX)?\b/gi, '')
+        .replace(/\bAUTOMOTIVE\b/gi, '')
+        .replace(/\(\s*LEAD\s+ACID\s+STORAGE\s+BATTERIES\s*\)/gi, '')
+        .replace(/\[HSN:\s*[^\]]*\]/gi, '')
+        .replace(/\(\s*\)/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .replace(/^[\s,\/-]+|[\s,\/-]+$/g, '')
+        .trim();
+      if (!line) return '';
+      if (/^(?:brand\s*new|brand\s*name|dynex|matrix|max\b|car\s*batter)/i.test(line)) {
+        return '';
+      }
+      return line;
+    })
+    .filter(Boolean);
+
+  const seen = new Set<string>();
+  const uniqueLines: string[] = [];
+  for (const line of cleanedLines) {
+    const key = line.toUpperCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      uniqueLines.push(line);
+    }
+  }
+
+  const result = uniqueLines.join(' ').replace(/\s{2,}/g, ' ').trim();
+  if (!result || /^(?:NA|N\/A|NIL|NONE|-)$/i.test(result)) {
+    return 'LEAD ACID STORAGE BATTERIES';
+  }
+  return result;
+}
+
+/**
+ * Canonical 15-line DG Box 14 description shared uniformly across ALL DG formats.
+ * Guarantees no "AUTOMOTIVE", no commercial brand/marketing text, no shipping marks,
+ * and zero repeated sections/lines.
+ */
+export function buildStandardDgCargoDescription(shipment: ExtractedShipmentJSON): string {
+  const unNo = (shipment.unNumber && shipment.unNumber.trim()) ? shipment.unNumber.trim() : '2794';
+  const unDigits = unNo.replace(/\D/g, '');
+  const imdg = IMDG_UN_LOOKUP[unDigits] || IMDG_UN_LOOKUP['2794'];
+  const psn = (shipment.properShippingName || imdg?.properShippingName || 'BATTERIES, WET, FILLED WITH ACID').trim();
+  const rawTech = (shipment.productDescription || '').trim();
+  const techName = cleanTechnicalName(rawTech && rawTech.toLowerCase() !== psn.toLowerCase() ? rawTech : '');
+  const imoClass = (shipment.imoClass || imdg?.imoClass || '8').trim();
+  const rawEms = (shipment.emsNumber || imdg?.emsNumber || 'F-A, S-B').trim();
+  const cleanEms = rawEms ? rawEms.replace(/,/g, '-').replace(/\s+/g, '') : 'F-A-S-B';
+
+  let unPkg = (shipment.unPackingCode || '4G/Z 30/S/**IND/K/19700134').trim();
+  if (unPkg.includes('19700007')) {
+    unPkg = unPkg.replace('19700007', '19700134');
+  }
+
+  const outerCount = shipment.outerPackagingCount || shipment.totalPallets || shipment.pallets?.length || 0;
+  const innerCount = shipment.innerPackageCount || shipment.totalBoxes || shipment.totalPackages || 0;
+  const emergencyContactPhone = (shipment.emergencyContactPhone || '').trim() || '9729899131';
+  const emergencyContactName = (shipment.emergencyContactName || '').trim() || 'MR. SUJOY';
+
+  const lines: string[] = [
+    `PROPER SHIPPING NAME(PSN): ${psn}`,
+    `TECHNICAL NAME: ${techName}`,
+    `CLASS: ${imoClass}`,
+    'SUB CLASS: NA',
+    `UN NO: ${unNo}`,
+    `EMS: ${cleanEms}`,
+    `MARINE POLLUTANT : ${shipment.marinePollutant ? 'YES' : 'NA'}`,
+    `UN PACKING CODE: ${unPkg || '4G/Z 30/S/**IND/K/19700134'}`,
+    'PG (Packaging Group) : N.A',
+    `OUTER: ${outerCount} PALLETS`,
+    `INNER: ${innerCount} CORRUGATED BOXES`,
+    '*FLASH POINT: N.A',
+    '*LTD QTY: N.A',
+    `EMERGENCY CONTACT NO. & NAME: ${emergencyContactName}`,
+    `MOB :${emergencyContactPhone}`
+  ];
+
+  const seen = new Set<string>();
+  return lines
+    .filter((line) => {
+      const key = line.trim().toUpperCase();
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .join('\n');
+}
+
+/**
+ * Ensures stale cached overrides in DG Box 14 cannot re-introduce banned commercial lines,
+ * legacy "COMMODITY / DESCRIPTION:" blocks, "AUTOMOTIVE", or shipping marks.
+ */
+export function sanitizeDgCargoOverride(rawVal: string | undefined, fallbackCleanBlock: string): string {
+  const val = (rawVal || '').trim();
+  if (!val) return fallbackCleanBlock;
+  if (
+    /COMMODITY\s*\/\s*DESCRIPTION|DG\s*CLASSIFICATION|SEPARATION\s*\/\s*SEGREGATION|\bAUTOMOTIVE\b|BRAND\s*NEW\s*CAR\s*BATTERY|BRAND\s*NAME\s*:|\bDYNEX\b|\(\s*LEAD\s+ACID\s+STORAGE\s+BATTERIES\s*\)/i.test(
+      val
+    )
+  ) {
+    return fallbackCleanBlock;
+  }
+  const seen = new Set<string>();
+  return val
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => {
+      if (!l) return false;
+      const k = l.toUpperCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    })
+    .join('\n');
 }
 
 /**
@@ -342,7 +543,8 @@ export function normalizeShipmentState(raw: ExtractedShipmentJSON): ExtractedShi
   };
 
   clean.shippingMarks = stripBoilerplate(clean.shippingMarks);
-  clean.productDescription = stripBoilerplate(clean.productDescription);
+  const strippedDesc = stripBoilerplate(clean.productDescription);
+  clean.productDescription = strippedDesc ? cleanTechnicalName(strippedDesc) : '';
 
   // 2. Standard IMDG Code UN-Number Regulatory Enrichment & Prefix Sanitization
   if (clean.unNumber && clean.unNumber.trim()) {
@@ -494,17 +696,9 @@ export function normalizeShipmentState(raw: ExtractedShipmentJSON): ExtractedShi
     });
   }
 
-  // 4. Deterministic Pallet Range Synthesis into shippingMarks
+  // 4. Deterministic Pallet Range Synthesis into shippingMarks (per packing list, without "PALLET NOS:")
   if (clean.pallets && clean.pallets.length > 0) {
-    const synthesizedRanges = synthesizePalletRanges(clean.pallets);
-    if (synthesizedRanges.length > 0) {
-      // Strip any existing PALLET NOS line before appending synthesized range to prevent duplicates
-      const currentMarks = (clean.shippingMarks || '')
-        .replace(/(?:\r?\n)?PALLET\s*NOS?:\s*[^\r\n]*/gi, '')
-        .trim();
-      const palletBlock = `PALLET NOS: ${synthesizedRanges.join(', ')}`;
-      clean.shippingMarks = currentMarks ? `${currentMarks}\n${palletBlock}` : palletBlock;
-    }
+    clean.shippingMarks = normalizeShippingMarksWithPalletRanges(clean.shippingMarks || '', clean.pallets);
   }
 
   // 5. Strict 20' GP Hard-Lock & Deterministic Multi-Container Auto-Split Engine
@@ -574,214 +768,17 @@ export function normalizeShipmentState(raw: ExtractedShipmentJSON): ExtractedShi
  */
 export function buildCombinedDgCargoBlock(
   shipment: ExtractedShipmentJSON,
-  includeMarks: boolean = true
+  _includeMarks: boolean = false
 ): string {
-  const blocks: string[] = [];
-
-  // 1. Marks & Numbers
-  if (includeMarks) {
-    let marksText = (shipment.shippingMarks || '')
-      .replace(/(?:\r?\n)?PALLET\s*NOS?:\s*[^\r\n]*/gi, '')
-      .trim();
-    if (shipment.pallets && shipment.pallets.length > 0) {
-      const palletRanges = synthesizePalletRanges(shipment.pallets);
-      const palletStr = palletRanges.join(', ');
-      if (palletStr) {
-        marksText = marksText ? `${marksText}\nPALLET NOS: ${palletStr}` : `PALLET NOS: ${palletStr}`;
-      }
-    }
-    if (marksText) {
-      blocks.push(`MARKS & NUMBERS:\n${marksText}`);
-    }
-  }
-
-  // 2. Packages (Outer and Inner)
-  const pkgLines: string[] = [];
-  if (shipment.outerPackagingCount > 0) {
-    pkgLines.push(`${shipment.outerPackagingCount} ${shipment.outerPackagingType || 'PALLETS'}`);
-  }
-  if (shipment.innerPackageCount > 0) {
-    let innerText = `${shipment.innerPackageCount} ${shipment.innerPackageType || 'BOXES'}`;
-    if (shipment.innerPackingDescription && shipment.innerPackingDescription.trim()) {
-      innerText += ` (${shipment.innerPackingDescription.trim()})`;
-    }
-    pkgLines.push(innerText);
-  }
-  if (pkgLines.length > 0) {
-    blocks.push(`PACKAGES:\n${pkgLines.join(' / ')}`);
-  }
-
-  // 3. Commodity / Proper Shipping Name (+ Brand & HSN)
-  const unDigits = (shipment.unNumber || '').replace(/\D/g, '');
-  const imdgRef = IMDG_UN_LOOKUP[unDigits];
-  const officialPsn = imdgRef ? imdgRef.properShippingName : (shipment.properShippingName || '');
-  const commDesc = shipment.productDescription || '';
-
-  const primaryDesc = officialPsn || commDesc;
-  if (primaryDesc && primaryDesc.trim()) {
-    let descLine = primaryDesc.trim();
-    if (commDesc && commDesc.trim() && officialPsn && commDesc.trim() !== officialPsn.trim()) {
-      descLine += `\nTECHNICAL NAME: ${commDesc.trim()}`;
-    }
-
-    // Deduplicate brand line: only append if not already mentioned in description
-    const hasBrandMention = /brand\s*name|brand\s*:/i.test(descLine);
-    if (shipment.brandName && !hasBrandMention && !descLine.toLowerCase().includes(shipment.brandName.toLowerCase())) {
-      descLine += ` (BRAND: ${shipment.brandName.trim()})`;
-    }
-    if (shipment.hsnCode && !descLine.includes(shipment.hsnCode.trim())) {
-      descLine += ` [HSN: ${shipment.hsnCode.trim()}]`;
-    }
-    blocks.push(`COMMODITY / DESCRIPTION:\n${descLine}`);
-  }
-
-  // 4. DG Classification
-  const dgLines: string[] = [];
-  if (shipment.unNumber && shipment.unNumber.trim()) {
-    dgLines.push(`UN NO: ${shipment.unNumber.trim()}`);
-  }
-  const imoClass = shipment.imoClass || imdgRef?.imoClass || '';
-  if (imoClass) {
-    dgLines.push(`IMO CLASS: ${imoClass}`);
-  }
-  const pg = shipment.packingGroup || imdgRef?.packingGroup || '';
-  if (pg) {
-    dgLines.push(`PACKING GROUP: ${pg}`);
-  }
-  if (shipment.flashPoint && shipment.flashPoint.trim()) {
-    dgLines.push(`FLASH POINT: ${shipment.flashPoint.trim()}`);
-  }
-  const ems = shipment.emsNumber || imdgRef?.emsNumber || '';
-  if (ems) {
-    dgLines.push(`EMS: ${ems}`);
-  }
-  const sgg = shipment.segregationGroup || imdgRef?.segregationGroup || '';
-  if (sgg) {
-    dgLines.push(`SEGREGATION: ${sgg}`);
-  }
-  if (shipment.unPackingCode && shipment.unPackingCode.trim()) {
-    dgLines.push(`UN PACKING CODE: ${shipment.unPackingCode.trim()}`);
-  }
-  if (shipment.isDangerousGoods || shipment.unNumber) {
-    dgLines.push(`MARINE POLLUTANT: ${shipment.marinePollutant ? 'YES' : 'NO'}`);
-  } else if (shipment.marinePollutant) {
-    dgLines.push('MARINE POLLUTANT: YES');
-  }
-
-  if (dgLines.length > 0) {
-    blocks.push(`DG CLASSIFICATION:\n${dgLines.join(', ')}`);
-  }
-
-  return blocks.join('\n\n');
+  return buildStandardDgCargoDescription(shipment);
 }
 
 /**
  * Builds the official 1-page IMO Box 14 DG Cargo Description block.
- * Vertical line-by-line standard: PSN, Technical Name, Class, UN No, Pkg Group, EMS, Marine Pollutant,
- * Segregation Group, UN Packing Code, No & Kind of Packaging, Flash Point, Marks & Pallet Nos, Emergency Contact.
+ * Unified across all DG formats without commercial marketing text, shipping marks, or repetition.
  */
 export function buildImoBox14CargoBlock(shipment: ExtractedShipmentJSON): string {
-  const lines: string[] = [];
-  const unDigits = (shipment.unNumber || '').replace(/\D/g, '');
-  const imdgRef = IMDG_UN_LOOKUP[unDigits];
-
-  // 1. PROPER SHIPPING NAME
-  const psn = (shipment.properShippingName || imdgRef?.properShippingName || '').trim();
-  if (psn) {
-    lines.push(`PROPER SHIPPING NAME (PSN): ${psn}`);
-  }
-
-  // 2. TECHNICAL NAME / COMMERCIAL DESCRIPTION
-  const techDesc = (shipment.productDescription || '').trim();
-  if (techDesc && techDesc.toLowerCase() !== psn.toLowerCase()) {
-    lines.push(`TECHNICAL NAME: ${techDesc}`);
-  }
-
-  // 3. CLASS & SUB CLASS
-  const imoClass = (shipment.imoClass || imdgRef?.imoClass || '').trim();
-  if (imoClass) {
-    lines.push(`CLASS: ${imoClass}`);
-  }
-
-  // 4. UN NO
-  if (shipment.unNumber && shipment.unNumber.trim()) {
-    lines.push(`UN NO: ${shipment.unNumber.trim()}`);
-  }
-
-  // 5. PKG GROUP
-  const pg = (shipment.packingGroup || imdgRef?.packingGroup || '').trim();
-  if (pg) {
-    lines.push(`PKG GROUP: ${pg}`);
-  }
-
-  // 6. EMS
-  const ems = (shipment.emsNumber || imdgRef?.emsNumber || '').trim();
-  if (ems) {
-    lines.push(`EMS: ${ems}`);
-  }
-
-  // 7. MARINE POLLUTANT
-  if (shipment.isDangerousGoods || shipment.unNumber) {
-    lines.push(`MARINE POLLUTANT: ${shipment.marinePollutant ? 'YES' : 'NO'}`);
-  }
-
-  // 8. SEGREGATION GROUP
-  const sgg = (shipment.segregationGroup || imdgRef?.segregationGroup || '').trim();
-  if (sgg) {
-    lines.push(`SEGREGATION GROUP: ${sgg}`);
-  }
-
-  // 9. UN PACKING CODE & UN CODE
-  if (shipment.unPackingCode && shipment.unPackingCode.trim()) {
-    lines.push(`UN PACKING CODE: ${shipment.unPackingCode.trim()}`);
-  }
-  if ((shipment as any).unCode && (shipment as any).unCode.trim()) {
-    lines.push(`UN CODE: ${(shipment as any).unCode.trim()}`);
-  }
-
-  // 10. NO & KIND OF PACKAGING (Outer & Inner)
-  const outerCount = shipment.outerPackagingCount || shipment.totalPallets || (shipment.pallets && shipment.pallets.length) || 0;
-  const outerType = shipment.outerPackagingType || 'PALLETS';
-  const innerCount = shipment.innerPackageCount || shipment.totalBoxes || shipment.totalPackages || 0;
-  const innerType = shipment.innerPackageType || 'BOXES';
-
-  if (outerCount > 0 || innerCount > 0) {
-    const pkgParts: string[] = [];
-    if (outerCount > 0) pkgParts.push(`${outerCount} ${outerType}`);
-    if (innerCount > 0) pkgParts.push(`${innerCount} ${innerType}`);
-    lines.push(`NO & KIND OF PACKAGING: ${pkgParts.join(' / ')}`);
-  }
-
-  // 11. FLASH POINT
-  if (shipment.flashPoint && shipment.flashPoint.trim()) {
-    lines.push(`FLASH POINT: ${shipment.flashPoint.trim()}`);
-  }
-
-  // 12. MARKS & PALLET NOS
-  const marks = (shipment.shippingMarks || '')
-    .replace(/(?:\r?\n)?PALLET\s*NOS?:\s*[^\r\n]*/gi, '')
-    .trim();
-  let palletStr = '';
-  if (shipment.pallets && shipment.pallets.length > 0) {
-    const ranges = synthesizePalletRanges(shipment.pallets);
-    if (ranges.length > 0) {
-      palletStr = ranges.join(', ');
-    }
-  }
-  if (marks || palletStr) {
-    const markParts: string[] = [];
-    if (marks) markParts.push(marks);
-    if (palletStr) markParts.push(`PALLET NOS: ${palletStr}`);
-    lines.push(`MARKS & PALLET NOS:\n${markParts.join('\n')}`);
-  }
-
-  // 13. EMERGENCY CONTACT
-  if (shipment.emergencyContactPhone || shipment.emergencyContactName) {
-    const contactParts = [shipment.emergencyContactPhone, shipment.emergencyContactName].filter(Boolean).join(' - ');
-    lines.push(`EMERGENCY CONTACT NO. & NAME: ${contactParts}`);
-  }
-
-  return lines.join('\n');
+  return buildStandardDgCargoDescription(shipment);
 }
 
 /**
@@ -991,9 +988,9 @@ export const KEYWORD_RULES: KeywordRule[] = [
       if (imdgRef) {
         return imdgRef.properShippingName;
       }
-      // Fallback 1: productDescription
+      // Fallback 1: cleaned productDescription
       if (shipment.productDescription && shipment.productDescription.trim()) {
-        return shipment.productDescription.trim();
+        return cleanTechnicalName(shipment.productDescription);
       }
       // Fallback 2: brandName + hsnCode
       const brandHsnParts: string[] = [];
@@ -1058,17 +1055,11 @@ export const KEYWORD_RULES: KeywordRule[] = [
     ],
     excludeKeywords: ['tare', 'gross weight', 'net weight', 'vgm', 'proper shipping name'],
     resolver: (shipment) => {
-      let marks = (shipment.shippingMarks || '').trim();
-
-      // Automatically append synthesized pallet ranges if available and not yet present
-      if (shipment.pallets && shipment.pallets.length > 0) {
-        const palletRanges = synthesizePalletRanges(shipment.pallets);
-        const palletStr = palletRanges.join(', ');
-        if (palletStr && !marks.includes(palletRanges[0])) {
-          marks = marks.replace(/(?:\r?\n)?PALLET\s*NOS?:\s*[^\r\n]*/gi, '').trim();
-          marks = marks ? `${marks}\nPALLET NOS: ${palletStr}` : `PALLET NOS: ${palletStr}`;
-        }
-      }
+      const marks = normalizeShippingMarksWithPalletRanges(
+        shipment.shippingMarks || '',
+        shipment.pallets,
+        shipment.consigneeName
+      );
 
       if (marks) {
         return marks;

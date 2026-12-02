@@ -19,7 +19,8 @@ import {
   Layers,
   FileSpreadsheet,
   Eye,
-  Info
+  Info,
+  FolderOpen
 } from 'lucide-react';
 import type {
   CFSLedgerEntry,
@@ -37,13 +38,16 @@ import {
   deletePalletFromCFSEntry,
   deletePalletsFromCFS,
   confirmFullGateIn,
-  confirmStuffingDispatch,
   buildShipmentFromStockPallets,
+  buildShipmentFromInventoryInvoices,
+  prepareShipmentWithLooseAllocations,
+  type LooseStockSplitAllocation,
   getFloorStockItems,
   exportCFSMasterReportXlsx,
   importCFSExcel,
   formatToDDMMYYYY,
   getDerivedInventoryMovements,
+  getPersistedMovementLogs,
   deleteMovementLog,
   recordMovementLog,
   hydrateInventoryFromSupabase,
@@ -62,11 +66,12 @@ import {
 } from '../utils/inventoryStore.ts';
 import { ManualInwardModal } from './ManualInwardModal.tsx';
 import { CompactInvoiceBlock } from './CompactInvoiceBlock.tsx';
-import { DateInput } from './DateInput.tsx';
+import { getVaultStorageStats, hydrateVaultFromSupabase } from '../utils/documentVault.ts';
 
 interface WarehouseInventoryHubProps {
   onLoadShipmentIntoWorkspace: (shipment: ExtractedShipmentJSON) => void;
   onNavigateToWorkspace: () => void;
+  onOpenDocs?: () => void;
   activeShipmentJson?: ExtractedShipmentJSON;
 }
 
@@ -131,14 +136,22 @@ function getEntryShortfallStats(entry: CFSLedgerEntry, targetMonth?: string) {
     };
   }
 
-  // Fallback for legacy records without `shortfalls` array
-  const legacyPlt = entry.shortfallPallets || 0;
-  const legacyBat = entry.shortfallBatteries || 0;
+  // Fallback for legacy records or cleared entries without `shortfalls` array
+  const legacyRemainingPlt = entry.shortfallPallets || 0;
+  const legacyRemainingBat = entry.shortfallBatteries || 0;
+  const legacyRecordedPlt = Math.max(
+    legacyRemainingPlt,
+    Math.max(0, (entry.invoicedPallets || 0) - (entry.actualReceivedPallets ?? entry.invoicedPallets ?? 0))
+  );
+  const legacyRecordedBat = Math.max(
+    legacyRemainingBat,
+    Math.max(0, (entry.invoicedBatteries || 0) - (entry.actualReceivedBatteries ?? entry.invoicedBatteries ?? 0))
+  );
   return {
-    shortPlt: legacyPlt,
-    remainingPlt: legacyPlt,
-    shortBat: legacyBat,
-    remainingBat: legacyBat,
+    shortPlt: legacyRecordedPlt,
+    remainingPlt: legacyRemainingPlt,
+    shortBat: legacyRecordedBat,
+    remainingBat: legacyRemainingBat,
     records: []
   };
 }
@@ -153,15 +166,24 @@ export type HubSection = 'inventory' | 'status_logs' | 'stock_ledgers' | 'report
 export function WarehouseInventoryHub({
   onLoadShipmentIntoWorkspace,
   onNavigateToWorkspace,
+  onOpenDocs,
   activeShipmentJson: _activeShipmentJson
 }: WarehouseInventoryHubProps): React.JSX.Element {
   const [entries, setEntries] = useState<CFSLedgerEntry[]>(() => getCFSLedgerEntries());
+  const [vaultDocCount, setVaultDocCount] = useState<number>(() => getVaultStorageStats().count);
+
+  useEffect(() => {
+    const refreshVault = () => setVaultDocCount(getVaultStorageStats().count);
+    window.addEventListener('ekdant-vault-updated', refreshVault);
+    return () => window.removeEventListener('ekdant-vault-updated', refreshVault);
+  }, []);
 
   useEffect(() => {
     // Stale-While-Revalidate Cloud Hydration on mount
     hydrateInventoryFromSupabase().then(() => {
       setEntries(getCFSLedgerEntries());
     });
+    void hydrateVaultFromSupabase();
 
     const handleStorageOrLedgerChange = () => {
       setEntries(getCFSLedgerEntries());
@@ -189,6 +211,7 @@ export function WarehouseInventoryHub({
   const [selectedPalletIds, setSelectedPalletIds] = useState<Set<string>>(new Set());
   const [selectedDispatchCustomer, setSelectedDispatchCustomer] = useState<string>('');
   const [expandedInventoryInvoiceIds, setExpandedInventoryInvoiceIds] = useState<Set<string>>(new Set());
+  const [collapsedInwardBatchIds, setCollapsedInwardBatchIds] = useState<Set<string>>(new Set());
   const [inventoryStatusFilter, setInventoryStatusFilter] = useState<
     'ALL' | 'IN_WAREHOUSE' | 'PARTIALLY_RECEIVED' | 'NOT_RECEIVED' | 'SHORTFILL' | 'SHORTFALL'
   >('ALL');
@@ -215,7 +238,6 @@ export function WarehouseInventoryHub({
   const [showManualInwardModal, setShowManualInwardModal] = useState<boolean>(false);
   const [editingInwardEntry, setEditingInwardEntry] = useState<CFSLedgerEntry | null>(null);
   const [shortfallTargetInvoiceNo, setShortfallTargetInvoiceNo] = useState<string | undefined>(undefined);
-  const [showDispatchModal, setShowDispatchModal] = useState<boolean>(false);
   const [showVarianceModal, setShowVarianceModal] = useState<boolean>(false);
   const [showShortfillsModal, setShowShortfillsModal] = useState<boolean>(false);
   const [showFloorStockModal, setShowFloorStockModal] = useState<boolean>(false);
@@ -251,35 +273,38 @@ export function WarehouseInventoryHub({
   }, [floorStockItems, floorStockSearch]);
   const [pendingInwardActionPrompt, setPendingInwardActionPrompt] = useState<{
     entry: CFSLedgerEntry;
+    pendingEntries?: CFSLedgerEntry[];
     pallets: PalletStockUnit[];
-    actionType: 'DG_BL' | 'DISPATCH_TOOL' | 'DISPATCH_MODAL';
+    selections?: { entry: CFSLedgerEntry; palletIds: string[] }[];
+    actionType: 'DG_BL' | 'DISPATCH_TOOL';
   } | null>(null);
 
-  // Shortfall conversion state when dispatching partially received stock
-  const [dispatchShortfall, setDispatchShortfall] = useState<{
-    hasMissing: boolean;
-    missingUnits: number;
-    missingPallets: number;
-    invoiceNo: string;
-    entryId: string;
-    convertToShortfall: boolean;
-    mode: 'PALLET' | 'UNITS';
-    shortfallUnits: number;
-    shortfallPallets: number;
-    remarks: string;
+  // Loose Floor Stock Split & Pallet Target Allocation Prompt before opening Dispatch Tool
+  const [looseStockPrompt, setLooseStockPrompt] = useState<{
+    selections: { entry: CFSLedgerEntry; palletIds: string[] }[];
+    looseItems: Array<{
+      entryId: string;
+      invoiceNo: string;
+      palletId: string;
+      palletNumber: string;
+      parentPalletNumber?: string;
+      model: string;
+      totalUnits: number;
+      grossWeightKg: number;
+    }>;
+    candidateTargets: Array<{
+      key: string; // `${entryId}::${palletId}`
+      entryId: string;
+      invoiceNo: string;
+      palletId: string;
+      palletNumber: string;
+      model: string;
+      currentUnits: number;
+      grossWeightKg: number;
+      fromSelection: boolean;
+    }>;
+    splitsByLooseId: Record<string, Array<{ rowId: string; unitsStr: string; targetPalletKey: string }>>;
   } | null>(null);
-  const [dispatchDetails, setDispatchDetails] = useState(() => {
-    const today = formatToDDMMYYYY(new Date());
-    return {
-      containerNo: '',
-      sealNo: '',
-      shippingBillNo: '',
-      shippingBillDate: today,
-      stuffingDate: today,
-      pickupDate: today,
-      portGateInDate: today
-    };
-  });
 
   // File import ref & toast
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -674,6 +699,64 @@ export function WarehouseInventoryHub({
     });
   }, [filteredEntries, inventoryStatusFilter, selectedMonth, searchQuery, entries]);
 
+  // Group Active Stock Invoices by Inward Batch (Inward -> Invoices -> Pallets)
+  const groupedActiveStock = useMemo(() => {
+    interface InwardBatchGroup {
+      batchId: string;
+      inwardRefNo: string;
+      isGroupedBatch: boolean;
+      customer: string;
+      vehicleNo: string;
+      cartingInDate: string;
+      entries: CFSLedgerEntry[];
+      readyPalletIds: string[];
+      totalReadyUnits: number;
+      totalInvoicedPallets: number;
+      totalInvoicedUnits: number;
+    }
+
+    const groups: InwardBatchGroup[] = [];
+    const batchMap = new Map<string, InwardBatchGroup>();
+
+    activeStockInvoices.forEach((entry) => {
+      const hasBatch = Boolean(entry.inwardBatchId);
+      const key = hasBatch ? entry.inwardBatchId! : `single_${entry.id}`;
+      const readyPallets = (entry.pallets || []).filter(
+        (p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0
+      );
+      const readyIds = entry.finalInvoiceUploaded ? readyPallets.map((p) => p.id) : [];
+      const readyUnits = readyPallets.reduce((s, p) => s + (p.receivedBatteries || 0), 0);
+
+      const existing = batchMap.get(key);
+      if (existing) {
+        existing.entries.push(entry);
+        existing.readyPalletIds.push(...readyIds);
+        existing.totalReadyUnits += readyUnits;
+        existing.totalInvoicedPallets += entry.invoicedPallets || 0;
+        existing.totalInvoicedUnits += entry.invoicedBatteries || 0;
+        if (!existing.vehicleNo && entry.vehicleNo) existing.vehicleNo = entry.vehicleNo;
+      } else {
+        const group: InwardBatchGroup = {
+          batchId: key,
+          inwardRefNo: entry.inwardRefNo || 'INW',
+          isGroupedBatch: hasBatch,
+          customer: entry.customer || 'Consignee',
+          vehicleNo: entry.vehicleNo || '',
+          cartingInDate: entry.cartingInDate || entry.truckReportingDate || '',
+          entries: [entry],
+          readyPalletIds: [...readyIds],
+          totalReadyUnits: readyUnits,
+          totalInvoicedPallets: entry.invoicedPallets || 0,
+          totalInvoicedUnits: entry.invoicedBatteries || 0
+        };
+        batchMap.set(key, group);
+        groups.push(group);
+      }
+    });
+
+    return groups;
+  }, [activeStockInvoices]);
+
   // Master Invoices Status Logs Tracking for Section 2: Status Logs
   const filteredStatusLogInvoices = useMemo(() => {
     return filteredEntries.filter((inv) => {
@@ -713,11 +796,14 @@ export function WarehouseInventoryHub({
     let count = 0;
     let batteries = 0;
     let grossKg = 0;
+    let invoiceCount = 0;
     const palletList: PalletStockUnit[] = [];
 
     entries.forEach((e) => {
+      let entryHasSelected = false;
       (e.pallets || []).forEach((p) => {
         if (selectedPalletIds.has(p.id)) {
+          entryHasSelected = true;
           count++;
           const maxBat = p.receivedBatteries || p.invoicedBatteries || 0;
           const u = palletUnitMap[p.id] !== undefined ? palletUnitMap[p.id] : maxBat;
@@ -727,14 +813,16 @@ export function WarehouseInventoryHub({
           palletList.push(p);
         }
       });
+      if (entryHasSelected) invoiceCount++;
     });
 
     const required20GP = Math.ceil(count / 22);
-    return { count, batteries, grossKg: toExactWeight(grossKg), required20GP, palletList };
+    return { count, batteries, grossKg: toExactWeight(grossKg), required20GP, palletList, invoiceCount };
   }, [selectedPalletIds, entries, palletUnitMap]);
 
   // Toggle Pallet Selection
   const togglePalletSelection = (palletId: string, customer: string) => {
+    const normCustomer = customer.trim().toUpperCase();
     setSelectedPalletIds((prev) => {
       const next = new Set(prev);
       if (next.has(palletId)) {
@@ -745,14 +833,142 @@ export function WarehouseInventoryHub({
       } else {
         if (!selectedDispatchCustomer) {
           setSelectedDispatchCustomer(customer);
-        } else if (selectedDispatchCustomer !== customer) {
-          showToast(`Selection locked to customer: ${selectedDispatchCustomer}. Clear to select another customer.`);
+        } else if (selectedDispatchCustomer.trim().toUpperCase() !== normCustomer) {
+          showToast(`Selection locked to customer: ${selectedDispatchCustomer}. Clear selection to pick another customer.`);
           return prev;
         }
         next.add(palletId);
       }
       return next;
     });
+  };
+
+  // Intercept Dispatch Tool launch if any selected invoice lacks Final Invoice or has loose floor stock
+  const proceedOrInterceptLooseStock = (
+    selections: { entry: CFSLedgerEntry; palletIds: string[] }[],
+    customToastMsg?: string
+  ) => {
+    const missingFinalEntries = selections
+      .map((s) => s.entry)
+      .filter((e) => !e.finalInvoiceUploaded);
+    if (missingFinalEntries.length > 0) {
+      const invList = missingFinalEntries.map((e) => `#${e.customInvoiceNo}`).join(', ');
+      showToast(`Upload Final Invoice first before dispatching: ${invList}`);
+      return;
+    }
+
+    const looseItems: Array<{
+      entryId: string;
+      invoiceNo: string;
+      palletId: string;
+      palletNumber: string;
+      parentPalletNumber?: string;
+      model: string;
+      totalUnits: number;
+      grossWeightKg: number;
+    }> = [];
+    const selectedTargets: Array<{
+      key: string;
+      entryId: string;
+      invoiceNo: string;
+      palletId: string;
+      palletNumber: string;
+      model: string;
+      currentUnits: number;
+      grossWeightKg: number;
+      fromSelection: boolean;
+    }> = [];
+
+    const selectedEntryIds = new Set<string>();
+    const selectedCustomerKeys = new Set<string>();
+
+    selections.forEach(({ entry, palletIds }) => {
+      selectedEntryIds.add(entry.id);
+      if (entry.customer?.trim()) selectedCustomerKeys.add(entry.customer.trim().toUpperCase());
+      const idSet = new Set(palletIds);
+      (entry.pallets || []).forEach((p) => {
+        if (!idSet.has(p.id) || p.status !== 'IN_WAREHOUSE' || (p.receivedBatteries || 0) <= 0) return;
+        const availUnits = palletUnitMap[p.id] && palletUnitMap[p.id] > 0
+          ? Math.min(p.receivedBatteries || 0, palletUnitMap[p.id])
+          : (p.receivedBatteries || 0);
+        const isLoose = Boolean(p.isFloorStock || p.id.includes('_floor_'));
+        if (isLoose) {
+          looseItems.push({
+            entryId: entry.id,
+            invoiceNo: entry.customInvoiceNo,
+            palletId: p.id,
+            palletNumber: String(p.palletNumber),
+            parentPalletNumber: p.parentPalletNumber ? String(p.parentPalletNumber) : undefined,
+            model: p.model || 'STANDARD',
+            totalUnits: availUnits,
+            grossWeightKg: p.grossWeightKg || 0
+          });
+        } else {
+          selectedTargets.push({
+            key: `${entry.id}::${p.id}`,
+            entryId: entry.id,
+            invoiceNo: entry.customInvoiceNo,
+            palletId: p.id,
+            palletNumber: String(p.palletNumber),
+            model: p.model || 'STANDARD',
+            currentUnits: availUnits,
+            grossWeightKg: p.grossWeightKg || 0,
+            fromSelection: true
+          });
+        }
+      });
+    });
+
+    if (looseItems.length > 0) {
+      let candidateTargets = selectedTargets;
+      if (candidateTargets.length === 0) {
+        entries.forEach((e) => {
+          const custKey = e.customer?.trim().toUpperCase() || '';
+          if (!selectedEntryIds.has(e.id) && !selectedCustomerKeys.has(custKey)) return;
+          (e.pallets || []).forEach((p) => {
+            if (p.status !== 'IN_WAREHOUSE' || (p.receivedBatteries || 0) <= 0) return;
+            if (p.isFloorStock || p.id.includes('_floor_')) return;
+            candidateTargets.push({
+              key: `${e.id}::${p.id}`,
+              entryId: e.id,
+              invoiceNo: e.customInvoiceNo,
+              palletId: p.id,
+              palletNumber: String(p.palletNumber),
+              model: p.model || 'STANDARD',
+              currentUnits: p.receivedBatteries || 0,
+              grossWeightKg: p.grossWeightKg || 0,
+              fromSelection: false
+            });
+          });
+        });
+      }
+
+      const initialSplits: Record<string, Array<{ rowId: string; unitsStr: string; targetPalletKey: string }>> = {};
+      looseItems.forEach((item, idx) => {
+        initialSplits[item.palletId] = [
+          {
+            rowId: `lsplit_${Date.now()}_${idx}_0`,
+            unitsStr: '',
+            targetPalletKey: ''
+          }
+        ];
+      });
+      setLooseStockPrompt({
+        selections,
+        looseItems,
+        candidateTargets,
+        splitsByLooseId: initialSplits
+      });
+      return;
+    }
+
+    const totalPlts = selections.reduce((s, sel) => s + sel.palletIds.length, 0);
+    const truthJson = buildShipmentFromInventoryInvoices(selections, palletUnitMap);
+    onLoadShipmentIntoWorkspace(truthJson);
+    showToast(
+      customToastMsg || `Loaded ${totalPlts} pallets across ${selections.length || 1} invoice(s) into Dispatch Tool.`
+    );
+    onNavigateToWorkspace();
   };
 
   // Action: Load into 20' GP & Navigate to Workspace
@@ -762,121 +978,54 @@ export function WarehouseInventoryHub({
       return;
     }
 
-    // Intercept if any selected pallet belongs to an invoice with pending inward or shortage
-    const pendingEntry = entries.find((e) => {
-      const hasSelected = (e.pallets || []).some((p) => selectedPalletIds.has(p.id));
-      if (!hasSelected) return false;
-      const missing = getInvoiceMissingUnits(e);
-      return missing.hasMissingStock || e.inwardStatus === 'PENDING_INWARD';
+    const selections: { entry: CFSLedgerEntry; palletIds: string[] }[] = [];
+    entries.forEach((e) => {
+      const pickedIds = (e.pallets || [])
+        .filter((p) => selectedPalletIds.has(p.id) && p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0)
+        .map((p) => p.id);
+      if (pickedIds.length > 0) {
+        selections.push({ entry: e, palletIds: pickedIds });
+      }
     });
 
-    if (pendingEntry) {
+    if (selections.length === 0) {
+      showToast('No arrived floor pallets selected (Not Received / Pending Gate-In stock cannot be dispatched).');
+      return;
+    }
+
+    // Require Final Invoice before proceeding to Dispatch Tool
+    const missingFinal = selections
+      .map((s) => s.entry)
+      .filter((e) => !e.finalInvoiceUploaded);
+    if (missingFinal.length > 0) {
+      const invList = missingFinal.map((e) => `#${e.customInvoiceNo}`).join(', ');
+      showToast(`Final Invoice required before dispatch for ${invList}. Open Edit Inward to upload.`);
+      return;
+    }
+
+    // Intercept if any selected invoice still has pending inward or missing stock
+    const pendingEntries = selections
+      .map((s) => s.entry)
+      .filter((e) => {
+        const missing = getInvoiceMissingUnits(e);
+        return missing.hasMissingStock || e.inwardStatus === 'PENDING_INWARD';
+      });
+
+    if (pendingEntries.length > 0) {
       setPendingInwardActionPrompt({
-        entry: pendingEntry,
+        entry: pendingEntries[0],
+        pendingEntries,
         pallets: selectedPalletsStats.palletList,
+        selections,
         actionType: 'DISPATCH_TOOL'
       });
       return;
     }
 
-    const customer = selectedDispatchCustomer || selectedPalletsStats.palletList[0].brand || 'Consignee';
-    const firstEntry = entries.find((e) => (e.pallets || []).some((p) => p.id === selectedPalletsStats.palletList[0].id));
-
-    const truthJson = buildShipmentFromStockPallets(
-      selectedPalletsStats.palletList,
-      customer,
-      firstEntry?.pod,
-      firstEntry?.exporterShipper,
-      palletUnitMap
+    proceedOrInterceptLooseStock(
+      selections,
+      `Loaded ${selectedPalletsStats.count} pallets across ${selections.length || 1} invoice(s) into Dispatch Tool.`
     );
-
-    onLoadShipmentIntoWorkspace(truthJson);
-    showToast(`Loaded ${selectedPalletsStats.count} pallets into Dispatch Tool.`);
-    onNavigateToWorkspace();
-  };
-
-  // Action: Open Dispatch Dialog for a specific Invoice in the List
-  const handleOpenDispatchForInvoice = (entry: CFSLedgerEntry) => {
-    const availablePallets = (entry.pallets || []).filter((p) => p.status !== 'STUFFED_DISPATCHED');
-    if (availablePallets.length === 0) {
-      showToast(`Invoice ${entry.customInvoiceNo} has already been fully dispatched.`);
-      return;
-    }
-
-    const missing = getInvoiceMissingUnits(entry);
-    if (missing.hasMissingStock || entry.inwardStatus === 'PENDING_INWARD') {
-      setDispatchShortfall({
-        hasMissing: true,
-        missingUnits: missing.missingBatteries,
-        missingPallets: missing.missingPallets,
-        invoiceNo: entry.customInvoiceNo,
-        entryId: entry.id,
-        convertToShortfall: false,
-        mode: missing.missingPallets > 0 ? 'PALLET' : 'UNITS',
-        shortfallUnits: missing.missingBatteries,
-        shortfallPallets: missing.missingPallets,
-        remarks: 'Shortfall - Factory Pending'
-      });
-    } else {
-      setDispatchShortfall(null);
-    }
-
-    const palletIds = new Set(availablePallets.map((p) => p.id));
-    setSelectedPalletIds(palletIds);
-    setSelectedDispatchCustomer(entry.customer);
-
-    const today = formatToDDMMYYYY(new Date());
-    setDispatchDetails({
-      containerNo: entry.containerNo || '',
-      sealNo: entry.sealNo || '',
-      shippingBillNo: entry.shippingBillNo || '',
-      shippingBillDate: entry.shippingBillDate || today,
-      stuffingDate: entry.stuffingDate || today,
-      pickupDate: entry.pickupDate || today,
-      portGateInDate: entry.portGateInDate || today
-    });
-
-    setShowDispatchModal(true);
-  };
-
-  // Action: Confirm Stuffing & Stock-Out Dispatch
-  const handleExecuteDispatch = () => {
-    if (selectedPalletsStats.palletList.length === 0) return;
-
-    // Optional: Auto-update missing stock to shortfall ONLY if explicitly enabled by user
-    if (dispatchShortfall && dispatchShortfall.hasMissing && dispatchShortfall.convertToShortfall) {
-      convertPendingInwardToShortfall(
-        dispatchShortfall.entryId,
-        dispatchShortfall.remarks,
-        dispatchShortfall.shortfallUnits,
-        dispatchShortfall.shortfallPallets,
-        dispatchShortfall.mode
-      );
-    }
-
-    const containerNo = dispatchDetails.containerNo.trim();
-    const sealNo = dispatchDetails.sealNo.trim();
-
-    const { stuffedCount } = confirmStuffingDispatch(
-      Array.from(selectedPalletIds),
-      {
-        ...dispatchDetails,
-        containerNo,
-        sealNo
-      },
-      palletUnitMap
-    );
-
-    const sfMsg = dispatchShortfall && dispatchShortfall.hasMissing && dispatchShortfall.convertToShortfall
-      ? ` & converted ${dispatchShortfall.shortfallUnits} missing units to Shortfall`
-      : '';
-    showToast(`Dispatched ${stuffedCount} pallets into Container ${containerNo}${sfMsg}! Stock deducted from warehouse.`);
-    setShowDispatchModal(false);
-    setDispatchShortfall(null);
-    setSelectedPalletIds(new Set());
-    setSelectedDispatchCustomer('');
-    setPalletUnitMap({});
-    reloadEntries();
   };
 
   // Action: Confirm Full Gate-In
@@ -1146,8 +1295,10 @@ export function WarehouseInventoryHub({
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  // Derived Inventory Movement Records
-  const allMovementRecords = useMemo(() => {
+  // Detailed chronological movement logs per invoice (all persisted events + derived summary fallback)
+  const persistedMovementRecords = useMemo(() => {
+    const persisted = getPersistedMovementLogs();
+    if (persisted.length > 0) return persisted;
     return getDerivedInventoryMovements(entries);
   }, [entries]);
 
@@ -1198,13 +1349,15 @@ export function WarehouseInventoryHub({
 
             <div className="h-4 w-px bg-divider" />
 
-            {/* Navigation Dropdown: Warehouse / Dispatch Tool */}
+            {/* Navigation Dropdown: Warehouse / Dispatch Tool / Docs */}
             <div className="relative">
               <select
                 value="inventory"
                 onChange={(e) => {
                   if (e.target.value === 'workspace') {
                     onNavigateToWorkspace();
+                  } else if (e.target.value === 'docs' && onOpenDocs) {
+                    onOpenDocs();
                   }
                 }}
                 className="pl-3 pr-8 py-1.5 bg-surface border border-divider rounded-lg font-bold text-xs sm:text-sm text-content-primary focus:outline-none focus:border-brand-primary cursor-pointer appearance-none shadow-2xs hover:bg-surface-secondary transition-colors"
@@ -1212,9 +1365,27 @@ export function WarehouseInventoryHub({
               >
                 <option value="inventory">Warehouse</option>
                 <option value="workspace">Dispatch Tool</option>
+                <option value="docs">Docs Vault</option>
               </select>
               <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             </div>
+
+            {onOpenDocs && (
+              <button
+                type="button"
+                onClick={onOpenDocs}
+                className="px-3 py-1.5 rounded-lg bg-surface border border-divider hover:border-brand-primary/50 hover:bg-surface-secondary text-content-primary text-xs font-semibold flex items-center space-x-1.5 shadow-2xs transition-colors cursor-pointer"
+                title="Open 8-Document Vault for all invoices & shipments"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-brand-primary" />
+                <span>Docs</span>
+                {vaultDocCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-brand-primary/10 text-brand-primary text-[10px] font-mono font-bold">
+                    {vaultDocCount}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
 
           <div className="flex items-center space-x-2">
@@ -1637,58 +1808,33 @@ export function WarehouseInventoryHub({
           <div className="flex items-center space-x-2 shrink-0">
             {activeSection === 'inventory' && selectedPalletsStats.count > 0 && (
               <div className="flex items-center space-x-2 shrink-0 animate-in fade-in duration-150">
-                <div className="flex items-center px-2.5 py-1.5 rounded-lg bg-transparent border border-divider text-content-secondary text-xs font-mono font-medium shadow-2xs">
-                  <span>Selected P - {selectedPalletsStats.count}, U - {selectedPalletsStats.batteries.toLocaleString()}</span>
+                <div className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg bg-brand-primary/5 border border-brand-primary/30 text-content-primary text-xs font-mono font-medium shadow-2xs">
+                  <span>
+                    Selected: <strong>{selectedPalletsStats.invoiceCount}</strong> Inv •{' '}
+                    <strong>{selectedPalletsStats.count}</strong> Plts •{' '}
+                    <strong>{selectedPalletsStats.batteries.toLocaleString()}</strong> u
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPalletIds(new Set());
+                      setSelectedDispatchCustomer('');
+                      setPalletUnitMap({});
+                    }}
+                    className="p-0.5 rounded hover:bg-rose-100 text-content-muted hover:text-rose-600 transition-colors cursor-pointer"
+                    title="Clear all selections"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
                 </div>
                 <button
                   type="button"
                   onClick={handleLoadSelectedIntoWorkspace}
                   className="px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-colors shadow-2xs bg-brand-primary hover:bg-brand-primary-hover text-white cursor-pointer"
-                  title="Open Workspace Dispatch Tool with selected pallets"
+                  title="Open Workspace Dispatch Tool with selected pallets/invoices"
                 >
                   <span>Dispatch Tool</span>
                   <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const affectedEntry = entries.find((e) => {
-                      const hasSelected = (e.pallets || []).some((p) => selectedPalletIds.has(p.id));
-                      if (!hasSelected) return false;
-                      const missing = getInvoiceMissingUnits(e);
-                      return missing.hasMissingStock || e.inwardStatus === 'PENDING_INWARD';
-                    });
-
-                    if (affectedEntry) {
-                      const missing = getInvoiceMissingUnits(affectedEntry);
-                      setDispatchShortfall({
-                        hasMissing: true,
-                        missingUnits: missing.missingBatteries,
-                        missingPallets: missing.missingPallets,
-                        invoiceNo: affectedEntry.customInvoiceNo,
-                        entryId: affectedEntry.id,
-                        convertToShortfall: false,
-                        mode: missing.missingPallets > 0 ? 'PALLET' : 'UNITS',
-                        shortfallUnits: missing.missingBatteries,
-                        shortfallPallets: missing.missingPallets,
-                        remarks: 'Shortfall - Factory Pending'
-                      });
-                    } else {
-                      setDispatchShortfall(null);
-                    }
-
-                    setDispatchDetails((prev) => ({
-                      ...prev,
-                      containerNo: prev.containerNo || '',
-                      sealNo: prev.sealNo || ''
-                    }));
-                    setShowDispatchModal(true);
-                  }}
-                  className="px-3.5 py-1.5 rounded-lg text-white text-xs font-semibold flex items-center space-x-1.5 transition-colors shadow-2xs bg-emerald-600 hover:bg-emerald-700 cursor-pointer"
-                  title="Confirm container stuffing & stock-out dispatch"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Dispatch</span>
                 </button>
               </div>
             )}
@@ -1714,7 +1860,7 @@ export function WarehouseInventoryHub({
             ===================================================================== */}
         {activeSection === 'inventory' && (
           <div className="space-y-4 pb-24">
-            {/* Invoices List */}
+            {/* Inward Batches & Invoices List */}
             {activeStockInvoices.length === 0 ? (
               <div className="text-center py-20 bg-surface border border-dashed border-divider rounded-xl p-8">
                 <Boxes className="w-10 h-10 text-content-muted mx-auto mb-2 opacity-60" />
@@ -1722,11 +1868,14 @@ export function WarehouseInventoryHub({
                 <p className="text-xs text-content-muted mt-1">Try adjusting your customer filter or search query</p>
               </div>
             ) : (
-              <div className="bg-surface border border-divider rounded-xl shadow-xs overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs font-mono border-collapse select-text">
+              <div className="space-y-4">
+                {(() => {
+                  const renderInvoiceTableHeader = () => (
                     <thead className="bg-surface-secondary/70 border-b border-divider text-left text-[11px] font-semibold text-content-secondary select-none">
                       <tr>
+                        <th rowSpan={2} className="p-3 w-10 text-center border-r border-divider/50 align-middle" title="Select Invoices / Ready Pallets">
+                          Pick
+                        </th>
                         <th rowSpan={2} className="p-3 border-r border-divider/50 whitespace-nowrap align-middle">Invoice #</th>
                         <th rowSpan={2} className="p-3 border-r border-divider/50 whitespace-nowrap min-w-[200px] align-middle">Product / Description</th>
                         <th rowSpan={2} className="p-3 border-r border-divider/50 whitespace-nowrap align-middle">POD</th>
@@ -1741,135 +1890,276 @@ export function WarehouseInventoryHub({
                         <th className="px-3 py-1.5 border-r border-divider/50 text-center whitespace-nowrap font-medium min-w-[145px]">Stock Status</th>
                       </tr>
                     </thead>
-                    {activeStockInvoices.map((entry) => {
-                      const isExpanded = expandedInventoryInvoiceIds.has(entry.id);
-                      return (
-                        <CompactInvoiceBlock
-                          key={entry.id}
-                          entry={entry}
-                          isExpanded={isExpanded}
-                          onToggleExpand={() => {
-                            setExpandedInventoryInvoiceIds((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(entry.id)) next.delete(entry.id);
-                              else next.add(entry.id);
-                              return next;
-                            });
-                          }}
-                          selectedPalletIds={selectedPalletIds}
-                          onTogglePallet={(palletId, customer) => {
-                            togglePalletSelection(palletId, customer);
-                          }}
-                          onSelectAllPallets={(palletIds, customer) => {
-                            if (selectedDispatchCustomer && selectedDispatchCustomer.toUpperCase() !== customer.toUpperCase()) {
-                              setSelectedPalletIds(new Set(palletIds));
-                              setSelectedDispatchCustomer(customer);
-                            } else {
-                              setSelectedDispatchCustomer(customer);
-                              setSelectedPalletIds((prev) => {
-                                const next = new Set(prev);
-                                palletIds.forEach((id) => next.add(id));
-                                return next;
-                              });
-                            }
-                          }}
-                          onDeselectAllPallets={(palletIds) => {
-                            setSelectedPalletIds((prev) => {
-                              const next = new Set(prev);
-                              palletIds.forEach((id) => next.delete(id));
-                              if (next.size === 0) setSelectedDispatchCustomer('');
-                              return next;
-                            });
-                          }}
-                          onConfirmFullGateIn={(entryId) => handleConfirmFullGateIn(entryId)}
-                          onOpenDispatch={(invEntry) => handleOpenDispatchForInvoice(invEntry)}
-                          onLoadDispatchTool={(invEntry) => {
-                            const missing = getInvoiceMissingUnits(invEntry);
-                            const isPendingInward = invEntry.inwardStatus === 'PENDING_INWARD' || missing.hasMissingStock || missing.missingBatteries > 0;
+                  );
 
-                            if (isPendingInward) {
-                              setPendingInwardActionPrompt({
-                                entry: invEntry,
-                                pallets: [],
-                                actionType: 'DISPATCH_TOOL'
-                              });
-                              return;
-                            }
-
-                            const targetPallets = (invEntry.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE');
-                            if (targetPallets.length === 0) {
-                              showToast('No ready pallets available to load into container planner.');
-                              return;
-                            }
-                            const shipment = buildShipmentFromStockPallets(targetPallets, invEntry.customer, invEntry.pod, invEntry.exporterShipper);
-                            onLoadShipmentIntoWorkspace(shipment);
-                            onNavigateToWorkspace();
-                            showToast(`Loaded ${targetPallets.length} ready pallets from #${invEntry.customInvoiceNo} into Dispatch Tool.`);
-                          }}
-                          onLoadCheckedIntoWorkspace={(pallets) => {
-                            const missing = getInvoiceMissingUnits(entry);
-                            const isPendingInward = entry.inwardStatus === 'PENDING_INWARD' || missing.hasMissingStock || missing.missingBatteries > 0;
-
-                            if (isPendingInward) {
-                              setPendingInwardActionPrompt({
-                                entry,
-                                pallets,
-                                actionType: 'DISPATCH_TOOL'
-                              });
-                              return;
-                            }
-
-                            const targetPallets = pallets.length > 0 ? pallets : (entry.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE');
-                            if (targetPallets.length === 0) {
-                              showToast('No ready pallets available to load into container planner.');
-                              return;
-                            }
-                            const shipment = buildShipmentFromStockPallets(targetPallets, entry.customer, entry.pod, entry.exporterShipper);
-                            onLoadShipmentIntoWorkspace(shipment);
-                            onNavigateToWorkspace();
-                          }}
-                          onGenerateDgBl={(invEntry, pallets) => {
-                            const pendingBat = (invEntry.pendingInwardBatteries !== undefined)
-                              ? invEntry.pendingInwardBatteries
-                              : (invEntry.pallets?.reduce((sum, p) => sum + (p.pendingUnits || 0), 0) || 0);
-                            const isPendingInward = invEntry.inwardStatus === 'PENDING_INWARD' || pendingBat > 0;
-
-                            if (isPendingInward) {
-                              setPendingInwardActionPrompt({ entry: invEntry, pallets, actionType: 'DG_BL' });
-                              return;
-                            }
-
-                            const targetPallets = pallets.length > 0 ? pallets : (invEntry.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE');
-                            if (targetPallets.length === 0) {
-                              showToast('No ready pallets available for document generation.');
-                              return;
-                            }
-                            markLedgerDocumentCreated([invEntry.id], 'DG');
-                            markLedgerDocumentCreated([invEntry.id], 'BL');
-                            reloadEntries();
-                            const shipment = buildShipmentFromStockPallets(targetPallets, invEntry.customer, invEntry.pod, invEntry.exporterShipper);
-                            onLoadShipmentIntoWorkspace(shipment);
-                            onNavigateToWorkspace();
-                            showToast(`DG Manifest & BL generated for #${invEntry.customInvoiceNo}!`);
-                          }}
-                          onRecordShortFill={(invEntry) => {
-                            setEditingInwardEntry(null);
-                            setShortfallTargetInvoiceNo(invEntry.customInvoiceNo);
-                            setShowManualInwardModal(true);
-                          }}
-                          onDeleteInvoice={(invEntry) => promptDeleteInvoice(invEntry)}
-                          onDeletePallet={(invEntry, pallet) => promptDeletePallet(invEntry, pallet)}
-                          onEditInward={(invEntry) => {
+                  const renderInvoiceBlock = (entry: CFSLedgerEntry) => {
+                    const isExpanded = expandedInventoryInvoiceIds.has(entry.id);
+                    return (
+                      <CompactInvoiceBlock
+                        key={entry.id}
+                        entry={entry}
+                        isExpanded={isExpanded}
+                        onToggleExpand={() => {
+                          setExpandedInventoryInvoiceIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(entry.id)) next.delete(entry.id);
+                            else next.add(entry.id);
+                            return next;
+                          });
+                        }}
+                        selectedPalletIds={selectedPalletIds}
+                        onTogglePallet={(palletId, customer) => {
+                          togglePalletSelection(palletId, customer);
+                        }}
+                        onSelectAllPallets={(palletIds, customer) => {
+                          if (palletIds.length === 0) return;
+                          const normCust = customer.trim().toUpperCase();
+                          if (selectedDispatchCustomer && selectedDispatchCustomer.trim().toUpperCase() !== normCust) {
+                            showToast(`Selection locked to customer: ${selectedDispatchCustomer}. Clear selection to pick another customer.`);
+                            return;
+                          }
+                          setSelectedDispatchCustomer(customer);
+                          setSelectedPalletIds((prev) => {
+                            const next = new Set(prev);
+                            palletIds.forEach((id) => next.add(id));
+                            return next;
+                          });
+                        }}
+                        onDeselectAllPallets={(palletIds) => {
+                          setSelectedPalletIds((prev) => {
+                            const next = new Set(prev);
+                            palletIds.forEach((id) => next.delete(id));
+                            if (next.size === 0) setSelectedDispatchCustomer('');
+                            return next;
+                          });
+                        }}
+                        onConfirmFullGateIn={(entryId) => handleConfirmFullGateIn(entryId)}
+                        onLoadDispatchTool={(invEntry) => {
+                          if (!invEntry.finalInvoiceUploaded) {
+                            showToast(`Final Invoice required for #${invEntry.customInvoiceNo} before dispatch. Opening Edit Inward...`);
                             setEditingInwardEntry(invEntry);
                             setShowManualInwardModal(true);
-                          }}
-                          palletUnitMap={palletUnitMap}
-                          onUpdatePalletUnits={handleUpdatePalletUnits}
-                        />
+                            return;
+                          }
+                          const missing = getInvoiceMissingUnits(invEntry);
+                          const isPendingInward = invEntry.inwardStatus === 'PENDING_INWARD' || missing.hasMissingStock || missing.missingBatteries > 0;
+
+                          if (isPendingInward) {
+                            setPendingInwardActionPrompt({
+                              entry: invEntry,
+                              pallets: [],
+                              actionType: 'DISPATCH_TOOL'
+                            });
+                            return;
+                          }
+
+                          const targetPallets = (invEntry.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0);
+                          if (targetPallets.length === 0) {
+                            showToast('No ready pallets available to load into container planner.');
+                            return;
+                          }
+                          proceedOrInterceptLooseStock(
+                            [{ entry: invEntry, palletIds: targetPallets.map((p) => p.id) }],
+                            `Loaded ${targetPallets.length} ready pallets from #${invEntry.customInvoiceNo} into Dispatch Tool.`
+                          );
+                        }}
+                        onLoadCheckedIntoWorkspace={(pallets) => {
+                          if (!entry.finalInvoiceUploaded) {
+                            showToast(`Final Invoice required for #${entry.customInvoiceNo} before dispatch. Opening Edit Inward...`);
+                            setEditingInwardEntry(entry);
+                            setShowManualInwardModal(true);
+                            return;
+                          }
+                          const missing = getInvoiceMissingUnits(entry);
+                          const isPendingInward = entry.inwardStatus === 'PENDING_INWARD' || missing.hasMissingStock || missing.missingBatteries > 0;
+
+                          if (isPendingInward) {
+                            setPendingInwardActionPrompt({
+                              entry,
+                              pallets,
+                              actionType: 'DISPATCH_TOOL'
+                            });
+                            return;
+                          }
+
+                          const targetPallets = pallets.length > 0 ? pallets : (entry.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0);
+                          if (targetPallets.length === 0) {
+                            showToast('No ready pallets available to load into container planner.');
+                            return;
+                          }
+                          proceedOrInterceptLooseStock([{ entry, palletIds: targetPallets.map((p) => p.id) }]);
+                        }}
+                        onGenerateDgBl={(invEntry, pallets) => {
+                          const missing = getInvoiceMissingUnits(invEntry);
+                          const isPendingInward = invEntry.inwardStatus === 'PENDING_INWARD' || missing.hasMissingStock || missing.missingBatteries > 0;
+
+                          if (isPendingInward) {
+                            setPendingInwardActionPrompt({ entry: invEntry, pendingEntries: [invEntry], pallets, actionType: 'DG_BL' });
+                            return;
+                          }
+
+                          const targetPallets = pallets.length > 0 ? pallets : (invEntry.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0);
+                          if (targetPallets.length === 0) {
+                            showToast('No ready pallets available for document generation.');
+                            return;
+                          }
+                          markLedgerDocumentCreated([invEntry.id], 'DG');
+                          markLedgerDocumentCreated([invEntry.id], 'BL');
+                          reloadEntries();
+                          const shipment = buildShipmentFromInventoryInvoices([{ entry: invEntry, palletIds: targetPallets.map((p) => p.id) }], palletUnitMap);
+                          onLoadShipmentIntoWorkspace(shipment);
+                          onNavigateToWorkspace();
+                          showToast(`DG Manifest & BL generated for #${invEntry.customInvoiceNo}!`);
+                        }}
+                        onRecordShortFill={(invEntry) => {
+                          setEditingInwardEntry(null);
+                          setShortfallTargetInvoiceNo(invEntry.customInvoiceNo);
+                          setShowManualInwardModal(true);
+                        }}
+                        onDeleteInvoice={(invEntry) => promptDeleteInvoice(invEntry)}
+                        onDeletePallet={(invEntry, pallet) => promptDeletePallet(invEntry, pallet)}
+                        onEditInward={(invEntry) => {
+                          setEditingInwardEntry(invEntry);
+                          setShowManualInwardModal(true);
+                        }}
+                        palletUnitMap={palletUnitMap}
+                        onUpdatePalletUnits={handleUpdatePalletUnits}
+                      />
+                    );
+                  };
+
+                  return groupedActiveStock.map((group) => {
+                    if (!group.isGroupedBatch) {
+                      return (
+                        <div key={group.batchId} className="bg-surface border border-divider rounded-xl shadow-xs overflow-hidden">
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-xs font-mono border-collapse select-text">
+                              {renderInvoiceTableHeader()}
+                              {group.entries.map((entry) => renderInvoiceBlock(entry))}
+                            </table>
+                          </div>
+                        </div>
                       );
-                    })}
-                  </table>
-                </div>
+                    }
+
+                    const isCollapsed = collapsedInwardBatchIds.has(group.batchId);
+                    const batchSelectedCount = group.readyPalletIds.filter((id) => selectedPalletIds.has(id)).length;
+                    const areAllBatchSelected = group.readyPalletIds.length > 0 && batchSelectedCount === group.readyPalletIds.length;
+                    const isBatchPartialSelected = batchSelectedCount > 0 && !areAllBatchSelected;
+
+                    return (
+                      <div key={group.batchId} className="bg-surface border border-divider rounded-xl shadow-xs overflow-hidden">
+                        {/* INWARD BATCH HEADER ROW */}
+                        <div
+                          onClick={() => {
+                            setCollapsedInwardBatchIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(group.batchId)) next.delete(group.batchId);
+                              else next.add(group.batchId);
+                              return next;
+                            });
+                          }}
+                          className={`px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none border-b transition-colors ${
+                            areAllBatchSelected || isBatchPartialSelected
+                              ? 'bg-brand-primary-soft/60 border-brand-primary/30'
+                              : 'bg-surface-secondary border-divider hover:bg-slate-100/70'
+                          }`}
+                        >
+                          <div className="flex items-center space-x-3 min-w-0">
+                            {/* Inward-Level Checkbox */}
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="flex items-center justify-center"
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={group.readyPalletIds.length === 0}
+                                checked={areAllBatchSelected}
+                                ref={(el) => {
+                                  if (el) el.indeterminate = isBatchPartialSelected;
+                                }}
+                                onChange={() => {
+                                  if (areAllBatchSelected) {
+                                    setSelectedPalletIds((prev) => {
+                                      const next = new Set(prev);
+                                      group.readyPalletIds.forEach((id) => next.delete(id));
+                                      if (next.size === 0) setSelectedDispatchCustomer('');
+                                      return next;
+                                    });
+                                  } else {
+                                    const normCust = group.customer.trim().toUpperCase();
+                                    if (selectedDispatchCustomer && selectedDispatchCustomer.trim().toUpperCase() !== normCust) {
+                                      showToast(`Selection locked to customer: ${selectedDispatchCustomer}. Clear selection to pick another customer.`);
+                                      return;
+                                    }
+                                    setSelectedDispatchCustomer(group.customer);
+                                    setSelectedPalletIds((prev) => {
+                                      const next = new Set(prev);
+                                      group.readyPalletIds.forEach((id) => next.add(id));
+                                      return next;
+                                    });
+                                  }
+                                }}
+                                className="rounded border-divider text-brand-primary focus:ring-brand-primary cursor-pointer w-4 h-4 disabled:opacity-40 disabled:cursor-not-allowed"
+                                title={
+                                  group.readyPalletIds.length === 0
+                                    ? 'No ready floor stock in this Inward'
+                                    : areAllBatchSelected
+                                    ? `Deselect all ${group.readyPalletIds.length} ready pallets in ${group.inwardRefNo}`
+                                    : `Select all ${group.readyPalletIds.length} ready pallets across ${group.entries.length} invoice(s) in ${group.inwardRefNo}`
+                                }
+                              />
+                            </div>
+
+                            <span className="px-2.5 py-0.5 rounded-md bg-brand-primary-soft text-brand-primary border border-brand-primary/30 font-mono text-[11px] font-bold tracking-wide shrink-0">
+                              {group.inwardRefNo}
+                            </span>
+
+                            <span className="px-2 py-0.5 rounded-md bg-surface border border-divider text-content-secondary font-mono text-[11px] font-semibold shrink-0">
+                              {group.entries.length} Invoice{group.entries.length !== 1 ? 's' : ''}
+                            </span>
+
+                            <span className="font-semibold text-xs text-content-primary truncate max-w-[260px]" title={group.customer}>
+                              {group.customer}
+                            </span>
+
+                            {group.vehicleNo && (
+                              <span className="text-[11px] font-mono text-content-secondary px-2 py-0.5 rounded bg-surface border border-divider shrink-0">
+                                Truck: {group.vehicleNo}
+                              </span>
+                            )}
+                            {group.cartingInDate && (
+                              <span className="text-[11px] font-mono text-content-muted shrink-0">
+                                Gate-In: {group.cartingInDate}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center space-x-3 shrink-0 text-xs font-mono">
+                            <span className="text-emerald-700 font-semibold">
+                              Ready: {group.readyPalletIds.length} Plts / {group.totalReadyUnits.toLocaleString()} u
+                            </span>
+                            <ChevronDown
+                              className={`w-4 h-4 text-content-muted transition-transform duration-150 ${
+                                isCollapsed ? '-rotate-90' : ''
+                              }`}
+                            />
+                          </div>
+                        </div>
+
+                        {/* NESTED INVOICES TABLE INSIDE THIS INWARD */}
+                        {!isCollapsed && (
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-xs font-mono border-collapse select-text">
+                              {renderInvoiceTableHeader()}
+                              {group.entries.map((entry) => renderInvoiceBlock(entry))}
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  });
+                })()}
               </div>
             )}
           </div>
@@ -2343,19 +2633,6 @@ export function WarehouseInventoryHub({
                                       <span>Edit</span>
                                     </button>
                                   )}
-                                  {balPlt > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleOpenDispatchForInvoice(inv);
-                                      }}
-                                      className="px-2.5 py-1 rounded-md bg-brand-primary text-white text-xs font-semibold hover:bg-brand-primary-hover transition-colors cursor-pointer shadow-2xs"
-                                      title={`Dispatch remaining ${balPlt} pallets`}
-                                    >
-                                      Dispatch
-                                    </button>
-                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -2391,19 +2668,50 @@ export function WarehouseInventoryHub({
                                       rawRecord?: any;
                                     }[] = [];
 
-                                    const invMovements = allMovementRecords.filter(
-                                      (m) => m.customInvoiceNo === inv.customInvoiceNo || m.sourceLedgerId === inv.id
+                                    const invMovements = persistedMovementRecords.filter(
+                                      (m) =>
+                                        m.sourceLedgerId === inv.id ||
+                                        (m.customInvoiceNo &&
+                                          inv.customInvoiceNo &&
+                                          m.customInvoiceNo.trim().toUpperCase() === inv.customInvoiceNo.trim().toUpperCase())
                                     );
 
-                                    invMovements.forEach((m) => {
-                                      const isTransfer = (m.remarks || '').toLowerCase().includes('transfer') || (m.modelDescription || '').toLowerCase().includes('transfer');
-                                      const isFloorStock = (m.remarks || '').toLowerCase().includes('floor stock staged') || (m.remarks || '').toLowerCase().includes('floor stock selected') || (m.modelDescription || '').toLowerCase().includes('floor stock');
-                                      const isUnitDispatch = (m.remarks || '').toLowerCase().includes('units mode') || (m.remarks || '').toLowerCase().includes('units mode dispatch');
-                                      const isShortfall = (m.modelDescription || '').toLowerCase().includes('shortfall') || (m.remarks || '').toLowerCase().includes('shortfall');
-                                      const isShortfill = (m.modelDescription || '').toLowerCase().includes('shortfill') || (m.remarks || '').toLowerCase().includes('shortfill');
-                                      const isEdit = (m.modelDescription || '').toLowerCase().includes('inward edited') || (m.remarks || '').toLowerCase().includes('inward edited');
-                                      const isSplitIntake = (m.modelDescription || '').toLowerCase().includes('split intake') || (m.remarks || '').toLowerCase().includes('partially received');
-                                      const isDispatch = m.status === 'DISPATCHED' || (m.direction === 'STOCK_OUT' && !isTransfer && !isFloorStock && !isShortfall && !isShortfill);
+                                    invMovements.forEach((m, mIdx) => {
+                                      const remarksLower = (m.remarks || '').toLowerCase();
+                                      const modelLower = (m.modelDescription || '').toLowerCase();
+                                      const isTransfer =
+                                        remarksLower.includes('transfer') ||
+                                        modelLower.includes('transfer') ||
+                                        modelLower.includes('loose stock merged') ||
+                                        remarksLower.includes('merged +');
+                                      const isFloorStock =
+                                        !isTransfer &&
+                                        (remarksLower.includes('floor stock staged') ||
+                                          remarksLower.includes('floor stock selected') ||
+                                          modelLower.includes('floor stock'));
+                                      const isUnitDispatch =
+                                        remarksLower.includes('units mode') ||
+                                        remarksLower.includes('units mode dispatch');
+                                      const isShortfall =
+                                        modelLower.includes('shortfall') ||
+                                        remarksLower.includes('shortfall');
+                                      const isShortfill =
+                                        modelLower.includes('shortfill') ||
+                                        remarksLower.includes('shortfill');
+                                      const isEdit =
+                                        modelLower.includes('inward edited') ||
+                                        remarksLower.includes('inward edited');
+                                      const isSplitIntake =
+                                        modelLower.includes('split intake') ||
+                                        remarksLower.includes('partially received');
+                                      const isDispatch =
+                                        !isTransfer &&
+                                        !isFloorStock &&
+                                        !isShortfall &&
+                                        !isShortfill &&
+                                        (m.status === 'DISPATCHED' ||
+                                          m.status === 'PARTIAL_DISPATCHED' ||
+                                          m.direction === 'STOCK_OUT');
 
                                       let trackType: 'INWARD' | 'SPLIT_INTAKE' | 'DISPATCH' | 'UNIT_DISPATCH' | 'TRANSFER' | 'SHORTFALL' | 'SHORTFILL' | 'INWARD_EDIT' | 'FLOOR_STOCK' = 'INWARD';
                                       if (isTransfer) trackType = 'TRANSFER';
@@ -2435,7 +2743,7 @@ export function WarehouseInventoryHub({
                                         remainingBalBat: m.remainingBalanceBatteries,
                                         remarks: m.remarks,
                                         operator: m.operator,
-                                        rawRecord: m
+                                        rawRecord: { ...m, _persistedOrder: mIdx }
                                       });
                                     });
 
@@ -2549,7 +2857,7 @@ export function WarehouseInventoryHub({
                                     }
 
                                     // If no dispatch record in movements but invoice has stuffed quantity, add synthesized dispatch
-                                    const hasDispatchTrack = tracks.some((t) => t.type === 'DISPATCH');
+                                    const hasDispatchTrack = tracks.some((t) => t.type === 'DISPATCH' || t.type === 'UNIT_DISPATCH');
                                     if (!hasDispatchTrack && (inv.actualStuffedPallets || 0) > 0) {
                                       const dispDate = cleanDateStr(inv.stuffingDate) || cleanDateStr(inv.portGateInDate) || cleanDateStr(inv.pickupDate) || cleanDateStr(formatToDDMMYYYY(inv.updatedAt || inv.createdAt)) || '—';
                                       tracks.push({
@@ -2599,12 +2907,15 @@ export function WarehouseInventoryHub({
                                       });
                                     }
 
-                                    // Sort latest event first (with tie-breaker for events on the same date)
+                                    // Sort latest event first (with tie-breaker for events on the same date / millisecond)
                                     tracks.sort((a, b) => {
                                       if (b.timestamp !== a.timestamp) return b.timestamp - a.timestamp;
                                       const bCreated = b.rawRecord?.createdAt ? new Date(b.rawRecord.createdAt).getTime() : 0;
                                       const aCreated = a.rawRecord?.createdAt ? new Date(a.rawRecord.createdAt).getTime() : 0;
-                                      return bCreated - aCreated;
+                                      if (bCreated !== aCreated) return bCreated - aCreated;
+                                      const aOrd = a.rawRecord?._persistedOrder ?? 9999;
+                                      const bOrd = b.rawRecord?._persistedOrder ?? 9999;
+                                      return aOrd - bOrd;
                                     });
 
                                     return (
@@ -2646,47 +2957,47 @@ export function WarehouseInventoryHub({
                                                 <tr key={t.id} className="hover:bg-surface-secondary/40 transition-colors">
                                                   <td className="p-2 border-r border-divider whitespace-nowrap">
                                                     {t.type === 'TRANSFER' && (
-                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-amber-50 text-amber-800 border border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-700">
-                                                        ⇄ TRANSFER
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-amber-50 text-amber-800 border border-amber-300">
+                                                        ⇄ MERGE / TRANSFER
                                                       </span>
                                                     )}
                                                     {t.type === 'UNIT_DISPATCH' && (
-                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-indigo-50 text-indigo-800 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-indigo-50 text-indigo-800 border border-indigo-200">
                                                         → UNIT DISPATCH
                                                       </span>
                                                     )}
                                                     {t.type === 'DISPATCH' && (
-                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-blue-50 text-blue-800 border border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800">
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-blue-50 text-blue-800 border border-blue-200">
                                                         → DISPATCH
                                                       </span>
                                                     )}
                                                     {t.type === 'SHORTFALL' && (
-                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-rose-50 text-rose-800 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800">
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-rose-50 text-rose-800 border border-rose-200">
                                                         ⚠ SHORTFALL
                                                       </span>
                                                     )}
                                                     {t.type === 'SHORTFILL' && (
-                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-purple-50 text-purple-800 border border-purple-200 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800">
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-purple-50 text-purple-800 border border-purple-200">
                                                         ★ SHORTFILL
                                                       </span>
                                                     )}
                                                     {t.type === 'SPLIT_INTAKE' && (
-                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-teal-50 text-teal-800 border border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800">
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-teal-50 text-teal-800 border border-teal-200">
                                                         + SPLIT INTAKE
                                                       </span>
                                                     )}
                                                     {t.type === 'INWARD' && (
-                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800">
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-emerald-50 text-emerald-800 border border-emerald-200">
                                                         + INWARD GATE-IN
                                                       </span>
                                                     )}
                                                     {t.type === 'INWARD_EDIT' && (
-                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-slate-100 text-slate-800 border border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-600">
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-slate-100 text-slate-800 border border-slate-300">
                                                         ✎ INWARD EDIT
                                                       </span>
                                                     )}
                                                     {t.type === 'FLOOR_STOCK' && (
-                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-amber-50 text-amber-900 border border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-700">
+                                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold font-mono tracking-wider bg-amber-50 text-amber-900 border border-amber-300">
                                                         ⬡ FLOOR STOCK
                                                       </span>
                                                     )}
@@ -2974,16 +3285,30 @@ export function WarehouseInventoryHub({
                         </td>
                       </tr>
                     ) : (
-                      filteredEntries.map((e) => (
+                      filteredEntries.map((e) => {
+                        const sfStats = getEntryShortfallStats(e, selectedMonth);
+                        const actualRecPlt = e.actualReceivedPallets ?? e.invoicedPallets;
+                        const actualRecBat = e.actualReceivedBatteries ?? e.invoicedBatteries;
+                        return (
                         <tr key={e.id} className="hover:bg-slate-50/80 transition-colors">
                           <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap font-sans font-medium text-content-primary">{e.customer}</td>
                           <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap font-bold text-brand-primary">#{e.customInvoiceNo}</td>
                           <td className="py-2 px-2.5 border-r border-divider text-right">{e.invoicedPallets}</td>
                           <td className="py-2 px-2.5 border-r border-divider text-right">{e.invoicedBatteries.toLocaleString()}</td>
-                          <td className="py-2 px-2.5 border-r border-divider text-right font-semibold text-emerald-800">{e.actualReceivedPallets || e.invoicedPallets}</td>
-                          <td className="py-2 px-2.5 border-r border-divider text-right font-semibold text-emerald-800">{(e.actualReceivedBatteries || e.invoicedBatteries).toLocaleString()}</td>
-                          <td className="py-2 px-2.5 border-r border-divider text-right text-rose-700">{e.shortfallPallets || 0}</td>
-                          <td className="py-2 px-2.5 border-r border-divider text-right text-rose-700">{e.shortfallBatteries || 0}</td>
+                          <td className="py-2 px-2.5 border-r border-divider text-right font-semibold text-emerald-800">{actualRecPlt}</td>
+                          <td className="py-2 px-2.5 border-r border-divider text-right font-semibold text-emerald-800">{actualRecBat.toLocaleString()}</td>
+                          <td
+                            className="py-2 px-2.5 border-r border-divider text-right text-rose-700 font-semibold"
+                            title={sfStats.shortPlt > 0 && sfStats.remainingPlt === 0 ? `Recorded shortfall: ${sfStats.shortPlt} Plt (Recovered / Fulfilled)` : undefined}
+                          >
+                            {sfStats.shortPlt}
+                          </td>
+                          <td
+                            className="py-2 px-2.5 border-r border-divider text-right text-rose-700 font-semibold"
+                            title={sfStats.shortBat > 0 && sfStats.remainingBat === 0 ? `Recorded shortfall: ${sfStats.shortBat} Units (Recovered / Fulfilled)` : undefined}
+                          >
+                            {sfStats.shortBat.toLocaleString()}
+                          </td>
                           <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{e.cartingInDate || e.invoiceDate || '—'}</td>
                           <td className="py-2 px-2.5 border-r border-divider text-right">{e.actualStuffedPallets || 0}</td>
                           <td className="py-2 px-2.5 border-r border-divider text-right">{(e.actualStuffedBatteries || 0).toLocaleString()}</td>
@@ -2999,7 +3324,8 @@ export function WarehouseInventoryHub({
                           <td className="py-2 px-2.5 border-r border-divider text-center">{e.daysInCFS || 0}</td>
                           <td className="py-2 px-2.5 whitespace-nowrap text-content-secondary">{e.remarks || '—'}</td>
                         </tr>
-                      ))
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -3008,303 +3334,6 @@ export function WarehouseInventoryHub({
           </div>
         )}
       </main>
-
-      {/* Stuffing & Dispatch Modal */}
-      {showDispatchModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface border border-divider rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between pb-2 border-b border-divider">
-              <div className="flex items-center space-x-2 text-sm font-bold text-content-primary">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>Confirm Dispatch (Stock-Out)</span>
-              </div>
-              <button
-                onClick={() => {
-                  setShowDispatchModal(false);
-                  setDispatchShortfall(null);
-                }}
-                className="text-content-muted hover:text-content-primary cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-
-            <p className="text-xs text-content-secondary leading-relaxed">
-              Deduct <strong className="font-mono text-content-primary font-bold">{selectedPalletsStats.count} pallets</strong> ({selectedPalletsStats.batteries} units) from warehouse balance for <strong className="text-content-primary">{selectedDispatchCustomer}</strong>.
-            </p>
-
-            {/* Partially Received Warning & Convert to Shortfall */}
-            {dispatchShortfall && dispatchShortfall.hasMissing && (
-              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/20 border border-amber-300 dark:border-amber-700/60 space-y-3">
-                <div className="flex items-start space-x-2.5">
-                  <div className="p-1.5 rounded-lg bg-amber-100 dark:bg-amber-900/40 border border-amber-300 dark:border-amber-700 shrink-0">
-                    <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400" />
-                  </div>
-                  <div className="text-xs">
-                    <span className="font-bold text-amber-950 dark:text-amber-200 block">
-                      Partially Received Inward Detected
-                    </span>
-                    <span className="text-[11px] text-amber-800 dark:text-amber-300/90 leading-tight block mt-0.5">
-                      Invoice <strong className="font-mono text-brand-primary font-bold">#{dispatchShortfall.invoiceNo}</strong> has{' '}
-                      <strong className="font-mono font-bold text-amber-900 dark:text-amber-100">{dispatchShortfall.missingUnits} missing units</strong> ({dispatchShortfall.missingPallets} pallets) that have not arrived in the warehouse.
-                    </span>
-                  </div>
-                </div>
-
-                {/* 1. Convert to Shortfall Toggle */}
-                <div className="pt-2 border-t border-amber-200 dark:border-amber-800/60">
-                  <label className="flex items-center space-x-2.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={dispatchShortfall.convertToShortfall}
-                      onChange={(e) => setDispatchShortfall({
-                        ...dispatchShortfall,
-                        convertToShortfall: e.target.checked
-                      })}
-                      className="w-4 h-4 rounded text-brand-primary focus:ring-brand-primary border-amber-300 cursor-pointer"
-                    />
-                    <span className="text-xs font-bold text-amber-950 dark:text-amber-100">
-                      1. Convert Inward Missing Stock to Shortfall (Optional)
-                    </span>
-                  </label>
-                  <span className="text-[10px] text-amber-800/80 dark:text-amber-300/80 block ml-6.5 mt-0.5">
-                    Leave unchecked to dispatch selected units only. Check only if factory confirmed missing units will not arrive.
-                  </span>
-                </div>
-
-                {/* Expandable Shortfall Fields below */}
-                {dispatchShortfall.convertToShortfall ? (
-                  <div className="p-3 rounded-lg bg-surface border border-amber-300 dark:border-amber-700/80 space-y-2.5 animate-in fade-in duration-150">
-                    <div className="text-[11px] font-semibold text-content-primary flex items-center justify-between">
-                      <span>Shortfall Stock Specifications:</span>
-                      <span className="text-[9px] px-1.5 py-0.2 rounded font-mono font-bold bg-amber-100 text-amber-800 border border-amber-300">
-                        Auto-Updated on Dispatch
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5 text-xs">
-                      <div>
-                        <label className="block text-[11px] text-content-secondary mb-1">
-                          Shortfall Pallets
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={dispatchShortfall.shortfallPallets}
-                          onChange={(e) => setDispatchShortfall({
-                            ...dispatchShortfall,
-                            shortfallPallets: Math.max(0, parseInt(e.target.value) || 0)
-                          })}
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono text-xs focus:outline-none focus:border-brand-primary"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] text-content-secondary mb-1">
-                          Shortfall Units (Missing Stock) *
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          value={dispatchShortfall.shortfallUnits}
-                          onChange={(e) => setDispatchShortfall({
-                            ...dispatchShortfall,
-                            shortfallUnits: Math.max(0, parseInt(e.target.value) || 0)
-                          })}
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono text-xs font-bold text-rose-600 focus:outline-none focus:border-brand-primary"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5 text-xs">
-                      <div>
-                        <label className="block text-[11px] text-content-secondary mb-1">
-                          Shortfall Mode
-                        </label>
-                        <select
-                          value={dispatchShortfall.mode}
-                          onChange={(e) => setDispatchShortfall({
-                            ...dispatchShortfall,
-                            mode: e.target.value as 'PALLET' | 'UNITS'
-                          })}
-                          className="w-full px-2 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary text-xs focus:outline-none focus:border-brand-primary"
-                        >
-                          <option value="PALLET">Full Pallet (PALLET)</option>
-                          <option value="UNITS">Partial Units (UNITS)</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] text-content-secondary mb-1">
-                          Remarks / Reason
-                        </label>
-                        <input
-                          type="text"
-                          value={dispatchShortfall.remarks}
-                          onChange={(e) => setDispatchShortfall({
-                            ...dispatchShortfall,
-                            remarks: e.target.value
-                          })}
-                          placeholder="e.g. Shortfall - Factory Pending"
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary text-xs focus:outline-none focus:border-brand-primary"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="p-2 rounded-lg bg-surface-secondary/80 border border-divider text-[11px] text-content-secondary flex items-center space-x-1.5">
-                    <Info className="w-3.5 h-3.5 text-brand-primary shrink-0" />
-                    <span>Only selected units/pallets will be dispatched. Unselected units remain as Floor Stock, and pending pallets (e.g. arriving later) remain awaiting gate-in.</span>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div>
-                <label className="block text-content-secondary mb-1">Container Number *</label>
-                <input
-                  type="text"
-                  value={dispatchDetails.containerNo}
-                  onChange={(e) => setDispatchDetails({ ...dispatchDetails, containerNo: e.target.value.toUpperCase() })}
-                  placeholder="e.g. MSKU1234567"
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono focus:outline-none focus:border-brand-primary"
-                />
-              </div>
-
-              <div>
-                <label className="block text-content-secondary mb-1">Seal Number *</label>
-                <input
-                  type="text"
-                  value={dispatchDetails.sealNo}
-                  onChange={(e) => setDispatchDetails({ ...dispatchDetails, sealNo: e.target.value.toUpperCase() })}
-                  placeholder="e.g. SL987654"
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono focus:outline-none focus:border-brand-primary"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="block text-content-secondary">Shipping Bill No.</label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const current = dispatchDetails.shippingBillNo ? dispatchDetails.shippingBillNo.split(/[,/]/).map(s => s.trim()) : [''];
-                      const updated = [...current, ''].join(', ');
-                      setDispatchDetails({ ...dispatchDetails, shippingBillNo: updated });
-                    }}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-primary hover:text-brand-primary/80 transition-colors px-1.5 py-0.5 rounded border border-brand-primary/30 hover:border-brand-primary/60 bg-brand-primary/5"
-                    title="Add another Shipping Bill No."
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add</span>
-                  </button>
-                </div>
-
-                {(() => {
-                  const bills = dispatchDetails.shippingBillNo
-                    ? dispatchDetails.shippingBillNo.split(/[,/]/).map(s => s.trim())
-                    : [''];
-                  const list = bills.length > 0 ? bills : [''];
-
-                  const updateBillAtIndex = (idx: number, val: string) => {
-                    const next = [...list];
-                    next[idx] = val;
-                    setDispatchDetails({
-                      ...dispatchDetails,
-                      shippingBillNo: next.join(', ')
-                    });
-                  };
-
-                  const removeBillAtIndex = (idx: number) => {
-                    const next = list.filter((_, i) => i !== idx);
-                    setDispatchDetails({
-                      ...dispatchDetails,
-                      shippingBillNo: next.length > 0 ? next.join(', ') : ''
-                    });
-                  };
-
-                  return (
-                    <div className="space-y-1.5">
-                      {list.map((bill, idx) => (
-                        <div key={idx} className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            value={bill}
-                            onChange={(e) => updateBillAtIndex(idx, e.target.value)}
-                            placeholder={idx === 0 ? "e.g. 5622160" : `SB #${idx + 1}`}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono focus:outline-none focus:border-brand-primary"
-                          />
-                          {list.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => removeBillAtIndex(idx)}
-                              className="p-1.5 rounded-lg text-content-secondary hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors border border-transparent hover:border-rose-200"
-                              title="Remove this shipping bill"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  );
-                })()}
-              </div>
-
-              <div>
-                <label className="block text-content-secondary mb-1">Shipping Bill Date</label>
-                <DateInput
-                  value={dispatchDetails.shippingBillDate}
-                  onChange={(val) => setDispatchDetails({ ...dispatchDetails, shippingBillDate: val })}
-                  placeholder="DD/MM/YYYY"
-                />
-              </div>
-
-              <div>
-                <label className="block text-content-secondary mb-1">Stuffing Date</label>
-                <DateInput
-                  value={dispatchDetails.stuffingDate}
-                  onChange={(val) => setDispatchDetails({ ...dispatchDetails, stuffingDate: val })}
-                  placeholder="DD/MM/YYYY"
-                />
-              </div>
-
-              <div>
-                <label className="block text-content-secondary mb-1">Port Gate-In Date</label>
-                <DateInput
-                  value={dispatchDetails.portGateInDate}
-                  onChange={(val) => setDispatchDetails({ ...dispatchDetails, portGateInDate: val })}
-                  placeholder="DD/MM/YYYY"
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end space-x-2 pt-3 border-t border-divider">
-              <button
-                onClick={() => {
-                  setShowDispatchModal(false);
-                  setDispatchShortfall(null);
-                }}
-                className="px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-secondary text-content-primary border border-divider text-xs transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleExecuteDispatch}
-                disabled={!dispatchDetails.containerNo.trim() || !dispatchDetails.sealNo.trim()}
-                className={`px-4 py-1.5 rounded-lg text-white text-xs font-semibold shadow-xs transition-colors ${
-                  !dispatchDetails.containerNo.trim() || !dispatchDetails.sealNo.trim()
-                    ? 'bg-slate-400 cursor-not-allowed opacity-60'
-                    : 'bg-emerald-600 hover:bg-emerald-700 cursor-pointer'
-                }`}
-              >
-                Confirm Dispatch
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Invoiced vs Actual Received Variance Breakdown Modal */}
       {showVarianceModal && (
@@ -3827,21 +3856,21 @@ export function WarehouseInventoryHub({
       {/* Undo Dispatch: Loose Floor Stock Prompt Modal */}
       {undoFloorStockPrompt && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 max-w-xl w-full overflow-hidden flex flex-col">
+          <div className="bg-surface rounded-2xl shadow-2xl border border-divider max-w-xl w-full overflow-hidden flex flex-col">
             {/* Modal Header */}
-            <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-white dark:bg-slate-900">
+            <div className="p-4 sm:p-5 border-b border-divider flex items-center justify-between bg-surface">
               <div className="flex items-center space-x-3">
-                <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-brand-primary-soft border border-brand-primary/30 flex items-center justify-center text-brand-primary shrink-0">
                   <RotateCcw className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 flex items-center space-x-2">
+                  <h3 className="text-sm sm:text-base font-bold text-content-primary flex items-center space-x-2">
                     <span>Undo Dispatch & Floor Stock Prompt</span>
-                    <span className="text-xs px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-mono font-bold">
+                    <span className="text-xs px-2 py-0.5 rounded-md bg-surface-secondary border border-divider text-brand-primary font-mono font-bold">
                       #{undoFloorStockPrompt.entry.customInvoiceNo}
                     </span>
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  <p className="text-xs text-content-secondary mt-0.5">
                     Loose Floor Stock units were detected from a previous units-mode dispatch.
                   </p>
                 </div>
@@ -3849,7 +3878,7 @@ export function WarehouseInventoryHub({
               <button
                 type="button"
                 onClick={() => setUndoFloorStockPrompt(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg text-content-muted hover:text-content-primary hover:bg-surface-secondary transition-colors cursor-pointer"
                 title="Close"
               >
                 <X className="w-4 h-4" />
@@ -3857,17 +3886,17 @@ export function WarehouseInventoryHub({
             </div>
 
             {/* Modal Body */}
-            <div className="p-5 space-y-4 text-xs bg-white dark:bg-slate-900">
+            <div className="p-5 space-y-4 text-xs bg-surface">
               {/* Clean Info Box */}
-              <div className="p-3.5 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/60 flex items-start space-x-3 text-slate-700 dark:text-slate-300 text-xs leading-relaxed">
-                <Info className="w-4 h-4 text-sky-600 dark:text-sky-400 mt-0.5 shrink-0" />
+              <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 flex items-start space-x-3 text-content-secondary text-xs leading-relaxed">
+                <Info className="w-4 h-4 text-sky-600 mt-0.5 shrink-0" />
                 <div>
-                  Invoice <strong className="text-slate-900 dark:text-white font-bold">#{undoFloorStockPrompt.entry.customInvoiceNo}</strong> currently has{' '}
-                  <span className="font-bold text-sky-800 dark:text-sky-200 bg-sky-100 dark:bg-sky-900/60 px-1.5 py-0.5 rounded border border-sky-300 dark:border-sky-700">
+                  Invoice <strong className="text-content-primary font-bold">#{undoFloorStockPrompt.entry.customInvoiceNo}</strong> currently has{' '}
+                  <span className="font-bold text-sky-800 bg-sky-100 px-1.5 py-0.5 rounded border border-sky-300">
                     {undoFloorStockPrompt.totalLooseUnits} loose units
                   </span>{' '}
-                  across <strong className="text-slate-900 dark:text-white font-bold">{undoFloorStockPrompt.floorStockPallets.length} pallet record(s)</strong> in active Floor Stock.
-                  <div className="mt-1 text-slate-600 dark:text-slate-300">
+                  across <strong className="text-content-primary font-bold">{undoFloorStockPrompt.floorStockPallets.length} pallet record(s)</strong> in active Floor Stock.
+                  <div className="mt-1 text-content-secondary">
                     How would you like to handle these loose units during this dispatch undo?
                   </div>
                 </div>
@@ -3880,8 +3909,8 @@ export function WarehouseInventoryHub({
                   onClick={() => setUndoFloorStockPrompt({ ...undoFloorStockPrompt, recombineOption: true })}
                   className={`flex items-start space-x-3.5 p-4 rounded-xl border-2 cursor-pointer transition-all ${
                     undoFloorStockPrompt.recombineOption
-                      ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30 shadow-xs'
-                      : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 bg-white dark:bg-slate-900/60'
+                      ? 'border-emerald-500 bg-emerald-50/70 shadow-xs'
+                      : 'border-divider hover:border-slate-300 bg-surface'
                   }`}
                 >
                   <input
@@ -3893,15 +3922,15 @@ export function WarehouseInventoryHub({
                   />
                   <div className="space-y-1 flex-1">
                     <div className="flex items-center space-x-2">
-                      <span className="font-bold text-[13px] text-slate-900 dark:text-slate-100">
+                      <span className="font-bold text-[13px] text-content-primary">
                         Include Loose Stock back to Pallet (Recombine)
                       </span>
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600 text-white shadow-2xs tracking-wide">
                         Recommended
                       </span>
                     </div>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-normal">
-                      Merges the <strong className="text-slate-900 dark:text-white font-semibold">{undoFloorStockPrompt.totalLooseUnits} loose units</strong> back into the restored parent pallet(s).
+                    <p className="text-xs text-content-secondary leading-normal">
+                      Merges the <strong className="text-content-primary font-semibold">{undoFloorStockPrompt.totalLooseUnits} loose units</strong> back into the restored parent pallet(s).
                       Restores original full pallet quantities and clears loose units from the Floor Stock metric card.
                     </p>
                   </div>
@@ -3912,8 +3941,8 @@ export function WarehouseInventoryHub({
                   onClick={() => setUndoFloorStockPrompt({ ...undoFloorStockPrompt, recombineOption: false })}
                   className={`flex items-start space-x-3.5 p-4 rounded-xl border-2 cursor-pointer transition-all ${
                     !undoFloorStockPrompt.recombineOption
-                      ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/30 shadow-xs'
-                      : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 bg-white dark:bg-slate-900/60'
+                      ? 'border-brand-primary bg-brand-primary-soft/60 shadow-xs'
+                      : 'border-divider hover:border-slate-300 bg-surface'
                   }`}
                 >
                   <input
@@ -3921,15 +3950,15 @@ export function WarehouseInventoryHub({
                     name="undoFloorStockOption"
                     checked={undoFloorStockPrompt.recombineOption === false}
                     onChange={() => setUndoFloorStockPrompt({ ...undoFloorStockPrompt, recombineOption: false })}
-                    className="mt-1 w-4 h-4 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                    className="mt-1 w-4 h-4 text-brand-primary focus:ring-brand-primary cursor-pointer"
                   />
                   <div className="space-y-1 flex-1">
-                    <span className="font-bold text-[13px] text-slate-900 dark:text-slate-100">
+                    <span className="font-bold text-[13px] text-content-primary">
                       Keep Loose Stock as Separate Floor Units
                     </span>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-normal">
+                    <p className="text-xs text-content-secondary leading-normal">
                       Restores only the dispatched units back to warehouse floor stock.
-                      Leaves the <strong className="text-slate-900 dark:text-white font-semibold">{undoFloorStockPrompt.totalLooseUnits} loose units</strong> as independent Floor Stock pallets.
+                      Leaves the <strong className="text-content-primary font-semibold">{undoFloorStockPrompt.totalLooseUnits} loose units</strong> as independent Floor Stock pallets.
                     </p>
                   </div>
                 </label>
@@ -3937,11 +3966,11 @@ export function WarehouseInventoryHub({
             </div>
 
             {/* Modal Footer */}
-            <div className="p-4 bg-slate-50 dark:bg-slate-900/90 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end space-x-3">
+            <div className="p-4 bg-surface-secondary border-t border-divider flex items-center justify-end space-x-3">
               <button
                 type="button"
                 onClick={() => setUndoFloorStockPrompt(null)}
-                className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold transition-colors cursor-pointer shadow-2xs"
+                className="px-4 py-2 rounded-xl border border-divider bg-surface text-content-primary hover:bg-surface-secondary text-xs font-semibold transition-colors cursor-pointer shadow-2xs"
               >
                 Cancel
               </button>
@@ -3956,7 +3985,7 @@ export function WarehouseInventoryHub({
                 className={`px-5 py-2.5 rounded-xl text-xs font-bold text-white shadow-sm flex items-center space-x-1.5 transition-all cursor-pointer ${
                   undoFloorStockPrompt.recombineOption
                     ? 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800'
-                    : 'bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800'
+                    : 'bg-brand-primary hover:bg-brand-primary-hover'
                 }`}
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -4092,27 +4121,45 @@ export function WarehouseInventoryHub({
       {/* Material Inward Incomplete / Dispatch & DG Interception Modal */}
       {pendingInwardActionPrompt && (() => {
         const pEntry = pendingInwardActionPrompt.entry;
+        const pendingList = pendingInwardActionPrompt.pendingEntries && pendingInwardActionPrompt.pendingEntries.length > 0
+          ? pendingInwardActionPrompt.pendingEntries
+          : [pEntry];
         const actionType = pendingInwardActionPrompt.actionType;
-        const missing = getInvoiceMissingUnits(pEntry);
-        const pendBat = missing.missingBatteries;
-        const pendPlt = missing.missingPallets;
+        const pendBat = pendingList.reduce((sum, e) => sum + getInvoiceMissingUnits(e).missingBatteries, 0);
+        const pendPlt = pendingList.reduce((sum, e) => sum + getInvoiceMissingUnits(e).missingPallets, 0);
 
         const isDgBl = actionType === 'DG_BL';
-        const isDispatchModal = actionType === 'DISPATCH_MODAL';
         const isDispatchTool = actionType === 'DISPATCH_TOOL';
 
         const modalTitle = isDgBl
           ? 'Material Inward Incomplete'
           : 'Material Inward Incomplete — Carting In Progress';
 
-        const modalSubtitle = `Invoice #${pEntry.customInvoiceNo} has ${pendBat} pending units (${pendPlt} pallets unreceived)`;
+        const invSummaryLabel = pendingList.length > 1
+          ? `${pendingList.length} invoices (#${pendingList.map((e) => e.customInvoiceNo).join(', #')})`
+          : `Invoice #${pEntry.customInvoiceNo}`;
+        const modalSubtitle = `${invSummaryLabel} has ${pendBat} pending units (${pendPlt} pallets unreceived)`;
 
-        const readyPallets = (pEntry.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0);
         const promptPallets = pendingInwardActionPrompt.pallets;
-        const targetPallets = promptPallets.length > 0
-          ? readyPallets.filter((p) => promptPallets.some((sp) => sp.id === p.id || sp.palletNumber === p.palletNumber))
-          : readyPallets;
-        const palletsToLoad = targetPallets.length > 0 ? targetPallets : readyPallets;
+        const promptPalletIds = new Set(promptPallets.map((sp) => sp.id));
+
+        const targetSelections: { entry: CFSLedgerEntry; palletIds: string[] }[] =
+          pendingInwardActionPrompt.selections && pendingInwardActionPrompt.selections.length > 0
+            ? pendingInwardActionPrompt.selections
+            : (() => {
+                const readyPallets = (pEntry.pallets || []).filter(
+                  (p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0
+                );
+                const scoped = promptPallets.length > 0
+                  ? readyPallets.filter((p) => promptPalletIds.has(p.id))
+                  : readyPallets;
+                const finalPallets = scoped.length > 0 ? scoped : readyPallets;
+                return finalPallets.length > 0
+                  ? [{ entry: pEntry, palletIds: finalPallets.map((p) => p.id) }]
+                  : [];
+              })();
+
+        const palletsToLoadCount = targetSelections.reduce((s, sel) => s + sel.palletIds.length, 0);
 
         return (
           <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in font-sans">
@@ -4129,7 +4176,7 @@ export function WarehouseInventoryHub({
 
               <div className="space-y-2.5 text-xs text-content-secondary leading-relaxed">
                 <p>
-                  Invoice <strong className="text-brand-primary">#{pEntry.customInvoiceNo}</strong> has{' '}
+                  <strong className="text-brand-primary">{invSummaryLabel}</strong> has{' '}
                   <strong className="text-amber-700 font-mono font-bold">{pendBat} units</strong> ({pendPlt} pallets) that have not yet arrived in the warehouse.
                 </p>
 
@@ -4139,10 +4186,10 @@ export function WarehouseInventoryHub({
                   </div>
                   <ul className="text-[11px] text-content-secondary space-y-1 list-disc pl-4">
                     <li>
-                      <strong className="text-emerald-700 dark:text-emerald-400">Proceed with Arrived Stock:</strong> Dispatches only the arrived {palletsToLoad.length} pallets. The {pendBat} missing units remain safely pending arrival on future deliveries.
+                      <strong className="text-emerald-700">Proceed with Arrived Stock:</strong> Loads only the arrived {palletsToLoadCount} floor pallet(s) into Dispatch Tool. The {pendBat} missing units remain safely pending arrival on future deliveries.
                     </li>
                     <li>
-                      <strong className="text-amber-700 dark:text-amber-400">Declare Shortfall:</strong> Factory confirmed remaining goods will not arrive; records missing units into the Shortfall reconciliation ledger.
+                      <strong className="text-amber-700">Declare Shortfall:</strong> Factory confirmed remaining goods will not arrive; records missing units into the Shortfall reconciliation ledger.
                     </li>
                   </ul>
                 </div>
@@ -4160,36 +4207,46 @@ export function WarehouseInventoryHub({
                 <button
                   type="button"
                   onClick={() => {
-                    const updated = convertPendingInwardToShortfall(pEntry.id, 'Shortfall - Factory Pending');
-                    if (updated) {
-                      reloadEntries();
-                      const updatedReady = (updated.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0);
-                      const updatedTarget = promptPallets.length > 0
-                        ? updatedReady.filter((p) => promptPallets.some((sp) => sp.id === p.id || sp.palletNumber === p.palletNumber))
-                        : updatedReady;
-                      const finalToLoad = updatedTarget.length > 0 ? updatedTarget : updatedReady;
+                    pendingList.forEach((pe) => {
+                      convertPendingInwardToShortfall(pe.id, 'Shortfall - Factory Pending');
+                    });
+                    reloadEntries();
+                    const freshById = new Map(getCFSLedgerEntries().map((e) => [e.id, e]));
+                    const refreshedSelections = targetSelections
+                      .map((sel) => {
+                        const freshEntry = freshById.get(sel.entry.id) || sel.entry;
+                        const readyIds = new Set(
+                          (freshEntry.pallets || [])
+                            .filter((p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0)
+                            .map((p) => p.id)
+                        );
+                        const validIds = sel.palletIds.filter((id) => readyIds.has(id));
+                        return { entry: freshEntry, palletIds: validIds.length > 0 ? validIds : Array.from(readyIds) };
+                      })
+                      .filter((sel) => sel.palletIds.length > 0);
 
-                      if (isDgBl) {
-                        markLedgerDocumentCreated([updated.id], 'DG');
-                        markLedgerDocumentCreated([updated.id], 'BL');
-                        if (finalToLoad.length > 0) {
-                          const shipment = buildShipmentFromStockPallets(finalToLoad, updated.customer, updated.pod, updated.exporterShipper, palletUnitMap);
-                          onLoadShipmentIntoWorkspace(shipment);
-                          onNavigateToWorkspace();
-                        }
-                        showToast(`Recorded ${pendBat} units as Shortfall. DG & BL generated.`);
-                      } else if (isDispatchTool) {
-                        if (finalToLoad.length === 0) {
-                          showToast('All units recorded as Shortfall. No floor stock to load.');
-                        } else {
-                          const shipment = buildShipmentFromStockPallets(finalToLoad, updated.customer, updated.pod, updated.exporterShipper, palletUnitMap);
-                          onLoadShipmentIntoWorkspace(shipment);
-                          onNavigateToWorkspace();
-                          showToast(`Recorded ${pendBat} units as Shortfall. Loaded ${finalToLoad.length} pallets into Dispatch Tool.`);
-                        }
-                      } else if (isDispatchModal) {
-                        showToast(`Recorded ${pendBat} units as Shortfall.`);
-                        handleOpenDispatchForInvoice(updated);
+                    const totalPlts = refreshedSelections.reduce((s, sel) => s + sel.palletIds.length, 0);
+
+                    if (isDgBl) {
+                      const updatedEntry = freshById.get(pEntry.id) || pEntry;
+                      markLedgerDocumentCreated([updatedEntry.id], 'DG');
+                      markLedgerDocumentCreated([updatedEntry.id], 'BL');
+                      if (refreshedSelections.length > 0) {
+                        const shipment = buildShipmentFromInventoryInvoices(refreshedSelections, palletUnitMap);
+                        onLoadShipmentIntoWorkspace(shipment);
+                        onNavigateToWorkspace();
+                      }
+                      showToast(`Recorded ${pendBat} units as Shortfall. DG & BL generated.`);
+                    } else if (isDispatchTool) {
+                      if (refreshedSelections.length === 0) {
+                        showToast('All units recorded as Shortfall. No floor stock to load.');
+                      } else {
+                        setPendingInwardActionPrompt(null);
+                        proceedOrInterceptLooseStock(
+                          refreshedSelections,
+                          `Recorded ${pendBat} units as Shortfall. Loaded ${totalPlts} pallets into Dispatch Tool.`
+                        );
+                        return;
                       }
                     }
                     setPendingInwardActionPrompt(null);
@@ -4207,23 +4264,23 @@ export function WarehouseInventoryHub({
                       markLedgerDocumentCreated([pEntry.id], 'DG');
                       markLedgerDocumentCreated([pEntry.id], 'BL');
                       reloadEntries();
-                      if (palletsToLoad.length > 0) {
-                        const shipment = buildShipmentFromStockPallets(palletsToLoad, pEntry.customer, pEntry.pod, pEntry.exporterShipper, palletUnitMap);
+                      if (targetSelections.length > 0) {
+                        const shipment = buildShipmentFromInventoryInvoices(targetSelections, palletUnitMap);
                         onLoadShipmentIntoWorkspace(shipment);
                         onNavigateToWorkspace();
                       }
                       showToast(`Proceeded with arrived stock. DG & BL ready! (${pendBat} units remain pending arrival).`);
                     } else if (isDispatchTool) {
-                      if (palletsToLoad.length === 0) {
+                      if (targetSelections.length === 0) {
                         showToast('No arrived floor pallets available to load.');
                       } else {
-                        const shipment = buildShipmentFromStockPallets(palletsToLoad, pEntry.customer, pEntry.pod, pEntry.exporterShipper, palletUnitMap);
-                        onLoadShipmentIntoWorkspace(shipment);
-                        onNavigateToWorkspace();
-                        showToast(`Loaded ${palletsToLoad.length} arrived pallets into Dispatch Tool. (${pendBat} units remain pending arrival).`);
+                        setPendingInwardActionPrompt(null);
+                        proceedOrInterceptLooseStock(
+                          targetSelections,
+                          `Loaded ${palletsToLoadCount} arrived pallets across ${targetSelections.length} invoice(s) into Dispatch Tool.`
+                        );
+                        return;
                       }
-                    } else if (isDispatchModal) {
-                      handleOpenDispatchForInvoice(pEntry);
                     }
                     setPendingInwardActionPrompt(null);
                   }}
@@ -4232,6 +4289,391 @@ export function WarehouseInventoryHub({
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>Proceed with Arrived Stock</span>
                 </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Loose Floor Stock Split & Pallet Allocation Modal */}
+      {looseStockPrompt && (() => {
+        const { looseItems, candidateTargets, splitsByLooseId, selections } = looseStockPrompt;
+        const targetByKey = new Map(candidateTargets.map((t) => [t.key, t]));
+
+        const syncRowsForItem = (
+          palletId: string,
+          totalUnits: number,
+          rawNextRows: Array<{ rowId: string; unitsStr: string; targetPalletKey: string }>
+        ) => {
+          const cleaned: Array<{ rowId: string; unitsStr: string; targetPalletKey: string }> = [];
+          rawNextRows.forEach((r, idx) => {
+            const u = parseInt(r.unitsStr, 10) || 0;
+            const isLast = idx === rawNextRows.length - 1;
+            if (u > 0 || r.targetPalletKey || idx === 0 || !isLast) {
+              cleaned.push(r);
+            }
+          });
+          if (cleaned.length === 0) {
+            cleaned.push({ rowId: `lsplit_${Date.now()}_0`, unitsStr: '', targetPalletKey: '' });
+          }
+          const assignedSum = cleaned.reduce((s, r) => s + (parseInt(r.unitsStr, 10) || 0), 0);
+          const remaining = Math.max(0, totalUnits - assignedSum);
+          const lastRow = cleaned[cleaned.length - 1];
+          const lastUnits = parseInt(lastRow.unitsStr, 10) || 0;
+
+          if (remaining > 0 && lastUnits > 0) {
+            cleaned.push({
+              rowId: `lsplit_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+              unitsStr: '',
+              targetPalletKey: ''
+            });
+          } else if (remaining === 0 && cleaned.length > 1) {
+            while (
+              cleaned.length > 1 &&
+              !(parseInt(cleaned[cleaned.length - 1].unitsStr, 10) > 0) &&
+              !cleaned[cleaned.length - 1].targetPalletKey
+            ) {
+              cleaned.pop();
+            }
+          }
+
+          setLooseStockPrompt((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  splitsByLooseId: {
+                    ...prev.splitsByLooseId,
+                    [palletId]: cleaned
+                  }
+                }
+              : prev
+          );
+        };
+
+        const itemStatuses = looseItems.map((item) => {
+          const rows = splitsByLooseId[item.palletId] || [];
+          const activeRows = rows.filter((r) => (parseInt(r.unitsStr, 10) || 0) > 0 || Boolean(r.targetPalletKey));
+          const assigned = rows.reduce((s, r) => s + (parseInt(r.unitsStr, 10) || 0), 0);
+          const remaining = Math.max(0, item.totalUnits - assigned);
+          const isComplete =
+            assigned === item.totalUnits &&
+            activeRows.length > 0 &&
+            activeRows.every((r) => (parseInt(r.unitsStr, 10) || 0) > 0 && Boolean(r.targetPalletKey));
+          return { item, rows, activeRows, assigned, remaining, isComplete };
+        });
+
+        const allItemsReady =
+          candidateTargets.length > 0 &&
+          itemStatuses.every((st) => st.isComplete);
+
+        const handleConfirmLooseAllocations = () => {
+          if (!allItemsReady) return;
+          const allocations: LooseStockSplitAllocation[] = [];
+          itemStatuses.forEach(({ item, activeRows }) => {
+            activeRows.forEach((r) => {
+              const units = parseInt(r.unitsStr, 10) || 0;
+              const tgt = targetByKey.get(r.targetPalletKey);
+              if (units > 0 && tgt) {
+                allocations.push({
+                  sourceEntryId: item.entryId,
+                  sourcePalletId: item.palletId,
+                  targetEntryId: tgt.entryId,
+                  targetPalletId: tgt.palletId,
+                  units
+                });
+              }
+            });
+          });
+
+          const { shipment, resolvedPalletIds } = prepareShipmentWithLooseAllocations(
+            selections,
+            allocations,
+            palletUnitMap
+          );
+          reloadEntries();
+          setSelectedPalletIds(new Set(resolvedPalletIds));
+          setLooseStockPrompt(null);
+          onLoadShipmentIntoWorkspace(shipment);
+          showToast('Loose stock added to target pallet(s) & moved to Dispatch Tool.');
+          onNavigateToWorkspace();
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in font-sans">
+            <div className="bg-surface border border-divider rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+              {/* Header */}
+              <div className="p-4 sm:p-5 border-b border-divider flex items-start justify-between gap-3 bg-surface shrink-0">
+                <div className="flex items-start space-x-3">
+                  <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center shrink-0">
+                    <Boxes className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-content-primary">
+                      Loose Stock Found in Selection
+                    </h3>
+                    <p className="text-xs text-content-secondary mt-0.5">
+                      Loose stock found in the selection &mdash; please select pallet(s) for the same before moving to Dispatch Tool.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLooseStockPrompt(null)}
+                  className="p-1 rounded-lg text-content-muted hover:text-content-primary hover:bg-surface-secondary cursor-pointer transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="overflow-y-auto p-4 sm:p-5 space-y-4 flex-1 bg-surface-secondary/30">
+                {candidateTargets.length === 0 && (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs space-y-2">
+                    <p>
+                      <strong>No regular target pallets found</strong> in the current selection or active invoices to add these loose units onto.
+                    </p>
+                    <p className="text-[11px] text-amber-800">
+                      Select at least one non-loose pallet along with the loose stock, or open the Dispatch Tool directly as-is.
+                    </p>
+                  </div>
+                )}
+
+                {itemStatuses.map(({ item, rows, activeRows, assigned, remaining, isComplete }) => {
+                  const baseDisplayNum = item.parentPalletNumber || item.palletNumber;
+                  return (
+                    <div
+                      key={item.palletId}
+                      className={`rounded-xl border p-4 bg-surface shadow-2xs space-y-3 transition-colors ${
+                        isComplete ? 'border-emerald-300' : 'border-divider'
+                      }`}
+                    >
+                      {/* Loose Stock Item Header + Total Units */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-divider">
+                        <div className="flex items-center flex-wrap gap-2">
+                          <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-300 text-amber-800 font-mono text-[11px] font-bold">
+                            FLOOR STOCK (EX-PLT #{baseDisplayNum})
+                          </span>
+                          <span className="text-xs font-mono font-bold text-brand-primary">
+                            #{item.invoiceNo}
+                          </span>
+                          <span className="text-[11px] font-mono text-content-secondary px-1.5 py-0.5 rounded bg-surface-secondary border border-divider">
+                            {item.model}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center space-x-2 text-xs font-mono">
+                          <span className="px-2.5 py-1 rounded-md bg-surface-secondary border border-divider text-content-primary font-bold">
+                            Total Units: {item.totalUnits}
+                          </span>
+                          {isComplete ? (
+                            <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-300 text-emerald-700 font-bold">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              <span>{assigned} / {item.totalUnits} Added</span>
+                            </span>
+                          ) : (
+                            <span className="px-2.5 py-1 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+                              Remaining: {remaining} Units
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Split Input Rows */}
+                      {candidateTargets.length > 0 && (
+                        <div className="space-y-2.5">
+                          {rows.map((row, rIdx) => {
+                            const rowUnits = parseInt(row.unitsStr, 10) || 0;
+                            const maxForRow = remaining + rowUnits;
+                            const isRowFilled = rowUnits > 0 && Boolean(row.targetPalletKey);
+
+                            return (
+                              <div
+                                key={row.rowId}
+                                className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end p-2.5 rounded-lg bg-surface-secondary/50 border border-divider"
+                              >
+                                <div className="sm:col-span-4">
+                                  <div className="flex items-center justify-between mb-1">
+                                    <label className="text-[11px] font-semibold text-content-secondary">
+                                      Unit Quantity {rows.length > 1 ? `#${rIdx + 1}` : ''}
+                                    </label>
+                                    {remaining > 0 && !row.unitsStr && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const nextRows = rows.map((r) =>
+                                            r.rowId === row.rowId ? { ...r, unitsStr: String(remaining) } : r
+                                          );
+                                          syncRowsForItem(item.palletId, item.totalUnits, nextRows);
+                                        }}
+                                        className="text-[10px] font-semibold text-brand-primary hover:underline cursor-pointer"
+                                      >
+                                        Use all ({remaining})
+                                      </button>
+                                    )}
+                                  </div>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={maxForRow}
+                                    value={row.unitsStr}
+                                    placeholder={remaining > 0 ? `Max ${maxForRow}` : '0'}
+                                    onChange={(e) => {
+                                      const rawVal = e.target.value;
+                                      let nextStr = rawVal;
+                                      if (rawVal !== '') {
+                                        const parsed = parseInt(rawVal, 10);
+                                        if (isNaN(parsed) || parsed <= 0) {
+                                          nextStr = '';
+                                        } else if (parsed > maxForRow) {
+                                          nextStr = String(maxForRow);
+                                        } else {
+                                          nextStr = String(parsed);
+                                        }
+                                      }
+                                      const nextRows = rows.map((r) =>
+                                        r.rowId === row.rowId ? { ...r, unitsStr: nextStr } : r
+                                      );
+                                      syncRowsForItem(item.palletId, item.totalUnits, nextRows);
+                                    }}
+                                    className="w-full px-2.5 py-1.5 rounded-lg bg-surface border border-divider text-content-primary font-mono text-xs font-bold focus:outline-none focus:border-brand-primary"
+                                  />
+                                </div>
+
+                                <div className="sm:col-span-7">
+                                  <label className="block text-[11px] font-semibold text-content-secondary mb-1">
+                                    Select Target Pallet (Add Units Here)
+                                  </label>
+                                  <select
+                                    value={row.targetPalletKey}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      const nextRows = rows.map((r) =>
+                                        r.rowId === row.rowId ? { ...r, targetPalletKey: val } : r
+                                      );
+                                      syncRowsForItem(item.palletId, item.totalUnits, nextRows);
+                                    }}
+                                    className="w-full px-2.5 py-1.5 rounded-lg bg-surface border border-divider text-content-primary font-mono text-xs focus:outline-none focus:border-brand-primary cursor-pointer"
+                                  >
+                                    <option value="">-- Select Pallet from Selection --</option>
+                                    {candidateTargets.map((t) => (
+                                      <option key={t.key} value={t.key}>
+                                        PLT #{t.palletNumber} ({t.currentUnits} u • {t.model} • #{t.invoiceNo})
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                <div className="sm:col-span-1 flex items-center justify-end pb-1">
+                                  {isRowFilled ? (
+                                    <span title="Units & pallet selected">
+                                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                    </span>
+                                  ) : rows.length > 1 ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const nextRows = rows.filter((r) => r.rowId !== row.rowId);
+                                        syncRowsForItem(item.palletId, item.totalUnits, nextRows);
+                                      }}
+                                      className="p-1 rounded text-content-muted hover:text-rose-600 cursor-pointer"
+                                      title="Remove split row"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  ) : null}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Completed / Added Summary with Green Tick */}
+                      {activeRows.some((r) => (parseInt(r.unitsStr, 10) || 0) > 0 && Boolean(r.targetPalletKey)) && (
+                        <div className={`rounded-lg border p-2.5 space-y-1.5 ${
+                          isComplete
+                            ? 'bg-emerald-50 border-emerald-200'
+                            : 'bg-surface-secondary border-divider'
+                        }`}>
+                          <div className="text-[11px] font-semibold text-content-secondary flex items-center justify-between">
+                            <span>Units Added to Pallet(s):</span>
+                            {isComplete && (
+                              <span className="inline-flex items-center space-x-1 text-emerald-700 font-bold">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                <span>All {item.totalUnits} units allocated</span>
+                              </span>
+                            )}
+                          </div>
+                          {activeRows.map((r) => {
+                            const u = parseInt(r.unitsStr, 10) || 0;
+                            const tgt = targetByKey.get(r.targetPalletKey);
+                            if (u <= 0 || !tgt) return null;
+                            return (
+                              <div key={`${r.rowId}_summary`} className="flex items-center space-x-2 text-xs font-mono text-emerald-800">
+                                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                <span>
+                                  <strong>+{u} Units</strong> added to <strong>PLT #{tgt.palletNumber}</strong>{' '}
+                                  <span className="text-content-secondary">(Inv #{tgt.invoiceNo} • New total: {tgt.currentUnits + u} Units)</span>
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Footer */}
+              <div className="p-4 border-t border-divider bg-surface flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <span className="text-xs text-content-secondary">
+                  {allItemsReady ? (
+                    <span className="inline-flex items-center space-x-1.5 text-emerald-700 font-semibold">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                      <span>All loose units assigned &mdash; ready to move to Dispatch Tool.</span>
+                    </span>
+                  ) : candidateTargets.length === 0 ? (
+                    <span>No regular target pallets found for this customer.</span>
+                  ) : (
+                    <span>Allocate all remaining loose unit(s) into target pallet(s) above to continue.</span>
+                  )}
+                </span>
+
+                <div className="flex items-center space-x-2">
+                  <button
+                    type="button"
+                    onClick={() => setLooseStockPrompt(null)}
+                    className="px-3.5 py-2 rounded-lg border border-divider bg-surface hover:bg-surface-secondary text-content-secondary text-xs font-semibold cursor-pointer transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  {candidateTargets.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const shipment = buildShipmentFromInventoryInvoices(selections, palletUnitMap);
+                        setLooseStockPrompt(null);
+                        onLoadShipmentIntoWorkspace(shipment);
+                        onNavigateToWorkspace();
+                      }}
+                      className="px-4 py-2 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-white text-xs font-semibold flex items-center space-x-1.5 shadow-sm cursor-pointer transition-colors"
+                    >
+                      <span>Open Dispatch Tool As-Is</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!allItemsReady}
+                      onClick={handleConfirmLooseAllocations}
+                      className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center space-x-1.5 shadow-sm cursor-pointer transition-colors"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Move to Dispatch Tool</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>

@@ -3,6 +3,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import type { ExtractedShipmentJSON, ExtractedPallet } from '../types/index.ts';
 import { EditableDocCell } from './EditableDocCell.tsx';
 import { cleanTechnicalName } from '../utils/dgTemplates.ts';
+import { normalizeShippingMarksWithPalletRanges } from '../utils/manifestKeywordReference.ts';
 
 // Builds the standard clean BL commodity & package description without hardcoded values
 export const buildStandardBlCargoDescription = (s: ExtractedShipmentJSON): string => {
@@ -119,29 +120,16 @@ export function BlDocumentCanvas({
 
     updatedPallets[index] = target;
 
-    const updateMarksWithPalletRange = (currentMarks: string, pallets: ExtractedPallet[]): string => {
-      const palletNumbers = Array.from(new Set(pallets.map((p) => p.palletNumber).filter(Boolean)));
-      const synthesizedRange = palletNumbers.length > 0
-        ? (palletNumbers.length === 1 ? palletNumbers[0] : `${palletNumbers[0]} TO ${palletNumbers[palletNumbers.length - 1]}`)
-        : '';
-
-      let marks = currentMarks
-        .replace(/(?:^|\n)\s*PALLET\s*NOS?:?\s*.*$/gim, '')
-        .replace(/(?:^|\n)\s*\d+\s+TO\s+\d+\s*$/gim, '')
-        .trim();
-      if (synthesizedRange) {
-        marks = marks ? `${marks}\nPALLET NOS: ${synthesizedRange}` : `PALLET NOS: ${synthesizedRange}`;
-      }
-      return marks;
-    };
-
     const totalBoxes = updatedPallets.reduce((sum, p) => sum + (p.boxCount || 0), 0);
     const grossWeight = updatedPallets.reduce((sum, p) => sum + (p.grossWeightKg || 0), 0);
     const netWeight = updatedPallets.reduce((sum, p) => sum + (p.netWeightKg || 0), 0);
     const exactGross = Number(grossWeight.toFixed(3));
     const exactNet = Number(netWeight.toFixed(3));
 
-    const updatedMarks = updateMarksWithPalletRange(shipmentJson.shippingMarks || '', updatedPallets);
+    const updatedMarks = normalizeShippingMarksWithPalletRanges(
+      shipmentJson.shippingMarks || '',
+      updatedPallets
+    );
 
     onUpdateShipment({
       ...shipmentJson,
@@ -174,17 +162,10 @@ export function BlDocumentCanvas({
     const exactGross = Number(grossWeight.toFixed(3));
     const exactNet = Number(netWeight.toFixed(3));
 
-    const palletNumbers = Array.from(new Set(updatedPallets.map((p) => p.palletNumber).filter(Boolean)));
-    const synthesizedRange = palletNumbers.length > 0
-      ? (palletNumbers.length === 1 ? palletNumbers[0] : `${palletNumbers[0]} TO ${palletNumbers[palletNumbers.length - 1]}`)
-      : '';
-    let marks = (shipmentJson.shippingMarks || '')
-      .replace(/(?:^|\n)\s*PALLET\s*NOS?:?\s*.*$/gim, '')
-      .replace(/(?:^|\n)\s*\d+\s+TO\s+\d+\s*$/gim, '')
-      .trim();
-    if (synthesizedRange) {
-      marks = marks ? `${marks}\nPALLET NOS: ${synthesizedRange}` : `PALLET NOS: ${synthesizedRange}`;
-    }
+    const marks = normalizeShippingMarksWithPalletRanges(
+      shipmentJson.shippingMarks || '',
+      updatedPallets
+    );
 
     onUpdateShipment({
       ...shipmentJson,
@@ -206,17 +187,10 @@ export function BlDocumentCanvas({
     const exactGross = Number(grossWeight.toFixed(3));
     const exactNet = Number(netWeight.toFixed(3));
 
-    const palletNumbers = Array.from(new Set(updatedPallets.map((p) => p.palletNumber).filter(Boolean)));
-    const synthesizedRange = palletNumbers.length > 0
-      ? (palletNumbers.length === 1 ? palletNumbers[0] : `${palletNumbers[0]} TO ${palletNumbers[palletNumbers.length - 1]}`)
-      : '';
-    let marks = (shipmentJson.shippingMarks || '')
-      .replace(/(?:^|\n)\s*PALLET\s*NOS?:?\s*.*$/gim, '')
-      .replace(/(?:^|\n)\s*\d+\s+TO\s+\d+\s*$/gim, '')
-      .trim();
-    if (synthesizedRange) {
-      marks = marks ? `${marks}\nPALLET NOS: ${synthesizedRange}` : `PALLET NOS: ${synthesizedRange}`;
-    }
+    const marks = normalizeShippingMarksWithPalletRanges(
+      shipmentJson.shippingMarks || '',
+      updatedPallets
+    );
 
     onUpdateShipment({
       ...shipmentJson,
@@ -394,12 +368,19 @@ export function BlDocumentCanvas({
               <EditableDocCell
                 label="Container Nos. Marks & Numbers"
                 value={(() => {
-                  const raw = getVal('marks_and_numbers', shipmentJson.shippingMarks || '');
-                  const cName = (shipmentJson.consigneeName || '').trim();
-                  if (cName) {
-                    return raw.split('\n').filter(l => l.trim().toLowerCase() !== cName.toLowerCase()).join('\n');
+                  if (customOverrides['marks_and_numbers'] !== undefined) {
+                    const cName = (shipmentJson.consigneeName || '').trim().toLowerCase();
+                    return customOverrides['marks_and_numbers']
+                      .split(/\r?\n/)
+                      .map((l) => l.replace(/^\s*PALLET\s*NOS?:\s*/i, '').trim())
+                      .filter((l) => l && (!cName || l.toLowerCase() !== cName))
+                      .join('\n');
                   }
-                  return raw;
+                  return normalizeShippingMarksWithPalletRanges(
+                    shipmentJson.shippingMarks || '',
+                    shipmentJson.pallets,
+                    shipmentJson.consigneeName
+                  );
                 })()}
                 onChange={(val) => handleUpdate('marks_and_numbers', val, 'shippingMarks')}
                 multiline

@@ -12,6 +12,7 @@ import {
   DG_TEMPLATE_DEFINITIONS,
   buildTemplateCargoBlock
 } from '../utils/dgTemplates.ts';
+import { sanitizeDgCargoOverride } from '../utils/manifestKeywordReference.ts';
 
 interface DgDocumentCanvasProps {
   shipmentJson: ExtractedShipmentJSON;
@@ -443,17 +444,7 @@ export function DgDocumentCanvas({
                 </div>
                 <textarea
                   rows={9}
-                  value={(() => {
-                    const rawVal = getVal('box_14_shipping_marks', cargoBlockText);
-                    return rawVal
-                      ? rawVal
-                          .replace(/\bAUTOMOTIVE\b/gi, '')
-                          .replace(/\s{2,}/g, ' ')
-                          .split('\n')
-                          .filter((line) => !/brand\s*new\s*car\s*battery|brand\s*name\s*:\s*dynex/i.test(line))
-                          .join('\n')
-                      : '';
-                  })()}
+                  value={sanitizeDgCargoOverride(getVal('box_14_shipping_marks', cargoBlockText), cargoBlockText)}
                   onChange={(e) => handleUpdate('box_14_shipping_marks', e.target.value)}
                   className="w-full bg-slate-50 border border-slate-300 rounded p-2 text-[9px] font-mono font-medium text-slate-900 focus:outline-none focus:ring-1 focus:ring-sky-500 leading-relaxed tracking-tight"
                 />
@@ -738,7 +729,7 @@ export function DgDocumentCanvas({
                 </span>
                 <textarea
                   rows={9}
-                  value={getVal('box_14_shipping_marks', cargoBlockText)}
+                  value={sanitizeDgCargoOverride(getVal('box_14_shipping_marks', cargoBlockText), cargoBlockText)}
                   onChange={(e) => handleUpdate('box_14_shipping_marks', e.target.value)}
                   className="w-full bg-slate-50 border border-slate-300 rounded p-1.5 text-[9px] font-mono text-slate-900 focus:outline-none focus:ring-1 focus:ring-sky-500 leading-relaxed whitespace-pre-wrap break-words"
                 />

@@ -20,29 +20,41 @@ import {
   Pencil,
   Layers,
   Lock,
-  ArrowRightLeft
+  ArrowRightLeft,
+  ChevronLeft,
+  ChevronRight,
+  Upload,
+  Scale
 } from 'lucide-react';
 import type {
   CFSLedgerEntry,
   ReceiptMode,
   ExtractedShipmentJSON,
   PalletRowReceiptStatus,
-  PartialReceiptLog
+  PartialReceiptLog,
+  FinalInvoiceSnapshot,
+  FinalInvoiceComparisonRow
 } from '../types/index.ts';
 import {
   getCFSLedgerEntries,
   saveCFSLedgerEntries,
   recordManualInward,
   cleanInvoiceNumber,
+  cleanPalletNumber,
   getSuppliedShortFillsForInvoice,
+  getNextInwardRefNo,
+  buildFinalInvoiceSnapshot,
+  compareCartingVsFinalInvoice,
   type ManualInwardShortfallInput,
   type ManualInwardShortFillInput,
   type RecordManualInwardParams,
   toExactWeight,
+  scalePalletWeightsKeepingTare,
   formatToDDMMYYYY,
   recordMovementLog
 } from '../utils/inventoryStore.ts';
-import { parseDocumentsToJSON } from '../utils/documentParser.ts';
+import { archiveInwardFilesToVault } from '../utils/documentVault.ts';
+import { parseDocumentsToJSON, parseMultiInvoiceDocuments } from '../utils/documentParser.ts';
 
 interface ManualInwardModalProps {
   isOpen: boolean;
@@ -59,6 +71,9 @@ export interface InwardPalletRow {
   billedUnits: number | '';
   grossWeightKg?: number;
   netWeightKg?: number;
+  baseBilledUnits?: number;
+  baseGrossWeightKg?: number;
+  baseNetWeightKg?: number;
   receiptStatus: PalletRowReceiptStatus;
   // Multi-part intake tracking
   partialReceipts?: PartialReceiptLog[];
@@ -77,6 +92,397 @@ export interface InwardPalletRow {
   arrivedPalletNumber?: string;
   // Per-pallet Saved state
   isSaved?: boolean;
+}
+
+export interface InwardInvoiceTabDraft {
+  tabId: string;
+  customInvoiceNo: string;
+  invoiceDate: string;
+  customer: string;
+  consigneeAddress: string;
+  exporterShipper: string;
+  pod: string;
+  invoicedPalletsStr: string;
+  invoicedBatteriesStr: string;
+  manualGrossWeightKgStr: string;
+  manualNetWeightKgStr: string;
+  truckReportingDate: string;
+  cartingInDate: string;
+  vehicleNo: string;
+  cartingSlipNo: string;
+  remarks: string;
+  palletRows: InwardPalletRow[];
+  sourceShipmentJson?: ExtractedShipmentJSON;
+  uploadedFileName?: string;
+  packingListFound?: boolean;
+}
+
+function createEmptyTabDraft(overrides?: Partial<InwardInvoiceTabDraft>): InwardInvoiceTabDraft {
+  return {
+    tabId: `tab_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+    customInvoiceNo: '',
+    invoiceDate: '',
+    customer: '',
+    consigneeAddress: '',
+    exporterShipper: '',
+    pod: '',
+    invoicedPalletsStr: '',
+    invoicedBatteriesStr: '',
+    manualGrossWeightKgStr: '',
+    manualNetWeightKgStr: '',
+    truckReportingDate: '',
+    cartingInDate: '',
+    vehicleNo: '',
+    cartingSlipNo: '',
+    remarks: '',
+    palletRows: [],
+    sourceShipmentJson: undefined,
+    uploadedFileName: undefined,
+    packingListFound: undefined,
+    ...overrides
+  };
+}
+
+function computeDraftMetrics(
+  palletRows: InwardPalletRow[],
+  invPalletsStr: string,
+  invBatteriesStr: string,
+  manualGrossWeightKgStr: string,
+  manualNetWeightKgStr: string
+) {
+  const invPallets = parseInt(invPalletsStr, 10) || 0;
+  const invBatteries = parseInt(invBatteriesStr, 10) || 0;
+
+  if (palletRows.length === 0) {
+    const gKg = parseFloat(manualGrossWeightKgStr) || 0;
+    const nKg = parseFloat(manualNetWeightKgStr) || 0;
+    const tKg = gKg >= nKg && nKg > 0 ? toExactWeight(gKg - nKg) : 0;
+    return {
+      totalInvoicedPallets: invPallets,
+      totalInvoicedUnits: invBatteries,
+      floorPallets: invPallets,
+      floorUnits: invBatteries,
+      pendingPallets: 0,
+      pendingUnits: 0,
+      shortfallPallets: 0,
+      shortfallUnits: 0,
+      shortfillPallets: 0,
+      shortfillUnits: 0,
+      totalNetWeightSum: nKg,
+      totalGrossWeightSum: gKg,
+      totalPalletTareSum: tKg
+    };
+  }
+
+  let invoicedUnitsSum = 0;
+  let floorPalletsCount = 0;
+  let floorUnitsSum = 0;
+  let pendingPalletsCount = 0;
+  let pendingUnitsSum = 0;
+  let shortfallPalletsCount = 0;
+  let shortfallUnitsSum = 0;
+  let shortfillPalletsCount = 0;
+  let shortfillUnitsSum = 0;
+
+  let netWeightSum = 0;
+  let grossWeightSum = 0;
+  let palletTareSum = 0;
+
+  palletRows.forEach((row) => {
+    const bUnits = typeof row.billedUnits === 'number' ? row.billedUnits : 0;
+    invoicedUnitsSum += bUnits;
+
+    const pGross = typeof row.grossWeightKg === 'number' ? row.grossWeightKg : (parseFloat(String(row.grossWeightKg || '')) || 0);
+    const pNet = typeof row.netWeightKg === 'number' ? row.netWeightKg : (parseFloat(String(row.netWeightKg || '')) || 0);
+
+    let effectiveUnitsForWeight = bUnits;
+
+    if (row.receiptStatus === 'RECEIVED') {
+      floorPalletsCount += 1;
+      floorUnitsSum += bUnits;
+    } else if (row.receiptStatus === 'NOT_RECEIVED') {
+      pendingPalletsCount += 1;
+      pendingUnitsSum += bUnits;
+      effectiveUnitsForWeight = 0;
+    } else if (row.receiptStatus === 'PARTIALLY_RECEIVED') {
+      const landedUnits = row.partialReceipts && row.partialReceipts.length > 0
+        ? row.partialReceipts.reduce((sum, r) => sum + (r.unitsReceived || 0), 0)
+        : (typeof row.currentReceivedUnits === 'number' ? row.currentReceivedUnits : 0);
+      const pendUnits = Math.max(0, bUnits - landedUnits);
+      if (landedUnits > 0) floorPalletsCount += 1;
+      floorUnitsSum += landedUnits;
+      if (pendUnits > 0) {
+        pendingUnitsSum += pendUnits;
+        if (landedUnits === 0) pendingPalletsCount += 1;
+      }
+      effectiveUnitsForWeight = landedUnits;
+    } else if (row.receiptStatus === 'SHORTFALL') {
+      if (row.isFullMissing) {
+        shortfallPalletsCount += 1;
+        shortfallUnitsSum += bUnits;
+        effectiveUnitsForWeight = 0;
+      } else {
+        floorPalletsCount += 1;
+        const sfUnits = typeof row.shortfallUnits === 'number' ? row.shortfallUnits : 0;
+        const recdUnits = Math.max(0, bUnits - sfUnits);
+        floorUnitsSum += recdUnits;
+        shortfallUnitsSum += sfUnits;
+        effectiveUnitsForWeight = recdUnits;
+      }
+    } else if (row.receiptStatus === 'SHORTFILL') {
+      floorPalletsCount += 1;
+      shortfillPalletsCount += 1;
+      const fillUnits = typeof row.shortfillUnits === 'number' ? row.shortfillUnits : 0;
+      const regUnits = typeof row.regularUnits === 'number' ? row.regularUnits : 0;
+      const enteringUnits = fillUnits + regUnits;
+      floorUnitsSum += enteringUnits;
+      shortfillUnitsSum += fillUnits;
+      effectiveUnitsForWeight = enteringUnits;
+    }
+
+    const landedWeights =
+      effectiveUnitsForWeight <= 0
+        ? { grossWeightKg: 0, netWeightKg: 0 }
+        : effectiveUnitsForWeight !== bUnits && bUnits > 0
+        ? scalePalletWeightsKeepingTare(pGross, pNet, bUnits, effectiveUnitsForWeight)
+        : { grossWeightKg: toExactWeight(pGross), netWeightKg: toExactWeight(pNet) };
+
+    netWeightSum = toExactWeight(netWeightSum + landedWeights.netWeightKg);
+    grossWeightSum = toExactWeight(grossWeightSum + landedWeights.grossWeightKg);
+    if (landedWeights.grossWeightKg >= landedWeights.netWeightKg && landedWeights.netWeightKg > 0) {
+      palletTareSum = toExactWeight(palletTareSum + (landedWeights.grossWeightKg - landedWeights.netWeightKg));
+    }
+  });
+
+  const totalInvoicedPallets = Math.max(
+    invPallets,
+    palletRows.filter((r) => r.receiptStatus !== 'SHORTFILL').length
+  );
+  const totalInvoicedUnits = Math.max(invBatteries, invoicedUnitsSum);
+
+  return {
+    totalInvoicedPallets,
+    totalInvoicedUnits,
+    floorPallets: floorPalletsCount,
+    floorUnits: floorUnitsSum,
+    pendingPallets: pendingPalletsCount,
+    pendingUnits: pendingUnitsSum,
+    shortfallPallets: shortfallPalletsCount,
+    shortfallUnits: shortfallUnitsSum,
+    shortfillPallets: shortfillPalletsCount,
+    shortfillUnits: shortfillUnitsSum,
+    totalNetWeightSum: toExactWeight(netWeightSum),
+    totalGrossWeightSum: toExactWeight(grossWeightSum),
+    totalPalletTareSum: toExactWeight(palletTareSum)
+  };
+}
+
+function splitShipmentIntoTabDrafts(
+  shipment: ExtractedShipmentJSON,
+  sharedDefaults?: {
+    truckReportingDate?: string;
+    cartingInDate?: string;
+    vehicleNo?: string;
+    cartingSlipNo?: string;
+  }
+): InwardInvoiceTabDraft[] {
+  const norm = (s?: string) => String(s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+  const invNumbers = (shipment.invoiceNumbers || []).map((n) => n.trim()).filter(Boolean);
+  const docPallets = shipment.pallets || [];
+
+  const mapExtractedPalletsToRows = (list: typeof docPallets): InwardPalletRow[] =>
+    list.map((p, idx) => ({
+      id: `plt_row_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
+      palletNumber: String(p.palletNumber || idx + 1),
+      model: p.modelCode || 'STANDARD',
+      billedUnits: p.boxCount || '',
+      grossWeightKg: p.grossWeightKg ? toExactWeight(p.grossWeightKg) : undefined,
+      netWeightKg: p.netWeightKg ? toExactWeight(p.netWeightKg) : undefined,
+      baseBilledUnits: p.boxCount || undefined,
+      baseGrossWeightKg: p.grossWeightKg ? toExactWeight(p.grossWeightKg) : undefined,
+      baseNetWeightKg: p.netWeightKg ? toExactWeight(p.netWeightKg) : undefined,
+      receiptStatus: 'NOT_RECEIVED',
+      isFullMissing: false,
+      shortfallUnits: '',
+      priorInvoiceNo: '',
+      priorShortfallPalletNumber: '',
+      shortfillEntirePallet: false,
+      shortfillUnits: '',
+      regularUnits: 0,
+      palletNumberChanged: false,
+      arrivedPalletNumber: ''
+    }));
+
+  // Single invoice or no distinct invoice numbers found
+  if (invNumbers.length <= 1) {
+    const docPalletCount = shipment.totalPallets || docPallets.length;
+    const docBoxesCount =
+      shipment.totalBoxes ||
+      docPallets.reduce((s, p) => s + (p.boxCount || 0), 0) ||
+      shipment.totalPackages;
+    const sumDocPalletNet = docPallets.reduce((s, p) => s + (p.netWeightKg || 0), 0);
+    const sumDocPalletGross = docPallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
+
+    const finalGross = sumDocPalletGross > 0 && sumDocPalletGross > (shipment.grossWeightKg || 0)
+      ? toExactWeight(sumDocPalletGross)
+      : toExactWeight(shipment.grossWeightKg);
+    const finalNet = sumDocPalletNet > 0 && (shipment.netWeightKg === 0 || sumDocPalletNet > shipment.netWeightKg)
+      ? toExactWeight(sumDocPalletNet)
+      : (shipment.netWeightKg > 0 ? toExactWeight(shipment.netWeightKg) : 0);
+
+    const singlePackingListFound =
+      shipment.packingListFound !== undefined ? shipment.packingListFound : docPallets.length > 0;
+
+    let rows: InwardPalletRow[] = [];
+    if (docPallets.length > 0) {
+      rows = mapExtractedPalletsToRows(docPallets);
+    } else if (docPalletCount > 0 && singlePackingListFound !== false) {
+      const avgUnits = docBoxesCount > 0 ? Math.floor(docBoxesCount / docPalletCount) : 0;
+      const remainder = docBoxesCount > 0 ? docBoxesCount - avgUnits * docPalletCount : 0;
+      for (let i = 1; i <= docPalletCount; i++) {
+        const units = i === docPalletCount ? avgUnits + remainder : avgUnits;
+        rows.push({
+          id: `plt_row_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`,
+          palletNumber: String(i),
+          model: 'STANDARD',
+          billedUnits: units > 0 ? units : '',
+          receiptStatus: 'NOT_RECEIVED',
+          isFullMissing: false,
+          shortfallUnits: '',
+          priorInvoiceNo: '',
+          priorShortfallPalletNumber: '',
+          shortfillEntirePallet: false,
+          shortfillUnits: '',
+          regularUnits: 0,
+          palletNumberChanged: false,
+          arrivedPalletNumber: ''
+        });
+      }
+    }
+
+    return [
+      createEmptyTabDraft({
+        customInvoiceNo: (invNumbers[0] || '').toUpperCase(),
+        invoiceDate: shipment.invoiceDates?.[0] || '',
+        customer: shipment.consigneeName || '',
+        consigneeAddress: shipment.consigneeAddress || '',
+        exporterShipper: shipment.shipperName || '',
+        pod: shipment.portOfDischarge || '',
+        invoicedPalletsStr: docPalletCount > 0 ? String(docPalletCount) : '',
+        invoicedBatteriesStr: docBoxesCount > 0 ? String(docBoxesCount) : '',
+        manualGrossWeightKgStr: finalGross > 0 ? String(finalGross) : '',
+        manualNetWeightKgStr: finalNet > 0 ? String(finalNet) : '',
+        truckReportingDate: sharedDefaults?.truckReportingDate || '',
+        cartingInDate: sharedDefaults?.cartingInDate || '',
+        vehicleNo: sharedDefaults?.vehicleNo || '',
+        cartingSlipNo: sharedDefaults?.cartingSlipNo || '',
+        palletRows: rows,
+        sourceShipmentJson: shipment,
+        packingListFound: singlePackingListFound
+      })
+    ];
+  }
+
+  // Multi-invoice splitting: map each pallet to its invoice bucket
+  const buckets = new Map<number, typeof docPallets>();
+  invNumbers.forEach((_, idx) => buckets.set(idx, []));
+  const unassigned: typeof docPallets = [];
+
+  docPallets.forEach((p) => {
+    const pInvNorm = norm(p.invoiceNumber);
+    const pFileNorm = norm(p.sourceFile);
+    let matchedIdx = -1;
+
+    if (pInvNorm) {
+      matchedIdx = invNumbers.findIndex((inv) => {
+        const iNorm = norm(inv);
+        return iNorm === pInvNorm || (iNorm.length >= 4 && (pInvNorm.includes(iNorm) || iNorm.includes(pInvNorm)));
+      });
+    }
+    if (matchedIdx === -1 && pFileNorm) {
+      matchedIdx = invNumbers.findIndex((inv) => {
+        const iNorm = norm(inv);
+        return iNorm.length >= 4 && pFileNorm.includes(iNorm);
+      });
+    }
+    if (matchedIdx >= 0) {
+      buckets.get(matchedIdx)!.push(p);
+    } else {
+      unassigned.push(p);
+    }
+  });
+
+  // If unmatched pallets exist, check if sourceFile groups map cleanly to empty invoice buckets
+  if (unassigned.length > 0) {
+    const emptyBucketIndices = invNumbers.map((_, i) => i).filter((i) => buckets.get(i)!.length === 0);
+    const distinctFiles = Array.from(new Set(unassigned.map((p) => p.sourceFile || '')));
+    if (emptyBucketIndices.length > 0 && distinctFiles.length === emptyBucketIndices.length) {
+      distinctFiles.forEach((file, fIdx) => {
+        const targetBucket = emptyBucketIndices[fIdx];
+        buckets.set(targetBucket, unassigned.filter((p) => (p.sourceFile || '') === file));
+      });
+    } else {
+      buckets.set(0, [...buckets.get(0)!, ...unassigned]);
+    }
+  }
+
+  const totalDocBoxes = docPallets.reduce((s, p) => s + (p.boxCount || 0), 0);
+
+  return invNumbers.map((invNo, idx) => {
+    const invPallets = buckets.get(idx) || [];
+    const invDate = shipment.invoiceDates?.[idx] || shipment.invoiceDates?.[0] || '';
+    const invBoxes = invPallets.reduce((s, p) => s + (p.boxCount || 0), 0);
+    const sumGross = invPallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
+    const sumNet = invPallets.reduce((s, p) => s + (p.netWeightKg || 0), 0);
+
+    const shareRatio = totalDocBoxes > 0 && invBoxes > 0
+      ? invBoxes / totalDocBoxes
+      : 1 / invNumbers.length;
+
+    const invGross = sumGross > 0
+      ? toExactWeight(sumGross)
+      : (shipment.grossWeightKg > 0 ? toExactWeight(shipment.grossWeightKg * shareRatio) : 0);
+    const invNet = sumNet > 0
+      ? toExactWeight(sumNet)
+      : (shipment.netWeightKg > 0 ? toExactWeight(shipment.netWeightKg * shareRatio) : 0);
+
+    const perInvoiceShipment: ExtractedShipmentJSON = {
+      ...JSON.parse(JSON.stringify(shipment)),
+      uploadMode: 'SINGLE_INVOICE',
+      invoiceNumbers: [invNo],
+      invoiceDates: invDate ? [invDate] : [],
+      invoiceValues: shipment.invoiceValues?.[idx] !== undefined ? [shipment.invoiceValues[idx]] : [],
+      totalPallets: invPallets.length,
+      totalBoxes: invBoxes,
+      totalPackages: invBoxes,
+      outerPackagingCount: invPallets.length,
+      innerPackageCount: invBoxes,
+      grossWeightKg: invGross,
+      netWeightKg: invNet,
+      pallets: invPallets,
+      packingListFound: invPallets.length > 0
+    };
+
+    return createEmptyTabDraft({
+      customInvoiceNo: invNo.toUpperCase(),
+      invoiceDate: invDate,
+      customer: shipment.consigneeName || '',
+      consigneeAddress: shipment.consigneeAddress || '',
+      exporterShipper: shipment.shipperName || '',
+      pod: shipment.portOfDischarge || '',
+      invoicedPalletsStr: invPallets.length > 0 ? String(invPallets.length) : '',
+      invoicedBatteriesStr: invBoxes > 0 ? String(invBoxes) : '',
+      manualGrossWeightKgStr: invGross > 0 ? String(invGross) : '',
+      manualNetWeightKgStr: invNet > 0 ? String(invNet) : '',
+      truckReportingDate: sharedDefaults?.truckReportingDate || '',
+      cartingInDate: sharedDefaults?.cartingInDate || '',
+      vehicleNo: sharedDefaults?.vehicleNo || '',
+      cartingSlipNo: sharedDefaults?.cartingSlipNo || '',
+      palletRows: mapExtractedPalletsToRows(invPallets),
+      sourceShipmentJson: perInvoiceShipment,
+      packingListFound: invPallets.length > 0
+    });
+  });
 }
 
 export function ManualInwardModal({
@@ -150,12 +556,27 @@ export function ManualInwardModal({
 
   // Document Upload & SmartFill State
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadedCartingFilesRef = useRef<File[]>([]);
+  const uploadedFinalFilesRef = useRef<File[]>([]);
   const [isParsingDoc, setIsParsingDoc] = useState(false);
   const [parsingProgressMsg, setParsingProgressMsg] = useState('');
   const [isDragOver, setIsDragOver] = useState(false);
   const [uploadedFileName, setUploadedFileName] = useState('');
   const [pendingSmartFill, setPendingSmartFill] = useState<ExtractedShipmentJSON | null>(null);
+  const [pendingSmartFillDrafts, setPendingSmartFillDrafts] = useState<InwardInvoiceTabDraft[] | null>(null);
+  const [skippedPreviewTabIds, setSkippedPreviewTabIds] = useState<Set<string>>(() => new Set());
   const [showSmartFillPrompt, setShowSmartFillPrompt] = useState(false);
+
+  // Final Invoice & Comparison State (Available once inward is created / editingEntry exists)
+  const [finalInvoiceData, setFinalInvoiceData] = useState<FinalInvoiceSnapshot | null>(null);
+  const [showComparisonModal, setShowComparisonModal] = useState(false);
+  const [hasClosedComparison, setHasClosedComparison] = useState(false);
+
+  // Inward Batch & Multi-Invoice Tabs Queue
+  const [inwardBatchId, setInwardBatchId] = useState<string>('');
+  const [inwardRefNo, setInwardRefNo] = useState<string>('');
+  const [invoiceTabs, setInvoiceTabs] = useState<InwardInvoiceTabDraft[]>(() => [createEmptyTabDraft()]);
+  const [activeTabIndex, setActiveTabIndex] = useState<number>(0);
 
   // Form State: Commercial Identity & Consignee
   const [customInvoiceNo, setCustomInvoiceNo] = useState('');
@@ -180,6 +601,8 @@ export function ManualInwardModal({
 
   // Form State: Pallet Rows Breakdown
   const [palletRows, setPalletRows] = useState<InwardPalletRow[]>([]);
+  const [activeSourceShipmentJson, setActiveSourceShipmentJson] = useState<ExtractedShipmentJSON | undefined>(undefined);
+  const [activePackingListFound, setActivePackingListFound] = useState<boolean | undefined>(undefined);
 
   // Validation & Submission State
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -201,8 +624,170 @@ export function ManualInwardModal({
     remainingSourceUnits: number;
   } | null>(null);
 
+  // Live Comparison between Carting Invoice pallet rows and uploaded Final Invoice
+  const sourcePalletWeightMap = useMemo(() => {
+    const map = new Map<string, { grossWeightKg: number; netWeightKg: number }>();
+    const srcPallets = (editingEntry?.sourceShipmentJson?.pallets || activeSourceShipmentJson?.pallets || []);
+    srcPallets.forEach((sp) => {
+      const k = cleanPalletNumber(sp.palletNumber).toUpperCase();
+      if (!k || (sp.grossWeightKg || 0) <= 0) return;
+      const prev = map.get(k);
+      if (prev) {
+        prev.grossWeightKg = toExactWeight(prev.grossWeightKg + (sp.grossWeightKg || 0));
+        prev.netWeightKg = toExactWeight(prev.netWeightKg + (sp.netWeightKg || 0));
+      } else {
+        map.set(k, {
+          grossWeightKg: toExactWeight(sp.grossWeightKg || 0),
+          netWeightKg: toExactWeight(sp.netWeightKg || 0)
+        });
+      }
+    });
+    return map;
+  }, [editingEntry, activeSourceShipmentJson]);
+
+  const finalComparisonSummary = useMemo(() => {
+    if (!editingEntry || !finalInvoiceData) return null;
+    const cartingInput = palletRows.map((r) => {
+      const pKey = cleanPalletNumber(r.palletNumber).toUpperCase();
+      const srcPlt = sourcePalletWeightMap.get(pKey);
+      const rawGross = typeof r.grossWeightKg === 'number' ? r.grossWeightKg : (parseFloat(String(r.grossWeightKg || '')) || 0);
+      const rawNet = typeof r.netWeightKg === 'number' ? r.netWeightKg : (parseFloat(String(r.netWeightKg || '')) || 0);
+      return {
+        palletNumber: r.palletNumber,
+        model: r.model || 'STANDARD',
+        billedUnits: typeof r.billedUnits === 'number' ? r.billedUnits : (parseInt(String(r.billedUnits || ''), 10) || 0),
+        grossWeightKg: rawGross > 0 ? rawGross : (r.baseGrossWeightKg && r.baseGrossWeightKg > 0 ? r.baseGrossWeightKg : (srcPlt?.grossWeightKg || 0)),
+        netWeightKg: rawNet > 0 ? rawNet : (r.baseNetWeightKg && r.baseNetWeightKg > 0 ? r.baseNetWeightKg : (srcPlt?.netWeightKg || 0))
+      };
+    });
+    return compareCartingVsFinalInvoice(cartingInput, finalInvoiceData);
+  }, [editingEntry, finalInvoiceData, palletRows, sourcePalletWeightMap]);
+
+  const comparisonRowByCleanPallet = useMemo(() => {
+    const map = new Map<string, FinalInvoiceComparisonRow>();
+    if (!finalComparisonSummary) return map;
+    finalComparisonSummary.rows.forEach((r) => {
+      const k = cleanPalletNumber(r.palletNumber).toUpperCase();
+      if (k) map.set(k, r);
+    });
+    return map;
+  }, [finalComparisonSummary]);
+
+  const isFinalInvoiceAvailable = Boolean(
+    editingEntry && (finalInvoiceData || editingEntry.finalInvoiceUploaded)
+  );
+
+  const captureCurrentFormIntoDraft = (existingTabId?: string): InwardInvoiceTabDraft => ({
+    tabId: existingTabId || invoiceTabs[activeTabIndex]?.tabId || `tab_${Date.now()}`,
+    customInvoiceNo,
+    invoiceDate,
+    customer,
+    consigneeAddress,
+    exporterShipper,
+    pod,
+    invoicedPalletsStr,
+    invoicedBatteriesStr,
+    manualGrossWeightKgStr,
+    manualNetWeightKgStr,
+    truckReportingDate,
+    cartingInDate,
+    vehicleNo,
+    cartingSlipNo,
+    remarks,
+    palletRows,
+    sourceShipmentJson: activeSourceShipmentJson,
+    packingListFound: activePackingListFound
+  });
+
+  const loadDraftIntoForm = (draft: InwardInvoiceTabDraft) => {
+    setCustomInvoiceNo(draft.customInvoiceNo);
+    setInvoiceDate(draft.invoiceDate);
+    setCustomer(draft.customer);
+    setConsigneeAddress(draft.consigneeAddress);
+    setExporterShipper(draft.exporterShipper);
+    setPod(draft.pod);
+    setInvoicedPalletsStr(draft.invoicedPalletsStr);
+    setInvoicedBatteriesStr(draft.invoicedBatteriesStr);
+    setManualGrossWeightKgStr(draft.manualGrossWeightKgStr);
+    setManualNetWeightKgStr(draft.manualNetWeightKgStr);
+    setTruckReportingDate(draft.truckReportingDate);
+    setCartingInDate(draft.cartingInDate);
+    setVehicleNo(draft.vehicleNo);
+    setCartingSlipNo(draft.cartingSlipNo);
+    setRemarks(draft.remarks);
+    setPalletRows(draft.palletRows);
+    setActiveSourceShipmentJson(draft.sourceShipmentJson);
+    setActivePackingListFound(draft.packingListFound);
+  };
+
+  const handleSwitchTab = (targetIdx: number) => {
+    if (targetIdx === activeTabIndex || targetIdx < 0 || targetIdx >= invoiceTabs.length) return;
+    const savedCurrent = captureCurrentFormIntoDraft();
+    const nextTabs = invoiceTabs.map((t, i) => (i === activeTabIndex ? savedCurrent : t));
+    setInvoiceTabs(nextTabs);
+    loadDraftIntoForm(nextTabs[targetIdx]);
+    setActiveTabIndex(targetIdx);
+    setErrorMsg(null);
+  };
+
+  const handleAddInvoiceTab = () => {
+    const savedCurrent = captureCurrentFormIntoDraft();
+    const newBlank = createEmptyTabDraft({
+      customer: customer || savedCurrent.customer,
+      consigneeAddress: consigneeAddress || savedCurrent.consigneeAddress,
+      exporterShipper: exporterShipper || savedCurrent.exporterShipper,
+      pod: pod || savedCurrent.pod,
+      truckReportingDate: truckReportingDate || savedCurrent.truckReportingDate,
+      cartingInDate: cartingInDate || savedCurrent.cartingInDate,
+      vehicleNo: vehicleNo || savedCurrent.vehicleNo,
+      cartingSlipNo: cartingSlipNo || savedCurrent.cartingSlipNo
+    });
+    const nextTabs = [...invoiceTabs.map((t, i) => (i === activeTabIndex ? savedCurrent : t)), newBlank];
+    const nextIdx = nextTabs.length - 1;
+    setInvoiceTabs(nextTabs);
+    loadDraftIntoForm(newBlank);
+    setActiveTabIndex(nextIdx);
+    setErrorMsg(null);
+  };
+
+  const handleRemoveInvoiceTab = (idxToRemove: number) => {
+    if (invoiceTabs.length <= 1) return;
+    const savedCurrent = captureCurrentFormIntoDraft();
+    const synced = invoiceTabs.map((t, i) => (i === activeTabIndex ? savedCurrent : t));
+    const filtered = synced.filter((_, i) => i !== idxToRemove);
+    const nextIdx = Math.min(idxToRemove, filtered.length - 1);
+    setInvoiceTabs(filtered);
+    loadDraftIntoForm(filtered[nextIdx]);
+    setActiveTabIndex(nextIdx);
+    setErrorMsg(null);
+  };
+
+  const handleSyncSharedToAllTabs = () => {
+    const savedCurrent = captureCurrentFormIntoDraft();
+    const updated = invoiceTabs.map((t, i) => {
+      const base = i === activeTabIndex ? savedCurrent : t;
+      return {
+        ...base,
+        customer: base.customer || customer,
+        consigneeAddress: base.consigneeAddress || consigneeAddress,
+        exporterShipper: base.exporterShipper || exporterShipper,
+        pod: base.pod || pod,
+        truckReportingDate: truckReportingDate || base.truckReportingDate,
+        cartingInDate: cartingInDate || base.cartingInDate,
+        vehicleNo: vehicleNo || base.vehicleNo,
+        cartingSlipNo: cartingSlipNo || base.cartingSlipNo
+      };
+    });
+    setInvoiceTabs(updated);
+  };
+
   // Clean reset form state
   const resetForm = () => {
+    const freshTab = createEmptyTabDraft();
+    setInvoiceTabs([freshTab]);
+    setActiveTabIndex(0);
+    setInwardBatchId('');
+    setInwardRefNo('');
     setCustomInvoiceNo('');
     setInvoiceDate('');
     setCustomer('');
@@ -219,14 +804,44 @@ export function ManualInwardModal({
     setCartingSlipNo('');
     setRemarks('');
     setPalletRows([]);
+    setActiveSourceShipmentJson(undefined);
+    setActivePackingListFound(undefined);
     setIsMinimised(false);
     setErrorMsg(null);
     setUploadedFileName('');
     setPendingSmartFill(null);
+    setPendingSmartFillDrafts(null);
+    setSkippedPreviewTabIds(new Set());
     setShowSmartFillPrompt(false);
+    setFinalInvoiceData(null);
+    setShowComparisonModal(false);
+    setHasClosedComparison(false);
     setIsParsingDoc(false);
     setParsingProgressMsg('');
+    uploadedCartingFilesRef.current = [];
+    uploadedFinalFilesRef.current = [];
   };
+
+  // Prepopulate form or initialize batch ref when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    if (editingEntry) {
+      setInwardBatchId(editingEntry.inwardBatchId || `inw_batch_${editingEntry.id}`);
+      setInwardRefNo(editingEntry.inwardRefNo || '');
+      setActiveSourceShipmentJson(editingEntry.sourceShipmentJson);
+      setFinalInvoiceData(editingEntry.finalInvoice || null);
+      setHasClosedComparison(Boolean(editingEntry.finalInvoiceUploaded));
+      setShowComparisonModal(false);
+    } else {
+      setInwardBatchId(`inw_batch_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`);
+      setInwardRefNo(getNextInwardRefNo());
+      setInvoiceTabs([createEmptyTabDraft()]);
+      setActiveTabIndex(0);
+      setFinalInvoiceData(null);
+      setHasClosedComparison(false);
+      setShowComparisonModal(false);
+    }
+  }, [isOpen, editingEntry]);
 
   // Prepopulate form when editing an existing inward
   useEffect(() => {
@@ -255,6 +870,22 @@ export function ManualInwardModal({
       setRemarks(editingEntry.remarks || '');
 
       if (editingEntry.pallets && editingEntry.pallets.length > 0) {
+        const srcPltMap = new Map<string, { grossWeightKg: number; netWeightKg: number }>();
+        (editingEntry.sourceShipmentJson?.pallets || []).forEach((sp) => {
+          const k = cleanPalletNumber(sp.palletNumber).toUpperCase();
+          if (k && (sp.grossWeightKg || 0) > 0) {
+            const prev = srcPltMap.get(k);
+            if (prev) {
+              prev.grossWeightKg = toExactWeight(prev.grossWeightKg + (sp.grossWeightKg || 0));
+              prev.netWeightKg = toExactWeight(prev.netWeightKg + (sp.netWeightKg || 0));
+            } else {
+              srcPltMap.set(k, {
+                grossWeightKg: toExactWeight(sp.grossWeightKg || 0),
+                netWeightKg: toExactWeight(sp.netWeightKg || 0)
+              });
+            }
+          }
+        });
         const rows: InwardPalletRow[] = editingEntry.pallets.map((p, idx) => {
           const sf = editingEntry.shortfalls?.find(
             (s) => String(s.palletNumber).trim() === String(p.palletNumber).trim()
@@ -273,6 +904,23 @@ export function ManualInwardModal({
           let regularUnits = 0;
 
           const bUnits = p.invoicedBatteries || p.receivedBatteries || 0;
+          const recBat = p.receivedBatteries || 0;
+          const srcPlt = srcPltMap.get(cleanPalletNumber(p.palletNumber).toUpperCase());
+          let fullGross = (p.invoicedGrossWeightKg || 0) > 0
+            ? p.invoicedGrossWeightKg
+            : (p.grossWeightKg || 0) > 0
+            ? p.grossWeightKg
+            : (srcPlt?.grossWeightKg ?? p.grossWeightKg);
+          let fullNet = (p.invoicedNetWeightKg || 0) > 0
+            ? p.invoicedNetWeightKg
+            : (p.netWeightKg || 0) > 0
+            ? p.netWeightKg
+            : (srcPlt?.netWeightKg ?? p.netWeightKg);
+          if (sf && recBat > 0 && recBat < bUnits && !(p.invoicedGrossWeightKg && p.invoicedGrossWeightKg > 0) && (p.grossWeightKg || 0) > 0) {
+            const restored = scalePalletWeightsKeepingTare(p.grossWeightKg, p.netWeightKg, recBat, bUnits);
+            fullGross = restored.grossWeightKg;
+            fullNet = restored.netWeightKg;
+          }
 
           if (p.receiptStatus === 'NOT_RECEIVED' || (p.status === 'PENDING_GATE_IN' && !sf)) {
             receiptStatus = 'NOT_RECEIVED';
@@ -295,8 +943,11 @@ export function ManualInwardModal({
             palletNumber: String(p.palletNumber),
             model: p.model || 'STANDARD',
             billedUnits: bUnits,
-            grossWeightKg: p.grossWeightKg,
-            netWeightKg: p.netWeightKg,
+            grossWeightKg: fullGross,
+            netWeightKg: fullNet,
+            baseBilledUnits: bUnits || undefined,
+            baseGrossWeightKg: fullGross,
+            baseNetWeightKg: fullNet,
             receiptStatus,
             partialReceipts: p.partialReceipts || [],
             currentReceivedUnits: (p.partialReceipts && p.partialReceipts.length > 0) ? '' : (p.receivedBatteries || ''),
@@ -364,17 +1015,19 @@ export function ManualInwardModal({
     onClose();
   };
 
-  // Top Invoiced Numbers
-  const invPallets = parseInt(invoicedPalletsStr, 10) || 0;
+  // Top Invoiced Units (for live helper tally badge)
   const invBatteries = parseInt(invoicedBatteriesStr, 10) || 0;
-  const grossKg = parseFloat(manualGrossWeightKgStr) || 0;
-  const netKg = manualNetWeightKgStr.trim() ? parseFloat(manualNetWeightKgStr) : undefined;
 
   // -------------------------------------------------------------
-  // DOCUMENT UPLOAD & SMARTFILL LOGIC (Supports multiple documents)
+  // DOCUMENT UPLOAD & SMARTFILL LOGIC (Supports multiple documents & invoices)
   // -------------------------------------------------------------
   const processUploadedFiles = async (files: File[]) => {
     if (files.length === 0) return;
+    if (editingEntry) {
+      uploadedFinalFilesRef.current = files;
+    } else {
+      uploadedCartingFilesRef.current = files;
+    }
     setErrorMsg(null);
     setIsParsingDoc(true);
     const summaryLabel = files.length > 1
@@ -383,21 +1036,79 @@ export function ManualInwardModal({
     setParsingProgressMsg(`Extracting ${summaryLabel}...`);
     try {
       const customKey = localStorage.getItem('ekdant_custom_gemini_key') || undefined;
-      const result = await parseDocumentsToJSON(
-        files,
-        'SINGLE_INVOICE',
-        customKey,
-        (progress) => {
-          setParsingProgressMsg(progress.message || 'Extracting data...');
-        }
-      );
+      const sharedDefaults = {
+        truckReportingDate,
+        cartingInDate,
+        vehicleNo,
+        cartingSlipNo
+      };
 
-      if (result.shipmentJson) {
-        setUploadedFileName(summaryLabel);
-        setPendingSmartFill(result.shipmentJson);
-        setShowSmartFillPrompt(true);
+      if (editingEntry) {
+        // Parse Final Invoice (supports single PDF/Excel or multi-invoice Excel workbook)
+        const multiResult = await parseMultiInvoiceDocuments(
+          files,
+          customKey,
+          (progress) => {
+            setParsingProgressMsg(progress.message || 'Extracting Final Invoice...');
+          }
+        );
+
+        let matchedShipment: ExtractedShipmentJSON | null = null;
+        const targetCleanInv = cleanInvoiceNumber(customInvoiceNo || editingEntry.customInvoiceNo);
+
+        if (multiResult.invoices && multiResult.invoices.length > 0) {
+          matchedShipment =
+            multiResult.invoices.find((inv) =>
+              (inv.invoiceNumbers || []).some((n) => cleanInvoiceNumber(n) === targetCleanInv)
+            ) ||
+            (multiResult.invoices.length === 1 ? multiResult.invoices[0] : null);
+
+          if (!matchedShipment) {
+            // Try fallback single parse or use first invoice with warning? Better: merge/warn if multi-invoice file lacks target invoice
+            matchedShipment = multiResult.invoices[0];
+          }
+        } else {
+          const singleRes = await parseDocumentsToJSON(
+            files,
+            'SINGLE_INVOICE',
+            customKey,
+            (progress) => {
+              setParsingProgressMsg(progress.message || 'Extracting Final Invoice...');
+            }
+          );
+          matchedShipment = singleRes.shipmentJson || null;
+        }
+
+        if (matchedShipment) {
+          const snapshot = buildFinalInvoiceSnapshot(matchedShipment, summaryLabel);
+          setUploadedFileName(summaryLabel);
+          setFinalInvoiceData(snapshot);
+          setHasClosedComparison(false);
+          setShowComparisonModal(true);
+        } else {
+          setErrorMsg('Final Invoice parsed without shipment data. Please verify the file.');
+        }
       } else {
-        setErrorMsg('Document parsed without shipment data. Please verify file.');
+        const multiResult = await parseMultiInvoiceDocuments(
+          files,
+          customKey,
+          (progress) => {
+            setParsingProgressMsg(progress.message || 'Extracting data...');
+          }
+        );
+
+        if (multiResult.invoices && multiResult.invoices.length > 0) {
+          const drafts = multiResult.invoices.flatMap((inv) =>
+            splitShipmentIntoTabDrafts(inv, sharedDefaults)
+          );
+          setUploadedFileName(summaryLabel);
+          setPendingSmartFill(multiResult.invoices[0]);
+          setPendingSmartFillDrafts(drafts);
+          setSkippedPreviewTabIds(new Set());
+          setShowSmartFillPrompt(true);
+        } else {
+          setErrorMsg('Documents parsed without invoice data. Please verify files.');
+        }
       }
     } catch (err: any) {
       setErrorMsg(`Document parsing failed: ${err.message || 'Unknown error'}`);
@@ -435,107 +1146,71 @@ export function ManualInwardModal({
     }
   };
 
-  const handleApplySmartFill = () => {
+  const handleToggleSkipPreviewInvoice = (tabId: string) => {
+    setSkippedPreviewTabIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(tabId)) next.delete(tabId);
+      else next.add(tabId);
+      return next;
+    });
+  };
+
+  const handleApplySmartFill = (mode: 'replace' | 'append' = 'replace') => {
     if (!pendingSmartFill) return;
+    const rawDrafts =
+      pendingSmartFillDrafts && pendingSmartFillDrafts.length > 0
+        ? pendingSmartFillDrafts
+        : splitShipmentIntoTabDrafts(pendingSmartFill, {
+            truckReportingDate,
+            cartingInDate,
+            vehicleNo,
+            cartingSlipNo
+          });
+    const drafts = rawDrafts.filter((d) => !skippedPreviewTabIds.has(d.tabId));
+    if (drafts.length === 0) return;
 
-    if (pendingSmartFill.invoiceNumbers && pendingSmartFill.invoiceNumbers.length > 0) {
-      setCustomInvoiceNo(pendingSmartFill.invoiceNumbers[0].toUpperCase());
-    }
-    if (pendingSmartFill.invoiceDates && pendingSmartFill.invoiceDates.length > 0) {
-      setInvoiceDate(pendingSmartFill.invoiceDates[0]);
-    }
-    if (pendingSmartFill.consigneeName) {
-      setCustomer(pendingSmartFill.consigneeName);
-    }
-    if (pendingSmartFill.consigneeAddress) {
-      setConsigneeAddress(pendingSmartFill.consigneeAddress);
-    }
-    if (pendingSmartFill.shipperName) {
-      setExporterShipper(pendingSmartFill.shipperName);
-    }
-    if (pendingSmartFill.portOfDischarge) {
-      setPod(pendingSmartFill.portOfDischarge);
-    }
-
-    const docPallets = pendingSmartFill.pallets || [];
-    const docPalletCount = pendingSmartFill.totalPallets || docPallets.length;
-    const docBoxesCount =
-      pendingSmartFill.totalBoxes ||
-      docPallets.reduce((s, p) => s + (p.boxCount || 0), 0) ||
-      pendingSmartFill.totalPackages;
-
-    if (docPalletCount > 0) {
-      setInvoicedPalletsStr(String(docPalletCount));
-    }
-    if (docBoxesCount > 0) {
-      setInvoicedBatteriesStr(String(docBoxesCount));
-    }
-    const sumDocPalletNet = docPallets.reduce((s, p) => s + (p.netWeightKg || 0), 0);
-    const sumDocPalletGross = docPallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
-
-    if (sumDocPalletGross > 0 && sumDocPalletGross > (pendingSmartFill.grossWeightKg || 0)) {
-      setManualGrossWeightKgStr(String(toExactWeight(sumDocPalletGross)));
-    } else if (pendingSmartFill.grossWeightKg > 0) {
-      setManualGrossWeightKgStr(String(toExactWeight(pendingSmartFill.grossWeightKg)));
-    }
-
-    if (sumDocPalletNet > 0 && (pendingSmartFill.netWeightKg === 0 || sumDocPalletNet > pendingSmartFill.netWeightKg)) {
-      setManualNetWeightKgStr(String(toExactWeight(sumDocPalletNet)));
-    } else if (pendingSmartFill.netWeightKg > 0) {
-      setManualNetWeightKgStr(String(toExactWeight(pendingSmartFill.netWeightKg)));
-    }
-
-    // Populate pallet rows directly from document
-    if (docPallets.length > 0) {
-      const rows: InwardPalletRow[] = docPallets.map((p, idx) => ({
-        id: `plt_row_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
-        palletNumber: String(p.palletNumber || idx + 1),
-        model: p.modelCode || 'STANDARD',
-        billedUnits: p.boxCount || '',
-        grossWeightKg: p.grossWeightKg ? toExactWeight(p.grossWeightKg) : undefined,
-        netWeightKg: p.netWeightKg ? toExactWeight(p.netWeightKg) : undefined,
-        receiptStatus: 'NOT_RECEIVED',
-        isFullMissing: false,
-        shortfallUnits: '',
-        priorInvoiceNo: '',
-        priorShortfallPalletNumber: '',
-        shortfillEntirePallet: false,
-        shortfillUnits: '',
-        regularUnits: 0,
-        palletNumberChanged: false,
-        arrivedPalletNumber: ''
-      }));
-      setPalletRows(rows);
-    } else if (docPalletCount > 0) {
-      const avgUnits = docBoxesCount > 0 ? Math.floor(docBoxesCount / docPalletCount) : 0;
-      const remainder = docBoxesCount > 0 ? docBoxesCount - avgUnits * docPalletCount : 0;
-      const rows: InwardPalletRow[] = [];
-      for (let i = 1; i <= docPalletCount; i++) {
-        const units = i === docPalletCount ? avgUnits + remainder : avgUnits;
-        rows.push({
-          id: `plt_row_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`,
-          palletNumber: String(i),
-          model: 'STANDARD',
-          billedUnits: units > 0 ? units : '',
-          receiptStatus: 'NOT_RECEIVED',
-          isFullMissing: false,
-          shortfallUnits: '',
-          priorInvoiceNo: '',
-          priorShortfallPalletNumber: '',
-          shortfillEntirePallet: false,
-          shortfillUnits: '',
-          regularUnits: 0,
-          palletNumberChanged: false,
-          arrivedPalletNumber: ''
+    if (editingEntry) {
+      // When editing an existing single invoice, populate current form cleanly
+      const first = drafts[0];
+      if (first) {
+        loadDraftIntoForm({
+          ...first,
+          customInvoiceNo: customInvoiceNo || first.customInvoiceNo,
+          truckReportingDate: truckReportingDate || first.truckReportingDate,
+          cartingInDate: cartingInDate || first.cartingInDate,
+          vehicleNo: vehicleNo || first.vehicleNo,
+          cartingSlipNo: cartingSlipNo || first.cartingSlipNo
         });
       }
-      setPalletRows(rows);
+      setShowSmartFillPrompt(false);
+      return;
+    }
+
+    const savedCurrent = captureCurrentFormIntoDraft();
+    const isCurrentBlank =
+      invoiceTabs.length === 1 &&
+      !savedCurrent.customInvoiceNo.trim() &&
+      savedCurrent.palletRows.length === 0 &&
+      !savedCurrent.invoicedPalletsStr.trim();
+
+    if (mode === 'append' && !isCurrentBlank) {
+      const existingTabs = invoiceTabs.map((t, i) => (i === activeTabIndex ? savedCurrent : t));
+      const newIndex = existingTabs.length;
+      const combined = [...existingTabs, ...drafts];
+      setInvoiceTabs(combined);
+      loadDraftIntoForm(drafts[0]);
+      setActiveTabIndex(newIndex);
+    } else {
+      setInvoiceTabs(drafts);
+      loadDraftIntoForm(drafts[0]);
+      setActiveTabIndex(0);
     }
 
     setShowSmartFillPrompt(false);
   };
 
   const handleDismissSmartFill = () => {
+    setSkippedPreviewTabIds(new Set());
     setShowSmartFillPrompt(false);
   };
 
@@ -986,116 +1661,40 @@ export function ManualInwardModal({
   // -------------------------------------------------------------
   // LIVE SUMMARY FOOTER METRICS
   // -------------------------------------------------------------
-  const summaryMetrics = useMemo(() => {
-    if (palletRows.length === 0) {
-      const gKg = parseFloat(manualGrossWeightKgStr) || 0;
-      const nKg = parseFloat(manualNetWeightKgStr) || 0;
-      const tKg = gKg >= nKg && nKg > 0 ? toExactWeight(gKg - nKg) : 0;
-      return {
-        totalInvoicedPallets: invPallets,
-        totalInvoicedUnits: invBatteries,
-        floorPallets: invPallets,
-        floorUnits: invBatteries,
-        pendingPallets: 0,
-        pendingUnits: 0,
-        shortfallPallets: 0,
-        shortfallUnits: 0,
-        shortfillPallets: 0,
-        shortfillUnits: 0,
-        totalNetWeightSum: nKg,
-        totalGrossWeightSum: gKg,
-        totalPalletTareSum: tKg
-      };
+  const summaryMetrics = useMemo(
+    () =>
+      computeDraftMetrics(
+        palletRows,
+        invoicedPalletsStr,
+        invoicedBatteriesStr,
+        manualGrossWeightKgStr,
+        manualNetWeightKgStr
+      ),
+    [palletRows, invoicedPalletsStr, invoicedBatteriesStr, manualGrossWeightKgStr, manualNetWeightKgStr]
+  );
+
+  // Duplicate invoice check for active tab
+  const duplicateWarning = useMemo(() => {
+    const cleanCurrent = cleanInvoiceNumber(customInvoiceNo);
+    if (!cleanCurrent) return null;
+
+    const existingDup = existingEntries.find(
+      (e) => (!editingEntry || e.id !== editingEntry.id) && cleanInvoiceNumber(e.customInvoiceNo) === cleanCurrent
+    );
+    if (existingDup) {
+      return `Invoice #${existingDup.customInvoiceNo} already exists in Warehouse${existingDup.inwardRefNo ? ` (${existingDup.inwardRefNo})` : ''}. Recording again will create a duplicate entry.`;
     }
 
-    let invoicedUnitsSum = 0;
-    let floorPalletsCount = 0;
-    let floorUnitsSum = 0;
-    let pendingPalletsCount = 0;
-    let pendingUnitsSum = 0;
-    let shortfallPalletsCount = 0;
-    let shortfallUnitsSum = 0;
-    let shortfillPalletsCount = 0;
-    let shortfillUnitsSum = 0;
-
-    let netWeightSum = 0;
-    let grossWeightSum = 0;
-    let palletTareSum = 0;
-
-    palletRows.forEach((row) => {
-      const bUnits = typeof row.billedUnits === 'number' ? row.billedUnits : 0;
-      invoicedUnitsSum += bUnits;
-
-      const pGross = typeof row.grossWeightKg === 'number' ? row.grossWeightKg : (parseFloat(String(row.grossWeightKg || '')) || 0);
-      const pNet = typeof row.netWeightKg === 'number' ? row.netWeightKg : (parseFloat(String(row.netWeightKg || '')) || 0);
-      netWeightSum += pNet;
-      grossWeightSum += pGross;
-      if (pGross >= pNet && pNet > 0) {
-        palletTareSum += (pGross - pNet);
+    if (!editingEntry && invoiceTabs.length > 1) {
+      const otherTabDupIdx = invoiceTabs.findIndex(
+        (t, i) => i !== activeTabIndex && cleanInvoiceNumber(t.customInvoiceNo) === cleanCurrent
+      );
+      if (otherTabDupIdx >= 0) {
+        return `Duplicate Invoice #${customInvoiceNo.trim().toUpperCase()} also appears in Tab #${otherTabDupIdx + 1}.`;
       }
-
-      if (row.receiptStatus === 'RECEIVED') {
-        floorPalletsCount += 1;
-        floorUnitsSum += bUnits;
-      } else if (row.receiptStatus === 'NOT_RECEIVED') {
-        pendingPalletsCount += 1;
-        pendingUnitsSum += bUnits;
-      } else if (row.receiptStatus === 'PARTIALLY_RECEIVED') {
-        const landedUnits = row.partialReceipts && row.partialReceipts.length > 0
-          ? row.partialReceipts.reduce((sum, r) => sum + (r.unitsReceived || 0), 0)
-          : (typeof row.currentReceivedUnits === 'number' ? row.currentReceivedUnits : 0);
-        const pendUnits = Math.max(0, bUnits - landedUnits);
-        if (landedUnits > 0) floorPalletsCount += 1;
-        floorUnitsSum += landedUnits;
-        if (pendUnits > 0) {
-          pendingUnitsSum += pendUnits;
-          if (landedUnits === 0) pendingPalletsCount += 1;
-        }
-      } else if (row.receiptStatus === 'SHORTFALL') {
-        if (row.isFullMissing) {
-          shortfallPalletsCount += 1;
-          shortfallUnitsSum += bUnits;
-          // 0 units and 0 pallets enter floor stock
-        } else {
-          floorPalletsCount += 1;
-          const sfUnits = typeof row.shortfallUnits === 'number' ? row.shortfallUnits : 0;
-          const recdUnits = Math.max(0, bUnits - sfUnits);
-          floorUnitsSum += recdUnits;
-          shortfallUnitsSum += sfUnits;
-        }
-      } else if (row.receiptStatus === 'SHORTFILL') {
-        floorPalletsCount += 1;
-        shortfillPalletsCount += 1;
-        const fillUnits = typeof row.shortfillUnits === 'number' ? row.shortfillUnits : 0;
-        const regUnits = typeof row.regularUnits === 'number' ? row.regularUnits : 0;
-        const enteringUnits = fillUnits + regUnits;
-        floorUnitsSum += enteringUnits;
-        shortfillUnitsSum += fillUnits;
-      }
-    });
-
-    const totalInvoicedPallets = Math.max(
-      invPallets,
-      palletRows.filter((r) => r.receiptStatus !== 'SHORTFILL').length
-    );
-    const totalInvoicedUnits = Math.max(invBatteries, invoicedUnitsSum);
-
-    return {
-      totalInvoicedPallets,
-      totalInvoicedUnits,
-      floorPallets: floorPalletsCount,
-      floorUnits: floorUnitsSum,
-      pendingPallets: pendingPalletsCount,
-      pendingUnits: pendingUnitsSum,
-      shortfallPallets: shortfallPalletsCount,
-      shortfallUnits: shortfallUnitsSum,
-      shortfillPallets: shortfillPalletsCount,
-      shortfillUnits: shortfillUnitsSum,
-      totalNetWeightSum: toExactWeight(netWeightSum),
-      totalGrossWeightSum: toExactWeight(grossWeightSum),
-      totalPalletTareSum: toExactWeight(palletTareSum)
-    };
-  }, [palletRows, invPallets, invBatteries, manualGrossWeightKgStr, manualNetWeightKgStr]);
+    }
+    return null;
+  }, [customInvoiceNo, existingEntries, editingEntry, invoiceTabs, activeTabIndex]);
 
   // Auto-sync Net Wt input cell with the total breakdown net weight
   useEffect(() => {
@@ -1108,112 +1707,96 @@ export function ManualInwardModal({
   }, [summaryMetrics.totalNetWeightSum, palletRows.length, manualNetWeightKgStr]);
 
   // -------------------------------------------------------------
-  // FORM SUBMISSION & MAPPING
+  // FORM SUBMISSION & MAPPING (Single Edit OR Multi-Invoice Batch)
   // -------------------------------------------------------------
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-
-    const trimmedInvoice = customInvoiceNo.trim().toUpperCase();
+  const validateDraftAndBuildParams = (
+    draft: InwardInvoiceTabDraft
+  ): { ok: true; params: RecordManualInwardParams } | { ok: false; error: string } => {
+    const trimmedInvoice = draft.customInvoiceNo.trim().toUpperCase();
     if (!trimmedInvoice) {
-      setErrorMsg('Invoice Number is required.');
-      return;
+      return { ok: false, error: 'Invoice Number is required.' };
     }
-    const trimmedCustomer = customer.trim();
+    const trimmedCustomer = draft.customer.trim();
     if (!trimmedCustomer) {
-      setErrorMsg('Customer name is required.');
-      return;
+      return { ok: false, error: 'Customer name is required.' };
     }
-    if (grossKg <= 0) {
-      setErrorMsg('Manual Gross Weight (kg) is required and must be greater than 0.');
-      return;
+    const dInvPallets = parseInt(draft.invoicedPalletsStr, 10) || 0;
+    const dInvBatteries = parseInt(draft.invoicedBatteriesStr, 10) || 0;
+    const dGrossKg = parseFloat(draft.manualGrossWeightKgStr) || 0;
+    const dNetKg = draft.manualNetWeightKgStr.trim() ? parseFloat(draft.manualNetWeightKgStr) : undefined;
+
+    if (dGrossKg <= 0) {
+      return { ok: false, error: 'Manual Gross Weight (kg) is required and must be greater than 0.' };
     }
 
-    const hasRows = palletRows.length > 0;
-    if (hasRows) {
-      // Validate each row
-      for (let i = 0; i < palletRows.length; i++) {
-        const row = palletRows[i];
+    const dRows = draft.palletRows;
+    if (dRows.length > 0) {
+      for (let i = 0; i < dRows.length; i++) {
+        const row = dRows[i];
         if (!row.palletNumber.trim()) {
-          setErrorMsg(`Pallet row #${i + 1}: Pallet Number is required.`);
-          return;
+          return { ok: false, error: `Pallet row #${i + 1}: Pallet Number is required.` };
         }
-
         if (row.receiptStatus === 'RECEIVED' || row.receiptStatus === 'NOT_RECEIVED' || row.receiptStatus === 'PARTIALLY_RECEIVED') {
           if (typeof row.billedUnits !== 'number' || row.billedUnits <= 0) {
-            setErrorMsg(`Pallet ${row.palletNumber}: Please enter valid Billed Units greater than 0.`);
-            return;
+            return { ok: false, error: `Pallet ${row.palletNumber}: Please enter valid Billed Units greater than 0.` };
           }
         } else if (row.receiptStatus === 'SHORTFALL') {
+          if (!editingEntry && !isFinalInvoiceAvailable) {
+            return {
+              ok: false,
+              error: `Pallet ${row.palletNumber}: Shortfall can only be marked after the Final Invoice is uploaded.`
+            };
+          }
           if (typeof row.billedUnits !== 'number' || row.billedUnits <= 0) {
-            setErrorMsg(`Pallet ${row.palletNumber}: Please enter valid Invoiced / Billed Units greater than 0.`);
-            return;
+            return { ok: false, error: `Pallet ${row.palletNumber}: Please enter valid Invoiced / Billed Units greater than 0.` };
           }
           if (!row.isFullMissing) {
             const sfUnits = typeof row.shortfallUnits === 'number' ? row.shortfallUnits : 0;
             if (sfUnits <= 0) {
-              setErrorMsg(`Pallet ${row.palletNumber}: Please enter Shortfall Units > 0 or check "Entire Pallet Not Received".`);
-              return;
+              return { ok: false, error: `Pallet ${row.palletNumber}: Please enter Shortfall Units > 0 or check "Entire Pallet Not Received".` };
             }
             if (sfUnits >= row.billedUnits) {
-              setErrorMsg(
-                `Pallet ${row.palletNumber}: For partial missing units, shortfall units (${sfUnits}) must be less than billed units (${row.billedUnits}). For a full missing pallet, please check "Entire Pallet Not Received".`
-              );
-              return;
+              return {
+                ok: false,
+                error: `Pallet ${row.palletNumber}: For partial missing units, shortfall units (${sfUnits}) must be less than billed units (${row.billedUnits}). For a full missing pallet, please check "Entire Pallet Not Received".`
+              };
             }
           }
         } else if (row.receiptStatus === 'SHORTFILL') {
           if (!row.priorInvoiceNo) {
-            setErrorMsg(`Pallet row #${i + 1}: Please select a Prior Shortfall Invoice to reconcile.`);
-            return;
+            return { ok: false, error: `Pallet row #${i + 1}: Please select a Prior Shortfall Invoice to reconcile.` };
           }
           if (!row.priorShortfallPalletNumber) {
-            setErrorMsg(`Pallet row #${i + 1}: Please select a Missing Shortfall Pallet.`);
-            return;
+            return { ok: false, error: `Pallet row #${i + 1}: Please select a Missing Shortfall Pallet.` };
           }
           const fillUnits = typeof row.shortfillUnits === 'number' ? row.shortfillUnits : 0;
           if (fillUnits <= 0) {
-            setErrorMsg(`Pallet row #${i + 1}: Please enter Short-Fill Units greater than 0.`);
-            return;
+            return { ok: false, error: `Pallet row #${i + 1}: Please enter Short-Fill Units greater than 0.` };
           }
           if (row.palletNumberChanged && !row.arrivedPalletNumber?.trim()) {
-            setErrorMsg(`Pallet row #${i + 1}: Arrived Pallet No. is required when "Pallet number changed" is checked.`);
-            return;
+            return { ok: false, error: `Pallet row #${i + 1}: Arrived Pallet No. is required when "Pallet number changed" is checked.` };
           }
         }
       }
     } else {
-      if (invPallets <= 0) {
-        setErrorMsg('Received Pallets must be greater than 0.');
-        return;
+      if (dInvPallets <= 0) {
+        return { ok: false, error: 'Received Pallets must be greater than 0.' };
       }
-      if (invBatteries <= 0) {
-        setErrorMsg('Received Units / Batteries must be greater than 0.');
-        return;
+      if (dInvBatteries <= 0) {
+        return { ok: false, error: 'Received Units / Batteries must be greater than 0.' };
       }
     }
 
-    // Map physical floor pallets (only items that physically enter floor stock)
-    const floorPallets: {
-      palletNumber: string | number;
-      model: string;
-      brand?: string;
-      invoicedBatteries: number;
-      receivedBatteries: number;
-      grossWeightKg?: number;
-      netWeightKg?: number;
-      receiptStatus?: PalletRowReceiptStatus;
-      partialReceipts?: PartialReceiptLog[];
-      pendingUnits?: number;
-    }[] = [];
-
+    const floorPallets: NonNullable<RecordManualInwardParams['pallets']> = [];
     const shortfallInputs: ManualInwardShortfallInput[] = [];
     const shortFillInputs: ManualInwardShortFillInput[] = [];
 
-    if (hasRows) {
-      palletRows.forEach((row, idx) => {
+    if (dRows.length > 0) {
+      dRows.forEach((row, idx) => {
         const pNum = row.palletNumber.trim() || String(idx + 1);
         const bUnits = typeof row.billedUnits === 'number' ? row.billedUnits : 0;
+        const billedGross = row.grossWeightKg && row.grossWeightKg > 0 ? row.grossWeightKg : row.baseGrossWeightKg;
+        const billedNet = row.netWeightKg && row.netWeightKg > 0 ? row.netWeightKg : row.baseNetWeightKg;
 
         if (row.receiptStatus === 'RECEIVED') {
           floorPallets.push({
@@ -1221,8 +1804,10 @@ export function ManualInwardModal({
             model: row.model || 'STANDARD',
             invoicedBatteries: bUnits,
             receivedBatteries: bUnits,
-            grossWeightKg: row.grossWeightKg,
-            netWeightKg: row.netWeightKg,
+            grossWeightKg: billedGross,
+            netWeightKg: billedNet,
+            invoicedGrossWeightKg: billedGross,
+            invoicedNetWeightKg: billedNet,
             receiptStatus: 'RECEIVED',
             partialReceipts: [],
             pendingUnits: 0
@@ -1235,6 +1820,8 @@ export function ManualInwardModal({
             receivedBatteries: 0,
             grossWeightKg: 0,
             netWeightKg: 0,
+            invoicedGrossWeightKg: billedGross,
+            invoicedNetWeightKg: billedNet,
             receiptStatus: 'NOT_RECEIVED',
             partialReceipts: [],
             pendingUnits: bUnits
@@ -1250,12 +1837,14 @@ export function ManualInwardModal({
             model: row.model || 'STANDARD',
             invoicedBatteries: bUnits,
             receivedBatteries: landedUnits,
-            grossWeightKg: row.grossWeightKg,
-            netWeightKg: row.netWeightKg,
+            grossWeightKg: billedGross,
+            netWeightKg: billedNet,
+            invoicedGrossWeightKg: billedGross,
+            invoicedNetWeightKg: billedNet,
             receiptStatus: 'PARTIALLY_RECEIVED',
             partialReceipts: row.partialReceipts || (landedUnits > 0 ? [{
               id: `pr_${Date.now()}_${idx}`,
-              arrivalDate: row.currentArrivalDate || cartingInDate || formatToDDMMYYYY(new Date()),
+              arrivalDate: row.currentArrivalDate || draft.cartingInDate || formatToDDMMYYYY(new Date()),
               unitsReceived: landedUnits,
               recordedAt: new Date().toISOString()
             }] : []),
@@ -1263,7 +1852,6 @@ export function ManualInwardModal({
           });
         } else if (row.receiptStatus === 'SHORTFALL') {
           if (row.isFullMissing) {
-            // Full pallet missing: DOES NOT enter floor stock! (0 phantom stock)
             shortfallInputs.push({
               mode: 'PALLET',
               palletNumber: pNum,
@@ -1271,7 +1859,6 @@ export function ManualInwardModal({
               shortfallUnits: bUnits
             });
           } else {
-            // Partial shortfall: received units enter floor, missing units enter backlog
             const sfUnits = typeof row.shortfallUnits === 'number' ? row.shortfallUnits : 0;
             const recdUnits = Math.max(0, bUnits - sfUnits);
             if (recdUnits > 0) {
@@ -1280,8 +1867,11 @@ export function ManualInwardModal({
                 model: row.model || 'STANDARD',
                 invoicedBatteries: bUnits,
                 receivedBatteries: recdUnits,
-                grossWeightKg: row.grossWeightKg,
-                netWeightKg: row.netWeightKg
+                grossWeightKg: billedGross,
+                netWeightKg: billedNet,
+                invoicedGrossWeightKg: billedGross,
+                invoicedNetWeightKg: billedNet,
+                receiptStatus: 'SHORTFALL'
               });
             }
             if (sfUnits > 0) {
@@ -1308,8 +1898,11 @@ export function ManualInwardModal({
               model: row.model || 'STANDARD',
               invoicedBatteries: totalUnits,
               receivedBatteries: totalUnits,
-              grossWeightKg: row.grossWeightKg,
-              netWeightKg: row.netWeightKg
+              grossWeightKg: billedGross,
+              netWeightKg: billedNet,
+              invoicedGrossWeightKg: billedGross,
+              invoicedNetWeightKg: billedNet,
+              receiptStatus: 'SHORTFILL'
             });
           }
 
@@ -1318,6 +1911,9 @@ export function ManualInwardModal({
             const priorEntry = allPriorInvoices.find(
               (e) => cleanInvoiceNumber(e.customInvoiceNo) === targetClean
             );
+            const fillRatio = totalUnits > 0 ? Math.min(1, fillUnits / totalUnits) : 1;
+            const fillGross = row.grossWeightKg ? toExactWeight(row.grossWeightKg * fillRatio) : undefined;
+            const fillNet = row.netWeightKg ? toExactWeight(row.netWeightKg * fillRatio) : undefined;
             shortFillInputs.push({
               priorShortfallInvoiceNo: row.priorInvoiceNo,
               priorShortfallLedgerId: priorEntry?.id,
@@ -1327,18 +1923,25 @@ export function ManualInwardModal({
                   ? row.arrivedPalletNumber.trim()
                   : undefined,
               unitsFilled: fillUnits,
-              regularUnits: regUnits
+              regularUnits: regUnits,
+              grossWeightKg: fillGross,
+              netWeightKg: fillNet
             });
           }
         }
       });
     }
 
-    const finalInvoicedPallets = summaryMetrics.totalInvoicedPallets;
-    const finalInvoicedBatteries = summaryMetrics.totalInvoicedUnits;
+    const metrics = computeDraftMetrics(
+      dRows,
+      draft.invoicedPalletsStr,
+      draft.invoicedBatteriesStr,
+      draft.manualGrossWeightKgStr,
+      draft.manualNetWeightKgStr
+    );
 
     let computedReceiptMode: ReceiptMode = 'RECEIVED_FULL';
-    if (summaryMetrics.pendingUnits > 0) {
+    if (metrics.pendingUnits > 0) {
       computedReceiptMode = 'PARTIAL_INWARD';
     } else if (shortfallInputs.length > 0) {
       computedReceiptMode = 'SHORT_FALL';
@@ -1346,36 +1949,118 @@ export function ManualInwardModal({
       computedReceiptMode = 'SHORT_FILL';
     }
 
-    setIsSubmitting(true);
-    try {
-      const inwardParams: RecordManualInwardParams = {
+    return {
+      ok: true,
+      params: {
         existingEntryId: editingEntry?.id,
+        inwardBatchId: inwardBatchId || editingEntry?.inwardBatchId,
+        inwardRefNo: inwardRefNo.trim() || editingEntry?.inwardRefNo || getNextInwardRefNo(),
         customer: trimmedCustomer,
-        consigneeAddress: consigneeAddress.trim() || (pendingSmartFill?.consigneeAddress || editingEntry?.consigneeAddress || ''),
-        sourceShipmentJson: pendingSmartFill || editingEntry?.sourceShipmentJson,
-        exporterShipper: exporterShipper.trim(),
+        consigneeAddress: draft.consigneeAddress.trim() || (draft.sourceShipmentJson?.consigneeAddress || editingEntry?.consigneeAddress || ''),
+        sourceShipmentJson: draft.sourceShipmentJson || editingEntry?.sourceShipmentJson,
+        exporterShipper: draft.exporterShipper.trim(),
         customInvoiceNo: trimmedInvoice,
-        invoiceDate: invoiceDate.trim(),
-        pod: pod.trim(),
+        invoiceDate: draft.invoiceDate.trim(),
+        pod: draft.pod.trim(),
         receiptMode: computedReceiptMode,
-        invoicedPallets: finalInvoicedPallets,
-        invoicedBatteries: finalInvoicedBatteries,
-        invoicedGrossWeightKg: grossKg,
-        invoicedNetWeightKg: netKg,
-        actualGrossWeightKg: grossKg,
-        actualNetWeightKg: netKg,
-        cartingInDate: cartingInDate.trim(),
-        vehicleNo: vehicleNo.trim().toUpperCase(),
-        truckReportingDate: truckReportingDate.trim(),
+        invoicedPallets: metrics.totalInvoicedPallets,
+        invoicedBatteries: metrics.totalInvoicedUnits,
+        invoicedGrossWeightKg: dGrossKg,
+        invoicedNetWeightKg: dNetKg,
+        actualGrossWeightKg: dRows.length > 0 && metrics.totalGrossWeightSum > 0 ? metrics.totalGrossWeightSum : dGrossKg,
+        actualNetWeightKg: dRows.length > 0 && metrics.totalNetWeightSum > 0 ? metrics.totalNetWeightSum : dNetKg,
+        cartingInDate: draft.cartingInDate.trim(),
+        vehicleNo: draft.vehicleNo.trim().toUpperCase(),
+        truckReportingDate: draft.truckReportingDate.trim(),
         pallets: floorPallets.length > 0 ? floorPallets : undefined,
         shortfallInputs: shortfallInputs.length > 0 ? shortfallInputs : undefined,
         shortFillInputs: shortFillInputs.length > 0 ? shortFillInputs : undefined,
-        remarks: remarks.trim()
-      };
+        remarks: draft.remarks.trim(),
+        finalInvoiceUploaded: editingEntry ? Boolean(finalInvoiceData) : undefined,
+        finalInvoice: editingEntry && finalInvoiceData ? finalInvoiceData : undefined
+      }
+    };
+  };
 
-      const newEntry = recordManualInward(inwardParams);
+  const archiveUploadedFilesForEntry = (entry: CFSLedgerEntry, files: File[], isFinalMode: boolean) => {
+    if (!files || files.length === 0 || !entry.customInvoiceNo) return;
+    void archiveInwardFilesToVault(entry, files, isFinalMode);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    const currentDraft = captureCurrentFormIntoDraft();
+
+    if (editingEntry) {
+      const check = validateDraftAndBuildParams(currentDraft);
+      if (!check.ok) {
+        setErrorMsg(check.error);
+        return;
+      }
+      setIsSubmitting(true);
+      try {
+        const updatedEntry = recordManualInward(check.params);
+        archiveUploadedFilesForEntry(updatedEntry, uploadedFinalFilesRef.current, true);
+        resetForm();
+        onSuccess(updatedEntry);
+        onClose();
+      } catch (err: any) {
+        setErrorMsg(err.message || 'Failed to update inward.');
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
+    // Multi-Invoice Batch Validation across all tabs
+    const allTabs = invoiceTabs.map((t, idx) => (idx === activeTabIndex ? currentDraft : t));
+    const seenInvoiceNos = new Set<string>();
+    const validatedParams: RecordManualInwardParams[] = [];
+
+    for (let i = 0; i < allTabs.length; i++) {
+      const tab = allTabs[i];
+      const check = validateDraftAndBuildParams(tab);
+      if (!check.ok) {
+        setInvoiceTabs(allTabs);
+        loadDraftIntoForm(tab);
+        setActiveTabIndex(i);
+        setErrorMsg(
+          allTabs.length > 1
+            ? `[Invoice Tab #${i + 1}${tab.customInvoiceNo ? ` (${tab.customInvoiceNo})` : ''}]: ${check.error}`
+            : check.error
+        );
+        return;
+      }
+      const cleanInv = cleanInvoiceNumber(check.params.customInvoiceNo);
+      if (seenInvoiceNos.has(cleanInv)) {
+        setInvoiceTabs(allTabs);
+        loadDraftIntoForm(tab);
+        setActiveTabIndex(i);
+        setErrorMsg(`Duplicate Invoice #${check.params.customInvoiceNo} found across multiple tabs in this Inward.`);
+        return;
+      }
+      seenInvoiceNos.add(cleanInv);
+      validatedParams.push(check.params);
+    }
+
+    setIsSubmitting(true);
+    try {
+      const resolvedBatchId = inwardBatchId || `inw_batch_${Date.now()}`;
+      const resolvedRefNo = inwardRefNo.trim() || getNextInwardRefNo();
+      let lastSaved: CFSLedgerEntry | null = null;
+      const cartingFilesSnapshot = [...uploadedCartingFilesRef.current];
+      validatedParams.forEach((p) => {
+        lastSaved = recordManualInward({
+          ...p,
+          inwardBatchId: resolvedBatchId,
+          inwardRefNo: resolvedRefNo
+        });
+        archiveUploadedFilesForEntry(lastSaved, cartingFilesSnapshot, false);
+      });
       resetForm();
-      onSuccess(newEntry);
+      if (lastSaved) onSuccess(lastSaved);
       onClose();
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to record manual inward.');
@@ -1464,10 +2149,21 @@ export function ManualInwardModal({
                     ? 'Edit Inward Entry & Verification'
                     : 'Stock-In / Inward Entry & Verification'}
                 </span>
-                {editingEntry && (
+                {editingEntry ? (
                   <span className="px-2 py-0.5 rounded text-xs font-mono font-bold bg-brand-primary/10 text-brand-primary border border-brand-primary/30 shrink-0">
                     #{editingEntry.customInvoiceNo}
                   </span>
+                ) : (
+                  <div className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-lg bg-surface border border-divider text-[11px] font-mono shrink-0 shadow-2xs">
+                    <span className="text-content-secondary font-semibold">INWARD REF:</span>
+                    <input
+                      type="text"
+                      value={inwardRefNo}
+                      onChange={(e) => setInwardRefNo(e.target.value.toUpperCase())}
+                      className="w-20 bg-transparent font-bold text-brand-primary focus:outline-none"
+                      title="Inward Batch Reference Number (editable)"
+                    />
+                  </div>
                 )}
                 {isReadOnly && (
                   <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-300 shrink-0 flex items-center space-x-1">
@@ -1494,15 +2190,48 @@ export function ManualInwardModal({
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 <span>{parsingProgressMsg || 'Analyzing...'}</span>
               </div>
+            ) : editingEntry ? (
+              <div className="flex items-center space-x-2">
+                {!isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="px-3 py-1.5 rounded-lg bg-surface border border-divider hover:border-brand-primary/40 hover:bg-surface-secondary text-brand-primary font-semibold text-xs flex items-center space-x-1.5 cursor-pointer shadow-2xs transition-colors"
+                    title="Upload Final Invoice to compare against Carting Invoice & unlock Dispatch"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-brand-primary" />
+                    <span>Final Invoice</span>
+                  </button>
+                )}
+                {finalInvoiceData && (
+                  <>
+                    <span
+                      className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-emerald-100 border border-emerald-400 text-emerald-700 shrink-0"
+                      title={`Final Invoice uploaded (${finalInvoiceData.fileName})`}
+                    >
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowComparisonModal(true)}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 text-indigo-800 font-semibold text-xs flex items-center space-x-1.5 cursor-pointer shadow-2xs transition-colors"
+                      title="Compare Carting Invoice vs Final Invoice side-by-side"
+                    >
+                      <Scale className="w-3.5 h-3.5 text-indigo-700" />
+                      <span>View Comparison</span>
+                    </button>
+                  </>
+                )}
+              </div>
             ) : (
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 className="px-3 py-1.5 rounded-lg bg-surface border border-divider hover:border-brand-primary/40 hover:bg-surface-secondary text-brand-primary font-semibold text-xs flex items-center space-x-1.5 cursor-pointer shadow-2xs transition-colors"
-                title="Upload Packing List & Commercial Invoice to auto-fill"
+                title="Upload Carting Invoice & Packing List to create inward"
               >
-                <Sparkles className="w-3.5 h-3.5 text-brand-primary" />
-                <span>Choose Document(s)</span>
+                <Upload className="w-3.5 h-3.5 text-brand-primary" />
+                <span>Carting Invoice</span>
               </button>
             )}
 
@@ -1527,76 +2256,296 @@ export function ManualInwardModal({
           </div>
         </div>
 
-        {/* SMARTFILL CONFIRMATION PROMPT DIALOG */}
-        {showSmartFillPrompt && pendingSmartFill && (
-          <div className="absolute inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="bg-surface border border-emerald-500/30 rounded-2xl max-w-lg w-full p-5 shadow-2xl space-y-4 animate-scale-up">
-              <div className="flex items-center space-x-3">
-                <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-600 flex items-center justify-center">
-                  <Sparkles className="w-5 h-5" />
+        {/* MULTI-INVOICE TAB STRIP (Visible for new inward sessions) */}
+        {!editingEntry && (
+          <div className="px-5 py-2.5 border-b border-divider bg-surface-secondary flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-content-secondary shrink-0 mr-0.5">
+                Invoices ({invoiceTabs.length}):
+              </span>
+              {invoiceTabs.map((tab, idx) => {
+                const isActive = idx === activeTabIndex;
+                const displayInv = isActive ? customInvoiceNo : tab.customInvoiceNo;
+                const displayCustomer = isActive ? customer : tab.customer;
+                const displayGross = isActive ? parseFloat(manualGrossWeightKgStr) || 0 : parseFloat(tab.manualGrossWeightKgStr) || 0;
+                const displayRows = isActive ? palletRows : tab.palletRows;
+                const pltCount = displayRows.length > 0 ? displayRows.length : (parseInt(isActive ? invoicedPalletsStr : tab.invoicedPalletsStr, 10) || 0);
+
+                const isTabReady = Boolean(displayInv.trim() && displayCustomer.trim() && displayGross > 0 && pltCount > 0);
+                const cleanNo = cleanInvoiceNumber(displayInv);
+                const hasDup = Boolean(
+                  cleanNo &&
+                    (existingEntries.some((e) => cleanInvoiceNumber(e.customInvoiceNo) === cleanNo) ||
+                      invoiceTabs.some((t, oIdx) => oIdx !== idx && cleanInvoiceNumber(oIdx === activeTabIndex ? customInvoiceNo : t.customInvoiceNo) === cleanNo))
+                );
+
+                return (
+                  <div
+                    key={tab.tabId}
+                    onClick={() => handleSwitchTab(idx)}
+                    className={`group flex items-center space-x-1.5 px-3 py-1.5 rounded-lg border text-xs font-mono cursor-pointer transition-all shrink-0 select-none ${
+                      isActive
+                        ? 'bg-surface border-brand-primary text-brand-primary shadow-xs ring-1 ring-brand-primary/25 font-bold'
+                        : 'bg-surface border-divider text-content-secondary hover:border-brand-primary/40 hover:bg-brand-primary-soft/40 hover:text-content-primary'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        hasDup
+                          ? 'bg-rose-500'
+                          : isTabReady
+                          ? 'bg-emerald-500'
+                          : 'bg-amber-400'
+                      }`}
+                      title={
+                        hasDup
+                          ? 'Duplicate invoice detected'
+                          : isTabReady
+                          ? 'Invoice ready to save'
+                          : 'Needs invoice details / weights'
+                      }
+                    />
+                    <span className="text-[10px] text-content-muted font-semibold">{idx + 1}.</span>
+                    <span className="whitespace-nowrap">
+                      {displayInv.trim() ? `#${displayInv.trim()}` : `Invoice #${idx + 1}`}
+                    </span>
+                    {pltCount > 0 && (
+                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-surface-secondary border border-divider text-content-secondary font-semibold">
+                        {pltCount}p
+                      </span>
+                    )}
+                    {invoiceTabs.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveInvoiceTab(idx);
+                        }}
+                        className="p-0.5 rounded hover:bg-rose-50 text-content-muted hover:text-rose-600 transition-colors cursor-pointer"
+                        title="Remove this invoice tab"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={handleAddInvoiceTab}
+                className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg border border-dashed border-divider bg-surface hover:border-brand-primary text-brand-primary hover:bg-brand-primary-soft/40 text-xs font-semibold transition-colors cursor-pointer shrink-0 shadow-2xs"
+                title="Add another invoice to this Inward batch"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Invoice</span>
+              </button>
+            </div>
+
+            {invoiceTabs.length > 1 && (
+              <div className="flex items-center space-x-2 shrink-0">
+                <div className="inline-flex items-center rounded-lg border border-divider bg-surface shadow-2xs overflow-hidden">
+                  <button
+                    type="button"
+                    disabled={activeTabIndex === 0}
+                    onClick={() => handleSwitchTab(activeTabIndex - 1)}
+                    className="px-2 py-1 text-content-secondary hover:bg-surface-secondary hover:text-content-primary disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer border-r border-divider transition-colors"
+                    title="Previous Invoice Tab"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="px-2 py-1 text-[11px] font-mono font-semibold text-content-secondary">
+                    {activeTabIndex + 1} / {invoiceTabs.length}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={activeTabIndex >= invoiceTabs.length - 1}
+                    onClick={() => handleSwitchTab(activeTabIndex + 1)}
+                    className="px-2 py-1 text-content-secondary hover:bg-surface-secondary hover:text-content-primary disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer border-l border-divider transition-colors"
+                    title="Next Invoice Tab"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <div>
-                  <h3 className="text-sm font-bold text-content-primary">
-                    Document Uploaded &amp; Parsed
-                  </h3>
-                  <p className="text-xs text-content-secondary font-mono truncate max-w-xs">
-                    {uploadedFileName}
-                  </p>
+
+                <button
+                  type="button"
+                  onClick={handleSyncSharedToAllTabs}
+                  className="px-2.5 py-1.5 rounded-lg bg-brand-primary-soft border border-brand-primary/30 text-brand-primary hover:bg-brand-primary/10 text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                  title="Copy current Customer, POD, Vehicle No. & Carting Dates across all invoice tabs"
+                >
+                  Sync Consignee &amp; Truck to All
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* SMARTFILL CONFIRMATION PROMPT DIALOG */}
+        {showSmartFillPrompt && pendingSmartFill && (() => {
+          const allDrafts = pendingSmartFillDrafts || [];
+          const selectedDrafts = allDrafts.filter((d) => !skippedPreviewTabIds.has(d.tabId));
+          return (
+          <div className="absolute inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-surface border border-emerald-500/30 rounded-2xl max-w-2xl w-full p-5 shadow-2xl space-y-4 animate-scale-up">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center space-x-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-600 flex items-center justify-center shrink-0">
+                    <Sparkles className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-content-primary">
+                      Documents Parsed &amp; Ready
+                    </h3>
+                    <p className="text-xs text-content-secondary font-mono truncate max-w-lg">
+                      {uploadedFileName}
+                    </p>
+                  </div>
                 </div>
               </div>
 
               {/* Extracted Details Snapshot */}
-              <div className="p-3 rounded-xl bg-surface-secondary/70 border border-divider text-xs space-y-2">
-                <div className="grid grid-cols-2 gap-2 text-[11px]">
-                  <div>
-                    <span className="text-content-muted block">Invoice Number:</span>
-                    <strong className="text-content-primary font-mono">
-                      {pendingSmartFill.invoiceNumbers?.[0] || 'N/A'}
-                    </strong>
+              {allDrafts.length > 1 ? (
+                <div className="rounded-xl bg-surface-secondary/70 border border-divider p-3 space-y-2 max-h-64 overflow-y-auto">
+                  <div className="text-[11px] text-content-secondary font-medium flex items-center justify-between pb-1 border-b border-divider/60 gap-2">
+                    <span>Review detected invoices before loading under <strong>{inwardRefNo}</strong>:</span>
+                    <strong className="text-content-primary truncate">{pendingSmartFill.consigneeName || 'Consignee'}</strong>
                   </div>
-                  <div>
-                    <span className="text-content-muted block">Customer / Consignee:</span>
-                    <strong className="text-content-primary truncate block">
-                      {pendingSmartFill.consigneeName || 'N/A'}
-                    </strong>
-                  </div>
-                  <div>
-                    <span className="text-content-muted block">Total Pallets:</span>
-                    <strong className="text-content-primary font-mono">
-                      {pendingSmartFill.totalPallets || pendingSmartFill.pallets?.length || 0} Plts
-                    </strong>
-                  </div>
-                  <div>
-                    <span className="text-content-muted block">Total Units / Boxes:</span>
-                    <strong className="text-content-primary font-mono">
-                      {pendingSmartFill.totalBoxes ||
-                        pendingSmartFill.pallets?.reduce((s, p) => s + (p.boxCount || 0), 0) ||
-                        0}{' '}
-                      Units
-                    </strong>
-                  </div>
-                  <div>
-                    <span className="text-content-muted block">Gross Weight:</span>
-                    <strong className="text-content-primary font-mono">
-                      {toExactWeight(pendingSmartFill.grossWeightKg)} kg
-                    </strong>
-                  </div>
-                  <div>
-                    <span className="text-content-muted block">Net Weight:</span>
-                    <strong className="text-content-primary font-mono">
-                      {pendingSmartFill.netWeightKg > 0
-                        ? `${toExactWeight(pendingSmartFill.netWeightKg)} kg`
-                        : '—'}
-                    </strong>
+                  <div className="space-y-1.5">
+                    {allDrafts.map((d, i) => {
+                      const isSkipped = skippedPreviewTabIds.has(d.tabId);
+                      const noPackingList = d.packingListFound === false;
+                      return (
+                      <div
+                        key={d.tabId}
+                        className={`flex items-center justify-between gap-2 p-2 rounded-lg border text-xs font-mono transition-colors ${
+                          isSkipped
+                            ? 'bg-surface-secondary/60 border-divider/60 opacity-60'
+                            : noPackingList
+                            ? 'bg-amber-50/40 border-amber-300/80'
+                            : 'bg-surface border-divider'
+                        }`}
+                      >
+                        <div className="flex items-center flex-wrap gap-1.5 min-w-0">
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-brand-primary/10 text-brand-primary shrink-0">
+                            #{i + 1}
+                          </span>
+                          <strong className={`text-content-primary ${isSkipped ? 'line-through text-content-muted' : ''}`}>
+                            {d.customInvoiceNo || 'Untitled'}
+                          </strong>
+                          {d.invoiceDate && <span className="text-[10px] text-content-muted">({d.invoiceDate})</span>}
+                          {noPackingList && (
+                            <span
+                              className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-300 text-amber-800 text-[10px] font-sans font-semibold shrink-0"
+                              title="Only Commercial Invoice found — no Packing List / pallet table detected for this invoice"
+                            >
+                              <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                              <span>Packing List Not Found</span>
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center space-x-3 text-[11px] shrink-0">
+                          <span className="font-semibold text-emerald-700">{d.invoicedPalletsStr || d.palletRows.length || 0} Plts</span>
+                          <span className="text-content-secondary">{d.invoicedBatteriesStr || 0} u</span>
+                          <span className="font-semibold text-content-primary">{d.manualGrossWeightKgStr || 0} kg</span>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleSkipPreviewInvoice(d.tabId)}
+                            className={`px-2.5 py-1 rounded-md border text-[10px] font-sans font-semibold transition-colors cursor-pointer ${
+                              isSkipped
+                                ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
+                                : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                            }`}
+                            title={isSkipped ? 'Include this invoice back into inward' : 'Skip this invoice from inward'}
+                          >
+                            {isSkipped ? 'Skipped · Undo' : 'Skip'}
+                          </button>
+                        </div>
+                      </div>
+                      );
+                    })}
                   </div>
                 </div>
-              </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-surface-secondary/70 border border-divider text-xs space-y-2">
+                  {allDrafts[0] && (allDrafts[0].packingListFound === false || skippedPreviewTabIds.has(allDrafts[0].tabId)) && (
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-divider/60">
+                      <div className="flex items-center space-x-2">
+                        {allDrafts[0].packingListFound === false && (
+                          <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-300 text-amber-800 text-[10px] font-semibold">
+                            <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                            <span>Packing List Not Found (Invoice summary only)</span>
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSkipPreviewInvoice(allDrafts[0].tabId)}
+                        className={`px-2.5 py-1 rounded-md border text-[10px] font-semibold transition-colors cursor-pointer shrink-0 ${
+                          skippedPreviewTabIds.has(allDrafts[0].tabId)
+                            ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
+                            : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                        }`}
+                      >
+                        {skippedPreviewTabIds.has(allDrafts[0].tabId) ? 'Skipped · Undo' : 'Skip'}
+                      </button>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div>
+                      <span className="text-content-muted block">Invoice Number:</span>
+                      <strong className="text-content-primary font-mono">
+                        {pendingSmartFill.invoiceNumbers?.[0] || 'N/A'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-content-muted block">Customer / Consignee:</span>
+                      <strong className="text-content-primary truncate block">
+                        {pendingSmartFill.consigneeName || 'N/A'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-content-muted block">Total Pallets:</span>
+                      <strong className="text-content-primary font-mono">
+                        {pendingSmartFill.totalPallets || pendingSmartFill.pallets?.length || 0} Plts
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-content-muted block">Total Units / Boxes:</span>
+                      <strong className="text-content-primary font-mono">
+                        {pendingSmartFill.totalBoxes ||
+                          pendingSmartFill.pallets?.reduce((s, p) => s + (p.boxCount || 0), 0) ||
+                          0}{' '}
+                        Units
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-content-muted block">Gross Weight:</span>
+                      <strong className="text-content-primary font-mono">
+                        {toExactWeight(pendingSmartFill.grossWeightKg)} kg
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-content-muted block">Net Weight:</span>
+                      <strong className="text-content-primary font-mono">
+                        {pendingSmartFill.netWeightKg > 0
+                          ? `${toExactWeight(pendingSmartFill.netWeightKg)} kg`
+                          : '—'}
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <p className="text-xs text-content-secondary">
-                Document data is ready. How would you like to proceed with this inward entry?
+                {selectedDrafts.length === 0
+                  ? 'All detected invoices are skipped. Undo at least one invoice row above or choose Proceed Manually.'
+                  : selectedDrafts.length > 1
+                  ? `Load ${selectedDrafts.length} selected invoice(s) as separate tabs to verify pallets row-by-row.`
+                  : 'Document data is ready. How would you like to proceed with this inward entry?'}
               </p>
 
-              <div className="flex items-center justify-end space-x-2 pt-1">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={handleDismissSmartFill}
@@ -1604,18 +2553,35 @@ export function ManualInwardModal({
                 >
                   Proceed Manually
                 </button>
+                {!editingEntry && (invoiceTabs.length > 1 || customInvoiceNo.trim() !== '') && (
+                  <button
+                    type="button"
+                    disabled={selectedDrafts.length === 0}
+                    onClick={() => handleApplySmartFill('append')}
+                    className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center space-x-1.5 shadow-sm transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Append {selectedDrafts.length > 1 ? `${selectedDrafts.length} Tabs` : 'as New Tab'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={handleApplySmartFill}
-                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center space-x-1.5 shadow-sm transition-colors cursor-pointer"
+                  disabled={selectedDrafts.length === 0}
+                  onClick={() => handleApplySmartFill('replace')}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center space-x-1.5 shadow-sm transition-colors cursor-pointer"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>SmartFill Form</span>
+                  <span>
+                    {allDrafts.length > 1
+                      ? `SmartFill Selected (${selectedDrafts.length} ${selectedDrafts.length === 1 ? 'Tab' : 'Tabs'})`
+                      : 'SmartFill Form'}
+                  </span>
                 </button>
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* FORM CONTENT (Scrollable) */}
         <form
@@ -1636,6 +2602,14 @@ export function ManualInwardModal({
                   <strong>Dispatched Shipment (Read-Only):</strong> This invoice has been stuffed into containers and dispatched. All fields are locked. To edit inward details, undo the dispatch first in <strong>Section 2: Status Logs</strong>.
                 </span>
               </div>
+            </div>
+          )}
+
+          {/* Duplicate Invoice Warning Banner */}
+          {duplicateWarning && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-start space-x-2 animate-fade-in">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <span>{duplicateWarning}</span>
             </div>
           )}
 
@@ -1926,6 +2900,14 @@ export function ManualInwardModal({
             </div>
 
             {/* PALLET ROWS CARDS */}
+            {activePackingListFound === false && (
+              <div className="flex items-start space-x-2 p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <strong className="font-semibold">Packing List Not Found:</strong> Only Commercial Invoice totals were detected for this invoice ({customInvoiceNo || 'Current Tab'}). Pallet rows were left blank so you can enter them manually or remove this tab before saving.
+                </div>
+              </div>
+            )}
             {palletRows.length === 0 ? (
               <div className="py-3 px-4 rounded-xl bg-surface-secondary/30 border border-dashed border-divider text-center text-xs text-content-muted">
                 <p>
@@ -1966,6 +2948,10 @@ export function ManualInwardModal({
                                String(s.arrivedPalletNumber).trim() === String(row.palletNumber).trim()
                       )
                     : [];
+
+                  const comparisonMatch = comparisonRowByCleanPallet.get(cleanPalletNumber(row.palletNumber).toUpperCase());
+                  const finalMissingQty = comparisonMatch?.missingQty || 0;
+                  const showFinalShortfallPill = Boolean(hasClosedComparison && finalInvoiceData && finalMissingQty > 0);
 
                   return (
                     <div
@@ -2070,10 +3056,24 @@ export function ManualInwardModal({
                                 e.target.value === ''
                                   ? ''
                                   : Math.max(1, parseInt(e.target.value, 10) || 1);
-                              handleUpdatePalletRow(row.id, {
+                              const updates: Partial<InwardPalletRow> = {
                                 billedUnits: val,
                                 ...(row.isFullMissing ? { shortfallUnits: val } : {})
-                              });
+                              };
+                              const baseU = row.baseBilledUnits || (typeof row.billedUnits === 'number' ? row.billedUnits : 0);
+                              const baseG = row.baseGrossWeightKg ?? row.grossWeightKg;
+                              const baseN = row.baseNetWeightKg ?? row.netWeightKg;
+                              if (typeof val === 'number' && val > 0 && baseU > 0 && ((baseG || 0) > 0 || (baseN || 0) > 0)) {
+                                if (!row.baseBilledUnits) {
+                                  updates.baseBilledUnits = baseU;
+                                  updates.baseGrossWeightKg = baseG;
+                                  updates.baseNetWeightKg = baseN;
+                                }
+                                const scaled = scalePalletWeightsKeepingTare(baseG, baseN, baseU, val);
+                                updates.grossWeightKg = scaled.grossWeightKg;
+                                updates.netWeightKg = scaled.netWeightKg;
+                              }
+                              handleUpdatePalletRow(row.id, updates);
                             }}
                             onWheel={(e) => e.currentTarget.blur()}
                             className="w-full px-2 py-1.5 rounded-lg bg-surface border border-divider text-content-primary font-mono font-bold outline-none focus:border-brand-primary [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
@@ -2092,7 +3092,11 @@ export function ManualInwardModal({
                             value={row.netWeightKg !== undefined ? row.netWeightKg : ''}
                             onChange={(e) => {
                               const val = e.target.value === '' ? undefined : (parseFloat(e.target.value) || 0);
-                              handleUpdatePalletRow(row.id, { netWeightKg: val });
+                              handleUpdatePalletRow(row.id, {
+                                netWeightKg: val,
+                                baseNetWeightKg: val,
+                                baseBilledUnits: typeof row.billedUnits === 'number' ? row.billedUnits : row.baseBilledUnits
+                              });
                             }}
                             onWheel={(e) => e.currentTarget.blur()}
                             className="w-full px-2 py-1.5 rounded-lg bg-surface border border-divider text-content-primary font-mono text-xs outline-none focus:border-brand-primary [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
@@ -2111,7 +3115,11 @@ export function ManualInwardModal({
                             value={row.grossWeightKg !== undefined ? row.grossWeightKg : ''}
                             onChange={(e) => {
                               const val = e.target.value === '' ? undefined : (parseFloat(e.target.value) || 0);
-                              handleUpdatePalletRow(row.id, { grossWeightKg: val });
+                              handleUpdatePalletRow(row.id, {
+                                grossWeightKg: val,
+                                baseGrossWeightKg: val,
+                                baseBilledUnits: typeof row.billedUnits === 'number' ? row.billedUnits : row.baseBilledUnits
+                              });
                             }}
                             onWheel={(e) => e.currentTarget.blur()}
                             className="w-full px-2 py-1.5 rounded-lg bg-surface border border-divider text-content-primary font-mono text-xs font-semibold outline-none focus:border-brand-primary [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
@@ -2131,39 +3139,56 @@ export function ManualInwardModal({
                           </div>
                         </div>
 
-                        {/* Receipt Status */}
+                        {/* Receipt Status + Final Comparison Yellow Shortfall Pill */}
                         <div className="col-span-6 sm:col-span-2">
                           <label className="block text-[10px] text-content-secondary font-medium mb-0.5">
                             Receipt Status <span className="text-red-500">*</span>
                           </label>
-                          <select
-                            value={row.receiptStatus}
-                            onChange={(e) => {
-                              const val = e.target.value as PalletRowReceiptStatus;
-                              const updates: Partial<InwardPalletRow> = { receiptStatus: val };
-                              if (val === 'PARTIALLY_RECEIVED' || val === 'SHORTFALL' || val === 'SHORTFILL') {
-                                updates.isSaved = false;
-                              }
-                              handleUpdatePalletRow(row.id, updates);
-                            }}
-                            className={`w-full px-2.5 py-1.5 rounded-lg font-semibold outline-none cursor-pointer border text-xs text-black transition-colors ${
-                              row.receiptStatus === 'RECEIVED'
-                                ? 'bg-emerald-200 border-emerald-400'
-                                : row.receiptStatus === 'PARTIALLY_RECEIVED'
-                                ? 'bg-orange-200 border-orange-400'
-                                : row.receiptStatus === 'NOT_RECEIVED'
-                                ? 'bg-red-200 border-red-400'
-                                : row.receiptStatus === 'SHORTFALL'
-                                ? 'bg-yellow-200 border-yellow-400'
-                                : 'bg-blue-200 border-blue-400'
-                            }`}
-                          >
-                            <option value="RECEIVED" className="bg-white text-black font-medium">Received (Full Physical)</option>
-                            <option value="PARTIALLY_RECEIVED" className="bg-white text-black font-medium">Partially Received (Split Intake)</option>
-                            <option value="NOT_RECEIVED" className="bg-white text-black font-medium">Not Received (Arriving Later)</option>
-                            <option value="SHORTFALL" className="bg-white text-black font-medium">Shortfall (Missing / Partial)</option>
-                            <option value="SHORTFILL" className="bg-white text-black font-medium">Shortfill (Reconcile Prior)</option>
-                          </select>
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              value={row.receiptStatus}
+                              onChange={(e) => {
+                                const val = e.target.value as PalletRowReceiptStatus;
+                                const updates: Partial<InwardPalletRow> = { receiptStatus: val };
+                                if (val === 'PARTIALLY_RECEIVED' || val === 'SHORTFALL' || val === 'SHORTFILL') {
+                                  updates.isSaved = false;
+                                }
+                                if (val === 'SHORTFALL' && finalMissingQty > 0) {
+                                  const fullMiss = finalMissingQty >= bUnits;
+                                  updates.isFullMissing = fullMiss;
+                                  updates.shortfallUnits = fullMiss ? bUnits : finalMissingQty;
+                                }
+                                handleUpdatePalletRow(row.id, updates);
+                              }}
+                              className={`min-w-0 flex-1 px-2.5 py-1.5 rounded-lg font-semibold outline-none cursor-pointer border text-xs text-black transition-colors ${
+                                row.receiptStatus === 'RECEIVED'
+                                  ? 'bg-emerald-200 border-emerald-400'
+                                  : row.receiptStatus === 'PARTIALLY_RECEIVED'
+                                  ? 'bg-orange-200 border-orange-400'
+                                  : row.receiptStatus === 'NOT_RECEIVED'
+                                  ? 'bg-red-200 border-red-400'
+                                  : row.receiptStatus === 'SHORTFALL'
+                                  ? 'bg-yellow-200 border-yellow-400'
+                                  : 'bg-blue-200 border-blue-400'
+                              }`}
+                            >
+                              <option value="RECEIVED" className="bg-white text-black font-medium">Received (Full Physical)</option>
+                              <option value="PARTIALLY_RECEIVED" className="bg-white text-black font-medium">Partially Received (Split Intake)</option>
+                              <option value="NOT_RECEIVED" className="bg-white text-black font-medium">Not Received (Arriving Later)</option>
+                              {(isFinalInvoiceAvailable || (Boolean(editingEntry) && row.receiptStatus === 'SHORTFALL')) && (
+                                <option value="SHORTFALL" className="bg-white text-black font-medium">Shortfall (Missing / Partial)</option>
+                              )}
+                              <option value="SHORTFILL" className="bg-white text-black font-medium">Shortfill (Reconcile Prior)</option>
+                            </select>
+                            {showFinalShortfallPill && (
+                              <span
+                                className="inline-flex items-center px-2 py-1 rounded-lg text-[10px] font-bold bg-yellow-200 border border-yellow-400 text-yellow-950 whitespace-nowrap shrink-0 shadow-2xs"
+                                title={`Final Invoice has ${finalMissingQty} fewer units vs Carting Invoice (select Shortfall before proceeding)`}
+                              >
+                                Shortfall (-{finalMissingQty}u)
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         {/* Action: Transfer & Delete */}
@@ -2938,7 +3963,11 @@ export function ManualInwardModal({
                   <span>
                     {isSubmitting
                       ? (editingEntry ? 'Updating Inward...' : 'Recording Inward...')
-                      : (editingEntry ? 'Save & Update Inward' : 'Confirm Stock-Inward')}
+                      : editingEntry
+                      ? 'Save & Update Inward'
+                      : invoiceTabs.length > 1
+                      ? `Confirm All (${invoiceTabs.length} Invoices) into ${inwardRefNo || 'Inward'}`
+                      : 'Confirm Stock-Inward'}
                   </span>
                 </button>
               </>
@@ -3166,6 +4195,255 @@ export function ManualInwardModal({
             >
               Done
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          CARTING INVOICE vs FINAL INVOICE COMPARISON MODAL
+          ========================================================================= */}
+      {showComparisonModal && finalInvoiceData && finalComparisonSummary && (
+        <div className="fixed inset-0 z-70 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 animate-fade-in">
+          <div className="bg-surface border border-divider rounded-2xl max-w-6xl w-[96vw] max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-scale-up font-sans">
+            {/* Modal Header */}
+            <div className="px-5 py-3.5 border-b border-divider flex flex-wrap items-center justify-between gap-3 bg-surface-secondary/50 shrink-0">
+              <div className="flex items-center space-x-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center shrink-0">
+                  <Scale className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-content-primary tracking-tight flex items-center gap-2">
+                    <span>Carting Invoice vs. Final Invoice Comparison</span>
+                    <span className="px-2 py-0.5 rounded text-xs font-mono font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                      #{customInvoiceNo || editingEntry?.customInvoiceNo}
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-content-secondary font-mono truncate max-w-xl">
+                    Final Invoice File: {finalInvoiceData.fileName}
+                    {finalInvoiceData.invoiceNo ? ` • Final Inv No: ${finalInvoiceData.invoiceNo}` : ''}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {finalComparisonSummary.totalMissingQty > 0 ? (
+                  <span className="px-2.5 py-1 rounded-lg bg-yellow-200 border border-yellow-400 text-yellow-950 text-xs font-bold">
+                    Shortfall Detected: -{finalComparisonSummary.totalMissingQty} Units
+                  </span>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-bold">
+                    ✓ Quantities Matched
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowComparisonModal(false);
+                    setHasClosedComparison(true);
+                  }}
+                  className="p-1.5 rounded-lg text-content-muted hover:text-content-primary hover:bg-surface-secondary transition-colors cursor-pointer"
+                  title="Close Comparison"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Summary KPI Strip */}
+            <div className="px-5 py-3 bg-surface-secondary/30 border-b border-divider grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs shrink-0">
+              <div className="p-2.5 rounded-xl bg-surface border border-divider">
+                <span className="text-[10px] font-bold uppercase text-content-secondary block">Pallets</span>
+                <div className="font-mono font-bold text-content-primary mt-0.5">
+                  {finalComparisonSummary.totalCartingPallets} <span className="text-content-muted font-normal">→</span>{' '}
+                  <span className={finalComparisonSummary.totalFinalPallets !== finalComparisonSummary.totalCartingPallets ? 'text-amber-700' : 'text-emerald-700'}>
+                    {finalComparisonSummary.totalFinalPallets} Plts
+                  </span>
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-surface border border-divider">
+                <span className="text-[10px] font-bold uppercase text-content-secondary block">Total Quantity</span>
+                <div className="font-mono font-bold text-content-primary mt-0.5">
+                  {finalComparisonSummary.totalCartingQty} <span className="text-content-muted font-normal">→</span>{' '}
+                  <span className={finalComparisonSummary.totalFinalQty < finalComparisonSummary.totalCartingQty ? 'text-amber-700' : 'text-emerald-700'}>
+                    {finalComparisonSummary.totalFinalQty} Units
+                  </span>
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-surface border border-divider">
+                <span className="text-[10px] font-bold uppercase text-content-secondary block">Total Pallet Wt (Tare)</span>
+                <div className="font-mono font-bold text-content-primary mt-0.5">
+                  {finalComparisonSummary.totalCartingPalletWtKg} <span className="text-content-muted font-normal">→</span>{' '}
+                  <span>{finalComparisonSummary.totalFinalPalletWtKg} kg</span>
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-surface border border-divider">
+                <span className="text-[10px] font-bold uppercase text-content-secondary block">Total Gross Weight</span>
+                <div className="font-mono font-bold text-content-primary mt-0.5">
+                  {finalComparisonSummary.totalCartingGrossKg} <span className="text-content-muted font-normal">→</span>{' '}
+                  <span className={Math.abs(finalComparisonSummary.totalFinalGrossKg - finalComparisonSummary.totalCartingGrossKg) > 0.05 ? 'text-indigo-700' : 'text-emerald-700'}>
+                    {finalComparisonSummary.totalFinalGrossKg} kg
+                  </span>
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-surface border border-divider">
+                <span className="text-[10px] font-bold uppercase text-content-secondary block">Total Net Weight</span>
+                <div className="font-mono font-bold text-content-primary mt-0.5">
+                  {finalComparisonSummary.totalCartingNetKg} <span className="text-content-muted font-normal">→</span>{' '}
+                  <span className={Math.abs(finalComparisonSummary.totalFinalNetKg - finalComparisonSummary.totalCartingNetKg) > 0.05 ? 'text-indigo-700' : 'text-emerald-700'}>
+                    {finalComparisonSummary.totalFinalNetKg} kg
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Clean Comparison Table */}
+            <div className="flex-1 overflow-auto p-4 sm:p-5">
+              <div className="bg-surface border border-divider rounded-xl overflow-hidden shadow-2xs">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs font-mono border-collapse">
+                    <thead className="bg-surface-secondary border-b border-divider text-[10px] uppercase tracking-wider text-content-secondary font-sans">
+                      <tr>
+                        <th className="px-3 py-2.5 text-left border-r border-divider/60 whitespace-nowrap">Pallet No.</th>
+                        <th className="px-3 py-2.5 text-left border-r border-divider/60 whitespace-nowrap">Model Number</th>
+                        <th className="px-3 py-2.5 text-right border-r border-divider/60 whitespace-nowrap">Carting Qty</th>
+                        <th className="px-3 py-2.5 text-right border-r border-divider/60 whitespace-nowrap">Final Qty</th>
+                        <th className="px-3 py-2.5 text-right border-r border-divider/60 whitespace-nowrap">Pallet Wt (Cart / Final)</th>
+                        <th className="px-3 py-2.5 text-right border-r border-divider/60 whitespace-nowrap">Gross Wt (Cart / Final)</th>
+                        <th className="px-3 py-2.5 text-right border-r border-divider/60 whitespace-nowrap">Net Wt (Cart / Final)</th>
+                        <th className="px-3 py-2.5 text-center whitespace-nowrap">Comparison Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-divider/60">
+                      {finalComparisonSummary.rows.map((compRow, rIdx) => {
+                        const isShortfall = compRow.status === 'SHORTFALL';
+                        const isExtra = compRow.status === 'EXTRA';
+                        const isChanged = compRow.status === 'CHANGED';
+                        return (
+                          <tr
+                            key={`${compRow.palletNumber}-${rIdx}`}
+                            className={
+                              isShortfall
+                                ? 'bg-yellow-50/70 hover:bg-yellow-100/60'
+                                : isChanged || isExtra
+                                ? 'bg-indigo-50/40 hover:bg-indigo-50/70'
+                                : 'hover:bg-surface-secondary/40'
+                            }
+                          >
+                            <td className="px-3 py-2 font-bold text-brand-primary border-r border-divider/40 whitespace-nowrap">
+                              PLT #{compRow.palletNumber}
+                            </td>
+                            <td className="px-3 py-2 text-content-primary border-r border-divider/40 whitespace-nowrap">
+                              <span>{compRow.modelNumber}</span>
+                              {compRow.finalModelNumber && compRow.finalModelNumber !== compRow.modelNumber && (
+                                <span className="ml-1.5 text-[10px] text-indigo-700 font-semibold">
+                                  → {compRow.finalModelNumber}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 text-right text-content-secondary border-r border-divider/40 whitespace-nowrap">
+                              {compRow.cartingQty} u
+                            </td>
+                            <td className="px-3 py-2 text-right font-bold border-r border-divider/40 whitespace-nowrap">
+                              <span className={isShortfall ? 'text-amber-800' : 'text-content-primary'}>
+                                {compRow.finalQty} u
+                              </span>
+                              {compRow.qtyDiff !== 0 && (
+                                <span className={`ml-1.5 text-[10px] px-1.5 py-0.5 rounded font-bold ${
+                                  compRow.qtyDiff < 0
+                                    ? 'bg-yellow-200 text-yellow-950 border border-yellow-400'
+                                    : 'bg-blue-100 text-blue-900 border border-blue-300'
+                                }`}>
+                                  {compRow.qtyDiff > 0 ? `+${compRow.qtyDiff}` : compRow.qtyDiff}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 text-right text-content-secondary border-r border-divider/40 whitespace-nowrap">
+                              {compRow.cartingPalletWeightKg} / <strong className="text-content-primary">{compRow.finalPalletWeightKg} kg</strong>
+                            </td>
+                            <td className="px-3 py-2 text-right text-content-secondary border-r border-divider/40 whitespace-nowrap">
+                              {compRow.cartingGrossWeightKg} / <strong className="text-content-primary">{compRow.finalGrossWeightKg} kg</strong>
+                            </td>
+                            <td className="px-3 py-2 text-right text-content-secondary border-r border-divider/40 whitespace-nowrap">
+                              {compRow.cartingNetWeightKg} / <strong className="text-content-primary">{compRow.finalNetWeightKg} kg</strong>
+                            </td>
+                            <td className="px-3 py-2 text-center whitespace-nowrap font-sans">
+                              {isShortfall ? (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-yellow-200 border border-yellow-400 text-yellow-950">
+                                  Shortfall (-{compRow.missingQty} u)
+                                </span>
+                              ) : isExtra ? (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 border border-blue-300 text-blue-900">
+                                  Extra (+{compRow.qtyDiff} u)
+                                </span>
+                              ) : isChanged ? (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 border border-indigo-300 text-indigo-900">
+                                  Weight / Model Changed
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 border border-emerald-300 text-emerald-900">
+                                  Matched
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot className="bg-surface-secondary border-t-2 border-divider font-bold text-content-primary">
+                      <tr>
+                        <td className="px-3 py-2.5 border-r border-divider/60 font-sans">TOTALS</td>
+                        <td className="px-3 py-2.5 border-r border-divider/60 text-content-secondary text-[11px] font-sans">
+                          {finalComparisonSummary.totalCartingPallets} Carting / {finalComparisonSummary.totalFinalPallets} Final
+                        </td>
+                        <td className="px-3 py-2.5 text-right border-r border-divider/60">
+                          {finalComparisonSummary.totalCartingQty} u
+                        </td>
+                        <td className="px-3 py-2.5 text-right border-r border-divider/60">
+                          {finalComparisonSummary.totalFinalQty} u
+                        </td>
+                        <td className="px-3 py-2.5 text-right border-r border-divider/60 whitespace-nowrap">
+                          {finalComparisonSummary.totalCartingPalletWtKg} / {finalComparisonSummary.totalFinalPalletWtKg} kg
+                        </td>
+                        <td className="px-3 py-2.5 text-right border-r border-divider/60 whitespace-nowrap">
+                          {finalComparisonSummary.totalCartingGrossKg} / {finalComparisonSummary.totalFinalGrossKg} kg
+                        </td>
+                        <td className="px-3 py-2.5 text-right border-r border-divider/60 whitespace-nowrap">
+                          {finalComparisonSummary.totalCartingNetKg} / {finalComparisonSummary.totalFinalNetKg} kg
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-sans">
+                          {finalComparisonSummary.totalMissingQty > 0 ? (
+                            <span className="text-xs font-bold text-amber-800">
+                              {finalComparisonSummary.missingPalletNumbers.length} Pallets Missing Qty
+                            </span>
+                          ) : (
+                            <span className="text-xs font-bold text-emerald-700">100% Reconciled</span>
+                          )}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="px-5 py-3.5 border-t border-divider bg-surface-secondary/40 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <p className="text-xs text-content-secondary">
+                {finalComparisonSummary.totalMissingQty > 0
+                  ? 'Closing this comparison highlights affected rows with a yellow Shortfall pill next to Receipt Status so you can manually mark Shortfall before saving.'
+                  : 'All quantities between Carting Invoice and Final Invoice match. Close comparison and Save & Update Inward to mark Ready to Dispatch.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowComparisonModal(false);
+                  setHasClosedComparison(true);
+                }}
+                className="px-5 py-2 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+              >
+                Close Comparison
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -51,6 +51,7 @@ import { WorkspacePage } from './components/WorkspacePage.tsx';
 import { FilesPage } from './components/FilesPage.tsx';
 import { FormatAdderPage } from './components/FormatAdderPage.tsx';
 import { WarehouseInventoryHub } from './components/WarehouseInventoryHub.tsx';
+import { DocumentVaultPage } from './components/DocumentVaultPage.tsx';
 import { syncStage2FieldsToLedger } from './utils/inventoryStore.ts';
 
 export function App(): React.JSX.Element {
@@ -465,6 +466,7 @@ export function App(): React.JSX.Element {
                 onOpenApiKeyModal={() => setShowKeyModal(true)}
                 hasCustomKey={Boolean(customApiKey.trim())}
                 onOpenInventory={() => setActivePage('inventory')}
+                onOpenDocs={() => setActivePage('docs')}
                 onPrintPdf={handlePrintPdf}
                 onDownloadDocx={handleDownloadDocx}
                 onDownloadHtml={handleDownloadHtml}
@@ -479,7 +481,14 @@ export function App(): React.JSX.Element {
           <WarehouseInventoryHub
             onLoadShipmentIntoWorkspace={handleLoadShipmentFromWarehouse}
             onNavigateToWorkspace={() => setActivePage('workspace')}
+            onOpenDocs={() => setActivePage('docs')}
             activeShipmentJson={shipmentJson}
+          />
+        )}
+
+        {activePage === 'docs' && (
+          <DocumentVaultPage
+            onNavigatePage={setActivePage}
           />
         )}
 

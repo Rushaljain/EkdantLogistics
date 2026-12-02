@@ -8,6 +8,11 @@ import Docxtemplater from 'docxtemplater';
 import type { ExtractedShipmentJSON, FormatSchemaJSON, MappedManifestField } from '../types/index.ts';
 import { groupManifestFieldsBySection, deduplicateMultiLineText, deduplicateTokens } from './manifestMatcher.ts';
 import {
+  normalizeShippingMarksWithPalletRanges,
+  buildStandardDgCargoDescription,
+  sanitizeDgCargoOverride
+} from './manifestKeywordReference.ts';
+import {
   type DgTemplateId,
   DG_TEMPLATE_DEFINITIONS,
   buildTemplateCargoBlock,
@@ -799,11 +804,11 @@ function generateBlManifestHtml(
     shipment.placeOfDelivery || shipment.finalDestination || shipment.portOfDischarge || '';
 
   const rawMarks = val((id, lbl) => id.includes('shipping_marks') || lbl.includes('marks & nos') || lbl.includes('marks and numbers')) || shipment.shippingMarks || '';
-  let marksAndNumbers = deduplicateMultiLineText(rawMarks);
-  const cName = (shipment.consigneeName || '').trim();
-  if (cName) {
-    marksAndNumbers = marksAndNumbers.split('\n').filter(l => l.trim().toLowerCase() !== cName.toLowerCase()).join('\n');
-  }
+  const marksAndNumbers = normalizeShippingMarksWithPalletRanges(
+    deduplicateMultiLineText(rawMarks),
+    shipment.pallets,
+    shipment.consigneeName
+  );
   const rawCargoDesc = val((id, lbl) => id.includes('cargo_description') || lbl.includes('description of goods') || lbl.includes('particulars')) || buildStandardBlCargoDescription(shipment);
   const cargoDesc = deduplicateMultiLineText(rawCargoDesc);
 
@@ -1244,7 +1249,7 @@ export async function generatePopulatedDocxBlob(
     const innerCount = shipment.innerPackageCount || shipment.totalBoxes || shipment.totalPackages || 0;
     const unNo = (shipment.unNumber && shipment.unNumber.trim()) ? shipment.unNumber.trim() : '2794';
     const psn = shipment.properShippingName || 'BATTERIES, WET, FILLED WITH ACID';
-    const techName = shipment.productDescription || 'LEAD ACID STORAGE BATTERIES';
+    const techName = cleanTechnicalName(shipment.productDescription);
     const imoClass = shipment.imoClass || '8';
     const pg = shipment.packingGroup || 'III';
     const ems = shipment.emsNumber || 'F-A, S-B';
@@ -1323,24 +1328,9 @@ export async function generatePopulatedDocxBlob(
       ? defaultDeclarant
       : rawDecl;
 
-    const generatedCargo = buildTemplateCargoBlock(tmplId, shipment);
+    const generatedCargo = buildStandardDgCargoDescription(shipment);
     const rawMarks = val('box_14_shipping_marks', '');
-    let cargoBlock = generatedCargo;
-    if (tmplId === 'VSTAR_DG' || tmplId === 'COMMON_DG' || tmplId === 'DIAMOND_MARITIME_DG' || tmplId === 'MSC_LINE_DG' || tmplId === 'ONE_LINE_DG') {
-      cargoBlock = generatedCargo;
-    } else if (rawMarks) {
-      if (/un\s*(?:no|number)|proper\s*shipping|class\s*8|imdg\s*code/i.test(rawMarks)) {
-        cargoBlock = rawMarks;
-      } else {
-        // Filter out pallet info from shipping marks so pallet ranges are not duplicated in description of goods
-        const cleanRawMarks = rawMarks
-          .split('\n')
-          .filter((line) => !/^(?:PALLET\s*NOS?|PALLET\s*NO|PALLETS?|\d+\s*TO\s*\d+)/i.test(line.trim()))
-          .join('\n')
-          .trim();
-        cargoBlock = cleanRawMarks ? `${cleanRawMarks}\n\n${generatedCargo}` : generatedCargo;
-      }
-    }
+    const cargoBlock = sanitizeDgCargoOverride(rawMarks, generatedCargo);
 
 
 
@@ -1484,11 +1474,11 @@ export async function generatePopulatedBlDocxBlob(
       (id, lbl) => id.includes('shipping_marks') || lbl.includes('marks & nos') || lbl.includes('marks and numbers'),
       shipment.shippingMarks || ''
     );
-    let marksAndNumbers = deduplicateMultiLineText(rawMarks);
-    const rawConsigneeName = (shipment.consigneeName || '').trim();
-    if (rawConsigneeName) {
-      marksAndNumbers = marksAndNumbers.split('\n').filter(l => l.trim().toLowerCase() !== rawConsigneeName.toLowerCase()).join('\n');
-    }
+    const marksAndNumbers = normalizeShippingMarksWithPalletRanges(
+      deduplicateMultiLineText(rawMarks),
+      shipment.pallets,
+      shipment.consigneeName
+    );
     const rawCargoDesc = val(
       (id, lbl) => id.includes('cargo_description') || lbl.includes('description of goods') || lbl.includes('particulars'),
       buildStandardBlCargoDescription(shipment)
@@ -1707,7 +1697,7 @@ export async function exportManifestToDocx(
         const innerCount = shipment.innerPackageCount || shipment.totalBoxes || shipment.totalPackages || 0;
         const unNo = (shipment.unNumber && shipment.unNumber.trim()) ? shipment.unNumber.trim() : '2794';
         const psn = shipment.properShippingName || 'BATTERIES, WET, FILLED WITH ACID';
-        const techName = shipment.productDescription || 'LEAD ACID STORAGE BATTERIES';
+        const techName = cleanTechnicalName(shipment.productDescription);
         const imoClass = shipment.imoClass || '8';
         const pg = shipment.packingGroup || 'III';
         const ems = shipment.emsNumber || 'F-A, S-B';
@@ -1956,11 +1946,11 @@ export async function exportManifestToDocx(
       shipment.placeOfDelivery || shipment.finalDestination || shipment.portOfDischarge || '';
 
     const rawMarks = val((id, lbl) => id.includes('shipping_marks') || lbl.includes('marks & nos') || lbl.includes('marks and numbers')) || shipment.shippingMarks || '';
-    let marksAndNumbers = deduplicateMultiLineText(rawMarks);
-    const cName = (shipment.consigneeName || '').trim();
-    if (cName) {
-      marksAndNumbers = marksAndNumbers.split('\n').filter(l => l.trim().toLowerCase() !== cName.toLowerCase()).join('\n');
-    }
+    const marksAndNumbers = normalizeShippingMarksWithPalletRanges(
+      deduplicateMultiLineText(rawMarks),
+      shipment.pallets,
+      shipment.consigneeName
+    );
     const rawCargoDesc = val((id, lbl) => id.includes('cargo_description') || lbl.includes('description of goods') || lbl.includes('particulars')) || buildStandardBlCargoDescription(shipment);
     const cargoDesc = deduplicateMultiLineText(rawCargoDesc);
 

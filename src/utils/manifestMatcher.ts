@@ -6,7 +6,7 @@ import { cleanTechnicalName } from './dgTemplates.ts';
 import {
   resolveFieldValueByKeywords,
   buildCombinedDgCargoBlock,
-  synthesizePalletRanges,
+  normalizeShippingMarksWithPalletRanges,
   normalizeShipmentState,
   IMDG_UN_LOOKUP
 } from './manifestKeywordReference.ts';
@@ -302,20 +302,20 @@ export function buildMappedManifest(
     const hasSeparateUnField = format.fields.some(
       f => f.fieldId !== field.fieldId && (f.mappedShipmentKey === 'unNumber' || f.fieldId.toLowerCase().includes('un_number'))
     );
-    const hasSeparateMarksField = format.fields.some(
-      f => f.fieldId !== field.fieldId && f.mappedShipmentKey === 'shippingMarks'
-    );
 
     const isPureShippingMarksField =
-      field.mappedShipmentKey === 'shippingMarks' ||
-      fieldIdLower === 'box_14_shipping_marks' ||
-      fieldIdLower === 'shipping_marks' ||
-      (labelLower.includes('shipping marks') && !labelLower.includes('description of goods'));
+      format.documentType !== 'DG' && (
+        field.mappedShipmentKey === 'shippingMarks' ||
+        fieldIdLower === 'box_14_shipping_marks' ||
+        fieldIdLower === 'shipping_marks' ||
+        (labelLower.includes('shipping marks') && !labelLower.includes('description of goods'))
+      );
 
     const isCombinedDgCargoBox =
       format.documentType === 'DG' &&
       !isPureShippingMarksField &&
       (
+        fieldIdLower === 'box_14_shipping_marks' ||
         fieldIdLower.includes('box_14_cargo') ||
         fieldIdLower.includes('combined_cargo') ||
         (labelLower.includes('number and kind of packages') && labelLower.includes('description of goods')) ||
@@ -326,8 +326,7 @@ export function buildMappedManifest(
     if (isPureShippingMarksField && customOverrides[field.fieldId] === undefined) {
       resolvedValue = deduplicateMultiLineText(shipment.shippingMarks || '');
     } else if (isCombinedDgCargoBox && customOverrides[field.fieldId] === undefined) {
-      const includeMarks = !hasSeparateMarksField || labelLower.includes('shipping marks') || labelLower.includes('marks & nos');
-      resolvedValue = deduplicateMultiLineText(buildCombinedDgCargoBlock(shipment, includeMarks));
+      resolvedValue = deduplicateMultiLineText(buildCombinedDgCargoBlock(shipment, false));
     }
 
     // 8. Strict Proper Shipping Name field (Box 15b): strictly official IMDG PSN, never the long commercial description
@@ -448,25 +447,12 @@ export function buildMappedManifest(
       labelLower.includes('marks and numbers');
 
     if (isMarksField) {
-      if (format.documentType === 'BL') {
-        const cName = (shipment.consigneeName || '').trim();
-        if (cName) {
-          const lines = resolvedValue.split('\n').filter(l => l.trim().toLowerCase() !== cName.toLowerCase());
-          resolvedValue = lines.join('\n');
-        }
-      }
-      if (shipment.pallets && shipment.pallets.length > 0) {
-        const palletRanges = synthesizePalletRanges(shipment.pallets);
-        if (palletRanges.length > 0) {
-          const firstRange = palletRanges[0];
-          if (!resolvedValue.includes(firstRange)) {
-            resolvedValue = resolvedValue.replace(/(?:\r?\n)?PALLET\s*NOS?:\s*[^\r\n]*/gi, '').trim();
-            const palletStr = `PALLET NOS: ${palletRanges.join(', ')}`;
-            resolvedValue = resolvedValue.trim() ? `${resolvedValue.trim()}\n${palletStr}` : palletStr;
-          }
-        }
-        resolvedValue = deduplicateMultiLineText(resolvedValue);
-      }
+      resolvedValue = normalizeShippingMarksWithPalletRanges(
+        resolvedValue,
+        shipment.pallets,
+        format.documentType === 'BL' ? shipment.consigneeName : undefined
+      );
+      resolvedValue = deduplicateMultiLineText(resolvedValue);
     }
 
     // BL Freight Box: keep blank as freight terms are already stated in Description of Goods
@@ -615,8 +601,8 @@ export function buildMappedManifest(
             resolvedValue = String(shipment.innerPackageCount);
           }
         } else {
-          // Fallback 1: shipment.shippingMarks
-          if (shipment.shippingMarks && shipment.shippingMarks.trim()) {
+          // Fallback 1: shipment.shippingMarks (never inject into DG formats — only Cargo Description belongs there)
+          if (format.documentType !== 'DG' && shipment.shippingMarks && shipment.shippingMarks.trim()) {
             resolvedValue = shipment.shippingMarks.trim();
           }
           // Fallback 2: combine shipment.productDescription + packaging counts

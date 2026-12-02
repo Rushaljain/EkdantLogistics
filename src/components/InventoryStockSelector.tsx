@@ -96,21 +96,19 @@ export function InventoryStockSelector({
     });
   }, [entries, selectedCustomer, statusFilter, searchQuery]);
 
-  // Toggle entire invoice selection
+  // Toggle entire invoice selection (strictly IN_WAREHOUSE pallets with landed units > 0)
   const handleToggleInvoice = (entry: CFSLedgerEntry) => {
+    const availableUnits = (entry.pallets || []).filter(
+      (p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0
+    );
+    if (availableUnits.length === 0) return;
+
     setSelectedInvoices((prev) => {
       const next = new Map(prev);
       if (next.has(entry.id)) {
         next.delete(entry.id);
       } else {
-        // Default to all available IN_WAREHOUSE pallets for this invoice
-        const availableUnits = (entry.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE');
-        const palletSet = new Set(
-          availableUnits.length > 0
-            ? availableUnits.map((p) => p.id)
-            : (entry.pallets || []).map((p) => p.id)
-        );
-        next.set(entry.id, palletSet);
+        next.set(entry.id, new Set(availableUnits.map((p) => p.id)));
       }
       return next;
     });
@@ -148,19 +146,15 @@ export function InventoryStockSelector({
       const entry = entries.find((e) => e.id === entryId);
       if (!entry) return;
 
-      const units = (entry.pallets || []).filter((p) => palletIdSet.has(p.id));
+      const units = (entry.pallets || []).filter(
+        (p) => palletIdSet.has(p.id) && p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0
+      );
       if (units.length > 0) {
         palletCount += units.length;
         units.forEach((u) => {
-          batteryCount += u.receivedBatteries || u.invoicedBatteries || 0;
+          batteryCount += u.receivedBatteries ?? u.invoicedBatteries ?? 0;
           grossKg += u.grossWeightKg || 0;
         });
-      } else {
-        palletCount += entry.balancePallets;
-        batteryCount += entry.balanceBatteries;
-        if (entry.invoicedPallets > 0) {
-          grossKg += Math.round((entry.invoicedGrossWeightKg / entry.invoicedPallets) * entry.balancePallets);
-        }
       }
     });
 
@@ -311,7 +305,7 @@ export function InventoryStockSelector({
             const isExpanded = expandedInvoiceIds.has(entry.id);
             const selectedPalletIds = selectedInvoices.get(entry.id) || new Set<string>();
 
-            const availableUnits = (entry.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE');
+            const availableUnits = (entry.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0);
             const isPendingGateIn = (entry.actualReceivedPallets || 0) < entry.invoicedPallets;
 
             return (
@@ -328,9 +322,20 @@ export function InventoryStockSelector({
                   <div className="flex items-center space-x-3">
                     <input
                       type="checkbox"
+                      disabled={availableUnits.length === 0 || !entry.finalInvoiceUploaded}
                       checked={isSelected}
-                      onChange={() => handleToggleInvoice(entry)}
-                      className="w-4 h-4 rounded border-divider text-brand-primary focus:ring-brand-primary cursor-pointer"
+                      onChange={() => {
+                        if (!entry.finalInvoiceUploaded) return;
+                        handleToggleInvoice(entry);
+                      }}
+                      title={
+                        !entry.finalInvoiceUploaded
+                          ? 'Upload Final Invoice in Warehouse Hub before dispatching'
+                          : availableUnits.length === 0
+                          ? 'No arrived floor pallets ready to dispatch'
+                          : 'Select arrived floor pallets in this invoice'
+                      }
+                      className="w-4 h-4 rounded border-divider text-brand-primary focus:ring-brand-primary cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     />
 
                     <div>
@@ -369,14 +374,20 @@ export function InventoryStockSelector({
 
                     <span
                       className={`px-2 py-1 rounded-lg text-[10px] font-bold font-mono uppercase tracking-wider border ${
-                        entry.balancePallets > 0
+                        !entry.finalInvoiceUploaded && entry.balancePallets > 0
+                          ? 'bg-orange-100 text-orange-900 border-orange-300'
+                          : entry.balancePallets > 0
                           ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                           : isPendingGateIn
                           ? 'bg-amber-50 text-amber-800 border-amber-200'
                           : 'bg-slate-100 text-slate-700 border-slate-200'
                       }`}
                     >
-                      {entry.balancePallets > 0 ? 'In Warehouse' : 'Pending Gate-In'}
+                      {!entry.finalInvoiceUploaded && entry.balancePallets > 0
+                        ? 'Final Invoice Req.'
+                        : entry.balancePallets > 0
+                        ? 'In Warehouse'
+                        : 'Pending Gate-In'}
                     </span>
 
                     {/* Pallets Drawer Toggle */}
@@ -409,19 +420,24 @@ export function InventoryStockSelector({
                       {(entry.pallets || []).map((p) => {
                         const isPalletSelected = isSelected && selectedPalletIds.has(p.id);
                         const isStuffed = p.status === 'STUFFED_DISPATCHED';
+                        const isPending = p.status === 'PENDING_GATE_IN' || p.receiptStatus === 'NOT_RECEIVED' || (p.receivedBatteries ?? 0) <= 0;
+                        const isPartial = !isPending && ((p.pendingUnits || 0) > 0 || p.receiptStatus === 'PARTIALLY_RECEIVED');
+                        const displayUnits = p.receivedBatteries ?? 0;
                         const displayPalletNum = String(p.palletNumber || '').replace(/^PLT\s*#?/i, '').replace(/^#/, '');
 
                         return (
                           <div
                             key={p.id}
                             onClick={() => {
-                              if (!isStuffed) {
+                              if (!isStuffed && !isPending) {
                                 handleTogglePallet(entry.id, p.id);
                               }
                             }}
                             className={`p-2.5 rounded-lg border text-xs transition-all flex flex-col justify-between ${
                               isStuffed
                                 ? 'bg-slate-100 text-content-muted border-slate-200 cursor-not-allowed opacity-60'
+                                : isPending
+                                ? 'bg-amber-50/40 text-amber-900 border-amber-200 cursor-not-allowed opacity-70'
                                 : isPalletSelected
                                 ? 'bg-brand-primary-soft border-brand-primary ring-1 ring-brand-primary cursor-pointer shadow-xs'
                                 : 'bg-surface border-divider hover:border-brand-primary cursor-pointer'
@@ -442,11 +458,15 @@ export function InventoryStockSelector({
                               <div className="flex items-center space-x-1 text-content-secondary">
                                 <span>Qty:</span>
                                 <strong className="text-content-primary font-bold">
-                                  {p.receivedBatteries || p.invoicedBatteries} Units
+                                  {isPending
+                                    ? `0 / ${p.invoicedBatteries || 0} Units`
+                                    : isPartial
+                                    ? `${displayUnits} / ${p.invoicedBatteries || displayUnits} Units`
+                                    : `${displayUnits} Units`}
                                 </strong>
                               </div>
                               <div className="text-[10px] text-content-muted font-medium text-right">
-                                {isStuffed ? 'Shipped' : `${p.grossWeightKg}kg`}
+                                {isStuffed ? 'Shipped' : isPending ? 'Pending' : `${p.grossWeightKg}kg`}
                               </div>
                             </div>
                           </div>

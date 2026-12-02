@@ -8,7 +8,7 @@ import {
   ShieldCheck
 } from 'lucide-react';
 
-export type PageId = 'workspace' | 'inventory' | 'files' | 'formats';
+export type PageId = 'workspace' | 'inventory' | 'docs' | 'files' | 'formats';
 
 interface NavigationSidebarProps {
   activePage: PageId;

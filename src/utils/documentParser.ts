@@ -22,6 +22,13 @@ export interface ParseResult {
   warnings: string[];
 }
 
+export interface MultiInvoiceParseResult {
+  invoices: ExtractedShipmentJSON[];
+  filterResults: PreFilterResult[];
+  logs: string[];
+  warnings: string[];
+}
+
 const SYSTEM_PROMPT = `
 You are the Ekdant Logistics Universal Extraction Engine.
 Extract shipping, commercial, dangerous goods, and packaging data from the provided document(s) into strict, verified JSON conforming to the ExtractedShipmentJSON schema.
@@ -107,32 +114,29 @@ export async function fileToBase64(file: File): Promise<string> {
   throw new Error('Base64 encoding not supported in current environment');
 }
 
-/**
- * Executes pure AI multimodal extraction via Gemini API.
- * Never silently fails: throws explicit errors on missing key, non-200 HTTP responses, or invalid JSON.
- */
-export async function parseDocumentsToJSON(
-  files: File[],
-  mode: UploadMode,
-  apiKeyOverride?: string,
-  onProgress?: (progress: ParseSessionProgress) => void
-): Promise<ParseResult> {
-  const logs: string[] = [];
-  const filterResults: PreFilterResult[] = [];
-  const warnings: string[] = [];
-
+function resolveGeminiApiKey(apiKeyOverride?: string): string {
   const globalProc = (globalThis as unknown as { process?: { env?: Record<string, string> } }).process;
   const envKey = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY) ||
                  globalProc?.env?.VITE_GEMINI_API_KEY ||
                  '';
   const apiKey = (apiKeyOverride || envKey).trim();
-
   if (!apiKey) {
     throw new Error(
       'Missing Gemini API Key. Please configure VITE_GEMINI_API_KEY in your environment or enter a Custom API Key using the "Custom Key" button in the header.'
     );
   }
+  return apiKey;
+}
 
+async function prepareMultimodalPayload(
+  files: File[],
+  logs: string[],
+  filterResults: PreFilterResult[],
+  onProgress?: (progress: ParseSessionProgress) => void
+): Promise<{
+  multimodalParts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }>;
+  refInjectionBlock: string;
+}> {
   onProgress?.({
     stage: 'reading',
     message: `Reading ${files.length} uploaded files...`,
@@ -142,7 +146,6 @@ export async function parseDocumentsToJSON(
     percent: 5
   });
 
-  // Step 1: Prepare multimodal payload with explicit file boundary annotations
   const multimodalParts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }> = [];
 
   for (let i = 0; i < files.length; i++) {
@@ -166,9 +169,9 @@ export async function parseDocumentsToJSON(
       logs.push(...filterRes.filterLog.map(l => `[${file.name}] ${l}`));
 
       if (filterRes.combinedText) {
-        multimodalParts.push({ text: `--- START OF SPREADSHEET FILE: ${file.name} ---` });
+        multimodalParts.push({ text: `--- START OF SPREADSHEET FILE (${i + 1}/${files.length}): ${file.name} ---` });
         multimodalParts.push({ text: filterRes.combinedText });
-        multimodalParts.push({ text: `--- END OF SPREADSHEET FILE: ${file.name} ---` });
+        multimodalParts.push({ text: `--- END OF SPREADSHEET FILE (${i + 1}/${files.length}): ${file.name} ---` });
       }
     } else if (ext === 'pdf') {
       onProgress?.({
@@ -181,18 +184,18 @@ export async function parseDocumentsToJSON(
       });
 
       const base64Data = await fileToBase64(file);
-      multimodalParts.push({ text: `--- START OF UPLOADED PDF FILE: ${file.name} ---` });
+      multimodalParts.push({ text: `--- START OF UPLOADED PDF FILE (${i + 1}/${files.length}): ${file.name} ---` });
       multimodalParts.push({
         inlineData: {
           mimeType: 'application/pdf',
           data: base64Data
         }
       });
-      multimodalParts.push({ text: `--- END OF UPLOADED PDF FILE: ${file.name} ---` });
+      multimodalParts.push({ text: `--- END OF UPLOADED PDF FILE (${i + 1}/${files.length}): ${file.name} ---` });
       logs.push(`[${file.name}] Attached visual PDF layout`);
     } else {
       const text = await file.text();
-      multimodalParts.push({ text: `--- START OF DOCUMENT: ${file.name} ---\n${text}\n--- END OF DOCUMENT: ${file.name} ---` });
+      multimodalParts.push({ text: `--- START OF DOCUMENT (${i + 1}/${files.length}): ${file.name} ---\n${text}\n--- END OF DOCUMENT (${i + 1}/${files.length}): ${file.name} ---` });
       logs.push(`[${file.name}] Attached text file`);
     }
   }
@@ -201,21 +204,6 @@ export async function parseDocumentsToJSON(
     throw new Error('No valid content could be extracted from the uploaded files.');
   }
 
-  // Step 2: Invoke Gemini Multimodal API
-  onProgress?.({
-    stage: 'ai_extracting',
-    message: `Executing Gemini Multimodal Structured Extraction (${mode})...`,
-    processedFiles: files.length,
-    totalFiles: files.length,
-    filterLogs: logs,
-    percent: 35
-  });
-
-  const modeInstruction = mode === 'SINGLE_INVOICE'
-    ? 'Upload Mode is SINGLE_INVOICE. All provided files belong to 1 single shipment. Merge commercial invoice, packing list, and companion sheets into one combined shipment JSON.'
-    : 'Upload Mode is BATCH_UPLOAD. The provided files may contain companion documents for the same shipment (e.g. Commercial Invoice + Packing List) OR multiple distinct commercial invoices. If files share the same invoice number or represent an Invoice + Packing List pair for the same job, MERGE their commercial details and pallet packing tables into that single invoice. If documents contain multiple distinct commercial invoice numbers, extract all distinct invoice numbers and map each pallet to its respective invoice.';
-
-  // Collect all deterministic batch references from spreadsheet pre-filters
   const allExtractedRefs: string[] = [];
   filterResults.forEach(fr => {
     if (fr.extractedReferences && fr.extractedReferences.length > 0) {
@@ -231,8 +219,238 @@ export async function parseDocumentsToJSON(
     ? `\n\n[DETERMINISTIC BATCH REFERENCES]:\nThe following purchase order / export references were identified across the batch sheets: ${allExtractedRefs.join(', ')}.\nEnsure all distinct buyer's order or exporter references are captured in "shipperReference" (joined by comma/space).`
     : '';
 
-  const userPrompt = `${modeInstruction}${refInjectionBlock}\n\nReturn strict JSON adhering to the ExtractedShipmentJSON schema with all fields populated strictly as stated in the documents. If a field is not found in the documents, return "" for string or 0 for number.`;
+  return { multimodalParts, refInjectionBlock };
+}
 
+interface DetectedSpreadsheetInvoice {
+  normKey: string;
+  invoiceNo: string;
+  invoiceDate: string;
+  hasCommercialInvoice: boolean;
+  hasPackingList: boolean;
+  sourceFiles: string[];
+  invoiceGridText?: string;
+}
+
+const normInvCode = (val?: string): string =>
+  String(val || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+
+function scanSpreadsheetInvoices(filterResults: PreFilterResult[]): DetectedSpreadsheetInvoice[] {
+  const byNorm = new Map<string, DetectedSpreadsheetInvoice>();
+
+  for (const fr of filterResults) {
+    for (const sheet of fr.sheets) {
+      if (!sheet.isKept || !sheet.cleanGridText) continue;
+      const text = sheet.cleanGridText;
+
+      const isPackingList =
+        /\bPACKING\s+LIST\b/i.test(text) ||
+        (/\bPALLET\s*NOS?\b/i.test(text) && /\b(?:NT|NET)\.?\s*(?:WT|WEIGHT)\b/i.test(text));
+      const isCommercialInvoice = /\b(?:CUSTOM|COMMERCIAL|TAX|EXPORT)\s+INVOICE\b/i.test(text);
+
+      // Extract explicit invoice number + date occurrences in sheet header / invoice lines
+      // Exclude DFIA / File Number / License / Order references (e.g. "File Number:02/DA/076/00033AM24 Dated 13.09.2023")
+      const matches: Array<{ invNo: string; invDate: string }> = [];
+      const lines = text.split('\n');
+      const dtdRegex = /\b([A-Z]{2,6}(?:[-/][A-Z0-9]{2,})?\d{4,}[A-Z0-9-]*)\s+(?:DTD|DT|DATED)\s*[:.]?\s*(\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\b/gi;
+
+      for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+        const line = lines[lineIdx];
+        if (/\b(?:DFIA|FILE\s*(?:NO|NUMBER)|LICEN[CS]E|SHIPPING\s*BILL|ADVANCE\s*AUTH)\b/i.test(line)) {
+          continue;
+        }
+        let m: RegExpExecArray | null;
+        dtdRegex.lastIndex = 0;
+        while ((m = dtdRegex.exec(line)) !== null) {
+          const candidate = m[1].toUpperCase();
+          // Skip multi-slash license paths or digits preceded by '/' on the line (e.g. 02/DA/076/00033AM24)
+          const charBefore = m.index > 0 ? line[m.index - 1] : ' ';
+          if (charBefore === '/' || candidate.includes('/')) continue;
+          matches.push({ invNo: candidate, invDate: m[2] });
+        }
+      }
+
+      if (matches.length === 0 && (isCommercialInvoice || isPackingList)) {
+        for (let i = 0; i < lines.length; i++) {
+          if (/Invoice\s*No/i.test(lines[i])) {
+            const windowText = lines.slice(i, i + 3).join(' ');
+            const invOnly = windowText.match(/\b([A-Z]{2,6}\d{4,}[A-Z0-9]*)\b/);
+            if (invOnly) {
+              const dateOnly = windowText.match(/\b(\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\b/);
+              matches.push({
+                invNo: invOnly[1].toUpperCase(),
+                invDate: dateOnly ? dateOnly[1] : ''
+              });
+              break;
+            }
+          }
+        }
+      }
+
+      for (const hit of matches) {
+        const key = normInvCode(hit.invNo);
+        if (!key) continue;
+        const existing = byNorm.get(key);
+        if (existing) {
+          existing.hasCommercialInvoice = existing.hasCommercialInvoice || isCommercialInvoice;
+          existing.hasPackingList = existing.hasPackingList || isPackingList;
+          if (!existing.invoiceDate && hit.invDate) existing.invoiceDate = hit.invDate;
+          if (!existing.sourceFiles.includes(fr.fileName)) existing.sourceFiles.push(fr.fileName);
+          if (isCommercialInvoice && !existing.invoiceGridText) {
+            existing.invoiceGridText = text;
+          }
+        } else {
+          byNorm.set(key, {
+            normKey: key,
+            invoiceNo: hit.invNo,
+            invoiceDate: hit.invDate,
+            hasCommercialInvoice: isCommercialInvoice,
+            hasPackingList: isPackingList,
+            sourceFiles: [fr.fileName],
+            invoiceGridText: isCommercialInvoice ? text : undefined
+          });
+        }
+      }
+    }
+  }
+
+  return Array.from(byNorm.values());
+}
+
+function buildFallbackInvoiceFromGrid(detected: DetectedSpreadsheetInvoice): ExtractedShipmentJSON {
+  const raw: Record<string, any> = {
+    invoiceNumbers: [detected.invoiceNo],
+    invoiceDates: detected.invoiceDate ? [detected.invoiceDate] : [],
+    pallets: []
+  };
+
+  const gridText = detected.invoiceGridText || '';
+  if (gridText) {
+    const lines = gridText.split('\n');
+    const parsedRows = lines.map((line) => {
+      const cells: Array<{ col: string; val: string }> = [];
+      const cellRegex = /\[Col\s+([A-Z]+)\]:\s*([^|]*?)(?=\s*\|\s*\[Col\s+|$)/g;
+      let cm: RegExpExecArray | null;
+      while ((cm = cellRegex.exec(line)) !== null) {
+        cells.push({ col: cm[1], val: cm[2].trim() });
+      }
+      return cells;
+    });
+
+    for (let r = 0; r < parsedRows.length; r++) {
+      const row = parsedRows[r];
+      const nextRow = parsedRows[r + 1] || [];
+
+      for (const cell of row) {
+        if (/^Exporter\b/i.test(cell.val) && nextRow.length > 0 && !raw.shipperName) {
+          const sameCol = nextRow.find((c) => c.col === cell.col) || nextRow[0];
+          if (sameCol) raw.shipperName = sameCol.val;
+        }
+        if (/^Consignee\b/i.test(cell.val) && nextRow.length > 0 && !raw.consigneeName) {
+          const sameCol = nextRow.find((c) => c.col === cell.col) || nextRow[0];
+          if (sameCol) {
+            raw.consigneeName = sameCol.val;
+            const addrLines: string[] = [];
+            for (let ar = r + 2; ar < Math.min(r + 8, parsedRows.length); ar++) {
+              const addrCell = parsedRows[ar].find((c) => c.col === sameCol.col);
+              if (!addrCell || !addrCell.val || /^Notify Party/i.test(addrCell.val)) break;
+              addrLines.push(addrCell.val);
+            }
+            if (addrLines.length > 0) raw.consigneeAddress = addrLines.join('\n');
+          }
+        }
+        if (/Port of Discharge/i.test(cell.val) && nextRow.length > 0 && !raw.portOfDischarge) {
+          const sameCol = nextRow.find((c) => c.col === cell.col);
+          if (sameCol) raw.portOfDischarge = sameCol.val;
+        }
+        if (/GROSS\s+WEIGHT/i.test(cell.val)) {
+          const numCell = row.find((c) => c.col !== cell.col && /^[\d,.]+$/.test(c.val));
+          const val = numCell ? parseFloat(numCell.val.replace(/,/g, '')) : 0;
+          if (!isNaN(val) && val > 0) raw.grossWeightKg = val;
+        }
+        if (/NET\s+WEIGHT/i.test(cell.val)) {
+          const numCell = row.find((c) => c.col !== cell.col && /^[\d,.]+$/.test(c.val));
+          const val = numCell ? parseFloat(numCell.val.replace(/,/g, '')) : 0;
+          if (!isNaN(val) && val > 0) raw.netWeightKg = val;
+        }
+      }
+    }
+
+    // Total pallets: look for number right before "PALLETS" across consecutive rows or same text
+    const inlinePallets = gridText.match(/\b(\d+)\s+PALLETS?\b/i);
+    if (inlinePallets) {
+      raw.totalPallets = parseInt(inlinePallets[1], 10) || 0;
+    } else {
+      for (let r = 0; r < parsedRows.length - 1; r++) {
+        const pltLabel = parsedRows[r + 1].find((c) => /^PALLETS?$/i.test(c.val));
+        if (pltLabel) {
+          const prevCell = parsedRows[r].find((c) => c.col === pltLabel.col && /^\d+$/.test(c.val));
+          if (prevCell) {
+            raw.totalPallets = parseInt(prevCell.val, 10) || 0;
+            break;
+          }
+        }
+      }
+    }
+
+    // Total units: find Quantity header column and take its standalone summary row or sum item quantities
+    let qtyCol = '';
+    for (let r = 0; r < parsedRows.length; r++) {
+      const qCell = parsedRows[r].find((c) => /^Quantity$/i.test(c.val));
+      if (qCell) {
+        qtyCol = qCell.col;
+        const itemQtys: number[] = [];
+        let standaloneTotal = 0;
+        for (let rr = r + 1; rr < parsedRows.length; rr++) {
+          const c = parsedRows[rr].find((x) => x.col === qtyCol);
+          if (!c || !/^\d+$/.test(c.val)) continue;
+          const q = parseInt(c.val, 10);
+          if (parsedRows[rr].length === 1) {
+            standaloneTotal = q;
+            break;
+          }
+          if (parsedRows[rr].some((x) => x.col !== qtyCol && /[A-Z0-9-]{4,}/i.test(x.val))) {
+            itemQtys.push(q);
+          }
+        }
+        raw.totalBoxes = standaloneTotal || itemQtys.reduce((s, x) => s + x, 0);
+        break;
+      }
+    }
+  }
+
+  const clean = normalizeExtractedJSON(raw, 'SINGLE_INVOICE', detected.sourceFiles);
+  clean.packingListFound = false;
+  clean.discrepancyWarnings = [
+    'Packing list not found for this invoice — only Commercial Invoice summary was extracted.'
+  ];
+  return clean;
+}
+
+function countMissingWeightPalletsInRawJson(rawJson: any): number {
+  const countInInv = (inv: any): number =>
+    Array.isArray(inv?.pallets)
+      ? inv.pallets.filter(
+          (p: any) => (Number(p?.boxCount) || 0) > 0 && (Number(p?.grossWeightKg) || 0) <= 0
+        ).length
+      : 0;
+
+  if (Array.isArray(rawJson?.invoices)) {
+    return rawJson.invoices.reduce((sum: number, inv: any) => sum + countInInv(inv), 0);
+  }
+  if (Array.isArray(rawJson)) {
+    return rawJson.reduce((sum: number, inv: any) => sum + countInInv(inv), 0);
+  }
+  return countInInv(rawJson);
+}
+
+async function invokeGeminiJson(
+  apiKey: string,
+  multimodalParts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }>,
+  userPrompt: string,
+  logs: string[],
+  timeoutMs = 45000
+): Promise<any> {
   const requestBody = {
     contents: [
       {
@@ -250,8 +468,6 @@ export async function parseDocumentsToJSON(
     }
   };
 
-  // Supported model endpoints to attempt in sequence (with automatic fallback on 404/503/timeout)
-  // Prioritize ultra-fast flash-lite models (1-4s response) before falling back to full flash models
   const models = [
     'gemini-3.5-flash-lite',
     'gemini-flash-lite-latest',
@@ -261,8 +477,10 @@ export async function parseDocumentsToJSON(
   ];
   let lastError: Error | null = null;
   let parsedRawJson: any = null;
+  let bestFallbackJson: any = null;
+  let bestFallbackMissingCount = Number.POSITIVE_INFINITY;
+  let bestFallbackModel = '';
 
-  // Build headers: send key via standard x-goog-api-key header to support AIzaSy... and AQ... keys cleanly
   const requestHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
     'x-goog-api-key': apiKey
@@ -272,13 +490,12 @@ export async function parseDocumentsToJSON(
   }
 
   for (const model of models) {
-    // Only append ?key= query param for AIza... keys; for AQ... or bearer tokens, URL param triggers ACCESS_TOKEN_TYPE_UNSUPPORTED
     const endpoint = apiKey.startsWith('AIza')
       ? `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
       : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 30000);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const res = await fetch(endpoint, {
@@ -291,12 +508,12 @@ export async function parseDocumentsToJSON(
 
       if (!res.ok) {
         const errorText = await res.text();
-        // If model is not found (404), temporarily overloaded (503), or rate-limited (429), attempt next candidate
         if ((res.status === 404 || res.status === 503 || res.status === 429) && models.indexOf(model) < models.length - 1) {
           console.warn(`Model ${model} returned HTTP ${res.status}, attempting next model candidate...`);
           lastError = new Error(`Gemini API Error (HTTP ${res.status} on ${model}): ${errorText}`);
           continue;
         }
+        if (bestFallbackJson) break;
         throw new Error(`Gemini API Error (HTTP ${res.status} on ${model}): ${errorText}`);
       }
 
@@ -304,15 +521,28 @@ export async function parseDocumentsToJSON(
       const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
 
       if (!rawText) {
+        if (bestFallbackJson) break;
         throw new Error(`Gemini API response did not contain candidates or content parts (Model: ${model}).`);
       }
 
       try {
-        parsedRawJson = JSON.parse(rawText);
-        logs.push(`Successfully extracted structured JSON via Gemini (${model})`);
+        const candidateJson = JSON.parse(rawText);
+        const missingWtCount = countMissingWeightPalletsInRawJson(candidateJson);
+        if (missingWtCount < bestFallbackMissingCount) {
+          bestFallbackJson = candidateJson;
+          bestFallbackMissingCount = missingWtCount;
+          bestFallbackModel = model;
+        }
+        if (missingWtCount > 0 && model.includes('lite') && models.indexOf(model) < models.length - 1) {
+          logs.push(`Model ${model} left ${missingWtCount} pallet row(s) with 0 kg weight; retrying with stronger model...`);
+          continue;
+        }
+        parsedRawJson = missingWtCount <= bestFallbackMissingCount ? candidateJson : bestFallbackJson;
+        logs.push(`Successfully extracted structured JSON via Gemini (${missingWtCount <= bestFallbackMissingCount ? model : bestFallbackModel})`);
         lastError = null;
         break;
       } catch (jsonErr: any) {
+        if (bestFallbackJson) break;
         throw new Error(`Failed to parse JSON from Gemini (${model}): ${jsonErr?.message}\nRaw Text:\n${rawText.slice(0, 300)}`);
       }
     } catch (fetchErr: any) {
@@ -326,12 +556,63 @@ export async function parseDocumentsToJSON(
     }
   }
 
+  if (!parsedRawJson && bestFallbackJson) {
+    logs.push(`Using best extracted JSON from Gemini (${bestFallbackModel})`);
+    return bestFallbackJson;
+  }
+
   if (!parsedRawJson) {
     throw lastError || new Error('All Gemini API model attempts failed.');
   }
 
+  return parsedRawJson;
+}
+
+/**
+ * Executes pure AI multimodal extraction via Gemini API.
+ * Never silently fails: throws explicit errors on missing key, non-200 HTTP responses, or invalid JSON.
+ */
+export async function parseDocumentsToJSON(
+  files: File[],
+  mode: UploadMode,
+  apiKeyOverride?: string,
+  onProgress?: (progress: ParseSessionProgress) => void
+): Promise<ParseResult> {
+  const logs: string[] = [];
+  const filterResults: PreFilterResult[] = [];
+  const warnings: string[] = [];
+
+  const apiKey = resolveGeminiApiKey(apiKeyOverride);
+  const { multimodalParts, refInjectionBlock } = await prepareMultimodalPayload(files, logs, filterResults, onProgress);
+
+  onProgress?.({
+    stage: 'ai_extracting',
+    message: `Executing Gemini Multimodal Structured Extraction (${mode})...`,
+    processedFiles: files.length,
+    totalFiles: files.length,
+    filterLogs: logs,
+    percent: 35
+  });
+
+  const modeInstruction = mode === 'SINGLE_INVOICE'
+    ? 'Upload Mode is SINGLE_INVOICE. All provided files belong to 1 single shipment. Merge commercial invoice, packing list, and companion sheets into one combined shipment JSON.'
+    : 'Upload Mode is BATCH_UPLOAD. The provided files may contain companion documents for the same shipment (e.g. Commercial Invoice + Packing List) OR multiple distinct commercial invoices. If files share the same invoice number or represent an Invoice + Packing List pair for the same job, MERGE their commercial details and pallet packing tables into that single invoice. If documents contain multiple distinct commercial invoice numbers, extract all distinct invoice numbers and map each pallet to its respective invoice.';
+
+  const userPrompt = `${modeInstruction}${refInjectionBlock}\n\nReturn strict JSON adhering to the ExtractedShipmentJSON schema with all fields populated strictly as stated in the documents. If a field is not found in the documents, return "" for string or 0 for number.`;
+
+  const parsedRawJson = await invokeGeminiJson(apiKey, multimodalParts, userPrompt, logs, 45000);
+
   // Step 3: Normalize and validate JSON against universal truth schema
   const cleanShipment = normalizeExtractedJSON(parsedRawJson, mode, files.map(f => f.name));
+  const detectedSingle = scanSpreadsheetInvoices(filterResults);
+  const singleInvKey = normInvCode(cleanShipment.invoiceNumbers[0]);
+  const matchedSingle = detectedSingle.find((d) => d.normKey === singleInvKey);
+  if (matchedSingle && !matchedSingle.hasPackingList) {
+    cleanShipment.pallets = [];
+    cleanShipment.packingListFound = false;
+  } else {
+    cleanShipment.packingListFound = cleanShipment.pallets.length > 0;
+  }
 
   // Step 4: Deterministic mathematical verification
   onProgress?.({
@@ -344,6 +625,13 @@ export async function parseDocumentsToJSON(
   });
 
   consolidateAndVerifyMath(cleanShipment, warnings);
+  if (!cleanShipment.packingListFound) {
+    const plMsg = 'Packing list not found for this invoice — only Commercial Invoice summary was extracted.';
+    if (!cleanShipment.discrepancyWarnings.includes(plMsg)) {
+      cleanShipment.discrepancyWarnings.unshift(plMsg);
+    }
+    if (!warnings.includes(plMsg)) warnings.push(plMsg);
+  }
 
   onProgress?.({
     stage: 'done',
@@ -356,6 +644,181 @@ export async function parseDocumentsToJSON(
 
   return {
     shipmentJson: cleanShipment,
+    filterResults,
+    logs,
+    warnings
+  };
+}
+
+/**
+ * Multi-Invoice Inward Extraction:
+ * Extracts EACH distinct commercial invoice into its own isolated ExtractedShipmentJSON object
+ * so invoice headers, weights, consignee, and pallet rows never get jumbled together.
+ */
+export async function parseMultiInvoiceDocuments(
+  files: File[],
+  apiKeyOverride?: string,
+  onProgress?: (progress: ParseSessionProgress) => void
+): Promise<MultiInvoiceParseResult> {
+  const logs: string[] = [];
+  const filterResults: PreFilterResult[] = [];
+  const warnings: string[] = [];
+
+  const apiKey = resolveGeminiApiKey(apiKeyOverride);
+  const { multimodalParts, refInjectionBlock } = await prepareMultimodalPayload(files, logs, filterResults, onProgress);
+  const detectedSpreadsheetInvoices = scanSpreadsheetInvoices(filterResults);
+
+  const detectedInvoicesBlock = detectedSpreadsheetInvoices.length > 0
+    ? `\n\n[DETERMINISTIC SPREADSHEET INVOICE SCAN]:\nThe following distinct commercial invoice(s) were detected across the uploaded spreadsheet sheets:\n${detectedSpreadsheetInvoices
+        .map(
+          (d) =>
+            `- ${d.invoiceNo}${d.invoiceDate ? ` (Date: ${d.invoiceDate})` : ''} | Invoice Sheet: ${d.hasCommercialInvoice ? 'Found' : 'Not explicitly labeled'} | Packing List Sheet: ${d.hasPackingList ? 'Found' : 'NOT FOUND'} | Source: ${d.sourceFiles.join(', ')}`
+        )
+        .join('\n')}\nMANDATORY COMPLETENESS & ISOLATION RULES:\n- You MUST output one object inside "invoices" for EVERY distinct commercial invoice listed above (including invoices whose Packing List Sheet is NOT FOUND, such as repeated summary-only invoice sheets).\n- Deduplicate identical invoice numbers appearing in multiple workbooks into ONE object in "invoices".\n- If an invoice's Packing List Sheet is NOT FOUND, set "pallets": [] (DO NOT synthesize fake numbered pallets from a summary count and DO NOT borrow pallets or weights from another invoice's packing list), and keep only totals printed on that invoice's own sheet.`
+    : '';
+
+  onProgress?.({
+    stage: 'ai_extracting',
+    message: `Extracting ${files.length} document(s) into separate invoice records...`,
+    processedFiles: files.length,
+    totalFiles: files.length,
+    filterLogs: logs,
+    percent: 38
+  });
+
+  const multiInvoicePrompt = `
+MULTI-INVOICE INWARD SEPARATION MODE:
+You are extracting cargo inward documents for warehouse stock-in. The uploaded files may contain:
+- Multiple separate commercial invoices (in separate files OR multiple pages inside one file), OR
+- Companion files (Commercial Invoice + Packing List) belonging to the same commercial invoice.
+
+CRITICAL ISOLATION RULES:
+1. Return a JSON object with a single top-level key: { "invoices": [ ... ] }.
+2. Each element inside "invoices" MUST represent ONE distinct commercial invoice conforming to the ExtractedShipmentJSON schema.
+3. Group companion documents (e.g. a Commercial Invoice and a Packing List that share the SAME commercial invoice number) into ONE object in "invoices".
+4. NEVER combine two different commercial invoice numbers into the same object, and NEVER mix pallets, box counts, gross weight, net weight, invoice date, consignee, or port of discharge from one invoice into another.
+5. Inside each object in "invoices":
+   - "invoiceNumbers": array with ONLY that invoice's single invoice number (e.g. ["INV-001"]).
+   - "invoiceDates": array with ONLY that invoice's single date (e.g. ["20.11.2026"]).
+   - "totalPallets", "totalBoxes", "grossWeightKg", "netWeightKg": totals for ONLY that invoice.
+   - "pallets": array containing ONLY the pallet rows belonging to that invoice, with each pallet's "invoiceNumber" set to that invoice number and "sourceFile" set to the exact filename it came from.
+   - If NO individual pallet-by-pallet table / Packing List exists for an invoice, return "pallets": [] for that invoice.
+6. If a field is not present for an invoice, return "" for string or 0 for number.${detectedInvoicesBlock}${refInjectionBlock}
+
+Return strict JSON matching { "invoices": ExtractedShipmentJSON[] }.
+`;
+
+  const parsedRaw = await invokeGeminiJson(apiKey, multimodalParts, multiInvoicePrompt, logs, 60000);
+
+  onProgress?.({
+    stage: 'consolidating',
+    message: 'Normalizing and verifying each extracted invoice independently...',
+    processedFiles: files.length,
+    totalFiles: files.length,
+    filterLogs: logs,
+    percent: 90
+  });
+
+  const rawList: any[] = Array.isArray(parsedRaw?.invoices)
+    ? parsedRaw.invoices
+    : Array.isArray(parsedRaw)
+    ? parsedRaw
+    : [parsedRaw];
+
+  const allFileNames = files.map((f) => f.name);
+  const invoicesByKey = new Map<string, ExtractedShipmentJSON>();
+  const untaggedInvoices: ExtractedShipmentJSON[] = [];
+
+  rawList.forEach((rawInv) => {
+    if (!rawInv || typeof rawInv !== 'object') return;
+    const invSourceFiles = Array.isArray(rawInv.pallets) && rawInv.pallets.length > 0
+      ? Array.from(new Set(rawInv.pallets.map((p: any) => String(p?.sourceFile || '').trim()).filter(Boolean))) as string[]
+      : allFileNames;
+
+    const cleanInv = normalizeExtractedJSON(
+      rawInv,
+      'SINGLE_INVOICE',
+      invSourceFiles.length > 0 ? invSourceFiles : allFileNames
+    );
+
+    const invKey = normInvCode(cleanInv.invoiceNumbers[0]);
+    const matchedDetected = invKey
+      ? detectedSpreadsheetInvoices.find((d) => d.normKey === invKey)
+      : undefined;
+
+    if (matchedDetected && matchedDetected.sourceFiles.length > 0) {
+      const mergedSources = new Set<string>(matchedDetected.sourceFiles);
+      (cleanInv.pallets || []).forEach((p) => {
+        if (p.sourceFile) mergedSources.add(p.sourceFile);
+      });
+      cleanInv.sourceFiles = Array.from(mergedSources);
+    }
+
+    // If deterministic scan verified NO Packing List sheet exists for this invoice,
+    // clear any synthesized dummy pallet rows before math verification.
+    if (matchedDetected && !matchedDetected.hasPackingList) {
+      cleanInv.pallets = [];
+      cleanInv.packingListFound = false;
+      const fallbackInfo = buildFallbackInvoiceFromGrid(matchedDetected);
+      if (!cleanInv.totalPallets && fallbackInfo.totalPallets) cleanInv.totalPallets = fallbackInfo.totalPallets;
+      if (!cleanInv.totalBoxes && fallbackInfo.totalBoxes) cleanInv.totalBoxes = fallbackInfo.totalBoxes;
+      if (!cleanInv.grossWeightKg && fallbackInfo.grossWeightKg) cleanInv.grossWeightKg = fallbackInfo.grossWeightKg;
+      if (!cleanInv.netWeightKg && fallbackInfo.netWeightKg) cleanInv.netWeightKg = fallbackInfo.netWeightKg;
+      if (!cleanInv.consigneeName && fallbackInfo.consigneeName) cleanInv.consigneeName = fallbackInfo.consigneeName;
+      if (!cleanInv.shipperName && fallbackInfo.shipperName) cleanInv.shipperName = fallbackInfo.shipperName;
+      if (!cleanInv.portOfDischarge && fallbackInfo.portOfDischarge) cleanInv.portOfDischarge = fallbackInfo.portOfDischarge;
+    } else {
+      cleanInv.packingListFound = cleanInv.pallets.length > 0;
+    }
+
+    const invWarnings: string[] = [];
+    consolidateAndVerifyMath(cleanInv, invWarnings);
+    if (!cleanInv.packingListFound) {
+      const noPlMsg = `${cleanInv.invoiceNumbers[0] || 'Invoice'}: Packing list not found — only Commercial Invoice summary extracted.`;
+      if (!cleanInv.discrepancyWarnings.includes(noPlMsg)) {
+        cleanInv.discrepancyWarnings.unshift(noPlMsg);
+      }
+      if (!invWarnings.includes(noPlMsg)) invWarnings.push(noPlMsg);
+    }
+    warnings.push(...invWarnings);
+
+    if (invKey) {
+      const existing = invoicesByKey.get(invKey);
+      if (!existing || (cleanInv.pallets.length > existing.pallets.length)) {
+        invoicesByKey.set(invKey, cleanInv);
+      }
+    } else {
+      untaggedInvoices.push(cleanInv);
+    }
+  });
+
+  // Safety guarantee: ensure every deterministically detected commercial invoice (e.g. THB-INV without a packing list)
+  // is present even if the model skipped it in a multi-workbook batch.
+  for (const detected of detectedSpreadsheetInvoices) {
+    if (!invoicesByKey.has(detected.normKey)) {
+      const fallbackInv = buildFallbackInvoiceFromGrid(detected);
+      consolidateAndVerifyMath(fallbackInv, warnings);
+      invoicesByKey.set(detected.normKey, fallbackInv);
+      logs.push(`[Recovery] Extracted missing commercial invoice ${detected.invoiceNo} (Packing list: ${detected.hasPackingList ? 'Found' : 'Not found'})`);
+    }
+  }
+
+  const invoices: ExtractedShipmentJSON[] = [
+    ...Array.from(invoicesByKey.values()),
+    ...untaggedInvoices
+  ];
+
+  onProgress?.({
+    stage: 'done',
+    message: `Extraction complete: ${invoices.length} isolated invoice(s) ready.`,
+    processedFiles: files.length,
+    totalFiles: files.length,
+    filterLogs: logs,
+    percent: 100
+  });
+
+  return {
+    invoices,
     filterResults,
     logs,
     warnings

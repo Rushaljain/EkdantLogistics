@@ -1,0 +1,969 @@
+// Ekdant Logistics - Hybrid Compressed 8-Document Vault (IndexedDB + Gzip + Supabase Multi-PC Sync)
+// Metadata syncs via Postgres (`cfs_document_vault`); deduplicated Gzip binaries upload once to
+// Supabase Storage (`ekdant-docs`) and lazy-download into local IndexedDB cache on demand.
+
+import * as XLSX from 'xlsx';
+import type {
+  CFSLedgerEntry,
+  VaultDocScope,
+  VaultDocSlot,
+  VaultDocumentRecord
+} from '../types/index.ts';
+import { isSupabaseConfigured, supabase } from './supabaseClient.ts';
+
+export const VAULT_INDEX_STORAGE_KEY = 'ekdant_document_vault_index_v1';
+const VAULT_DB_NAME = 'ekdant_document_vault_db_v1';
+const VAULT_DB_VERSION = 1;
+const VAULT_STORE_NAME = 'blobs';
+const VAULT_TABLE = 'cfs_document_vault';
+const VAULT_BUCKET = 'ekdant-docs';
+
+export type VaultCloudStatus = 'local' | 'syncing' | 'synced' | 'setup_needed' | 'error';
+
+let currentVaultCloudStatus: VaultCloudStatus = isSupabaseConfigured() ? 'synced' : 'local';
+let currentVaultCloudMessage = '';
+
+export function getVaultCloudStatus(): { status: VaultCloudStatus; message: string } {
+  return { status: currentVaultCloudStatus, message: currentVaultCloudMessage };
+}
+
+function setVaultCloudStatus(status: VaultCloudStatus, message = ''): void {
+  currentVaultCloudStatus = status;
+  currentVaultCloudMessage = message;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ekdant-vault-updated'));
+  }
+}
+
+function isMissingCloudSchemaError(err: any): boolean {
+  const msg = String(err?.message || err || '').toLowerCase();
+  return (
+    err?.code === 'PGRST205' ||
+    err?.code === '42P01' ||
+    msg.includes('does not exist') ||
+    msg.includes('bucket not found') ||
+    msg.includes('could not find the table') ||
+    msg.includes('not found')
+  );
+}
+
+export interface VaultSlotDefinition {
+  slot: VaultDocSlot;
+  label: string;
+  shortLabel: string;
+  scope: VaultDocScope;
+  accept: string;
+  description: string;
+}
+
+export const VAULT_DOC_SLOTS: VaultSlotDefinition[] = [
+  {
+    slot: 'CARTING_INVOICE',
+    label: 'Carting Invoice',
+    shortLabel: 'Carting Inv',
+    scope: 'INVOICE',
+    accept: '.pdf,.xlsx,.xls,.doc,.docx,.csv,.jpg,.jpeg,.png',
+    description: 'Initial factory carting-in invoice'
+  },
+  {
+    slot: 'FINAL_INVOICE',
+    label: 'Final Invoice',
+    shortLabel: 'Final Inv',
+    scope: 'INVOICE',
+    accept: '.pdf,.xlsx,.xls,.doc,.docx,.csv,.jpg,.jpeg,.png',
+    description: 'Final verified export invoice required before dispatch'
+  },
+  {
+    slot: 'PACKING_LIST',
+    label: 'Packing List',
+    shortLabel: 'Packing List',
+    scope: 'INVOICE',
+    accept: '.pdf,.xlsx,.xls,.doc,.docx,.csv,.jpg,.jpeg,.png',
+    description: 'Pallet-by-pallet packing list & weights'
+  },
+  {
+    slot: 'TAX_INVOICE',
+    label: 'Tax / Commercial Invoice',
+    shortLabel: 'Tax Inv',
+    scope: 'INVOICE',
+    accept: '.pdf,.xlsx,.xls,.doc,.docx,.jpg,.jpeg,.png',
+    description: 'Final tax / commercial invoice copy'
+  },
+  {
+    slot: 'SHIPPING_BILL',
+    label: 'Shipping Bill (SB)',
+    shortLabel: 'Shipping Bill',
+    scope: 'INVOICE',
+    accept: '.pdf,.xlsx,.xls,.doc,.docx,.jpg,.jpeg,.png',
+    description: 'Customs Shipping Bill / Let Export Order'
+  },
+  {
+    slot: 'DG_DECLARATION',
+    label: 'DG Declaration',
+    shortLabel: 'DG Form',
+    scope: 'CONTAINER',
+    accept: '.pdf,.html,.htm,.doc,.docx,.xlsx,.xls',
+    description: 'IMO / IMDG Dangerous Goods Declaration (shared per container)'
+  },
+  {
+    slot: 'BILL_OF_LADING',
+    label: 'Bill of Lading (BL)',
+    shortLabel: 'BL Draft / Copy',
+    scope: 'CONTAINER',
+    accept: '.pdf,.html,.htm,.doc,.docx,.xlsx,.xls',
+    description: 'Carrier Bill of Lading instructions / copy (shared per container)'
+  },
+  {
+    slot: 'LOADING_SHEET',
+    label: 'Loading Sheet / Bay Plan',
+    shortLabel: 'Loading Sheet',
+    scope: 'CONTAINER',
+    accept: '.xlsx,.xls,.pdf,.html,.htm,.csv,.doc,.docx',
+    description: 'Container Bay Plan / Stuffing Loading Sheet (shared per container)'
+  }
+];
+
+function cleanCode(val?: string): string {
+  return String(val || '')
+    .trim()
+    .replace(/^#/, '')
+    .replace(/[^A-Z0-9]/gi, '')
+    .toUpperCase();
+}
+
+export function getInvoiceContainerNumbers(entry: CFSLedgerEntry): string[] {
+  const set = new Set<string>();
+  const addIfPresent = (c?: string) => {
+    const k = cleanCode(c);
+    if (k) set.add(k);
+  };
+  addIfPresent(entry.containerNo);
+  (entry.pallets || []).forEach((p) => addIfPresent(p.containerNo));
+  return Array.from(set);
+}
+
+// =========================================================================
+// METADATA INDEX (localStorage)
+// =========================================================================
+
+export function getVaultIndex(): VaultDocumentRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(VAULT_INDEX_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    console.warn('[DocumentVault] Failed to read index:', err);
+    return [];
+  }
+}
+
+function saveVaultIndex(records: VaultDocumentRecord[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(VAULT_INDEX_STORAGE_KEY, JSON.stringify(records));
+    window.dispatchEvent(new CustomEvent('ekdant-vault-updated'));
+  } catch (err) {
+    console.error('[DocumentVault] Failed to save index:', err);
+  }
+}
+
+// =========================================================================
+// INDEXEDDB BLOB STORAGE
+// =========================================================================
+
+interface VaultBlobPayload {
+  id: string;
+  data: ArrayBuffer;
+  compressionType: 'gzip' | 'none';
+  mimeType: string;
+  fileName: string;
+}
+
+function openVaultDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || !window.indexedDB) {
+      reject(new Error('IndexedDB is unavailable in this browser context.'));
+      return;
+    }
+    const req = window.indexedDB.open(VAULT_DB_NAME, VAULT_DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(VAULT_STORE_NAME)) {
+        db.createObjectStore(VAULT_STORE_NAME, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Failed to open Document Vault DB'));
+  });
+}
+
+async function putVaultBlob(payload: VaultBlobPayload): Promise<void> {
+  const db = await openVaultDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(VAULT_STORE_NAME, 'readwrite');
+    tx.objectStore(VAULT_STORE_NAME).put(payload);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('Failed to store document blob'));
+    };
+  });
+}
+
+async function getVaultBlob(id: string): Promise<VaultBlobPayload | null> {
+  const db = await openVaultDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(VAULT_STORE_NAME, 'readonly');
+    const req = tx.objectStore(VAULT_STORE_NAME).get(id);
+    req.onsuccess = () => {
+      db.close();
+      resolve((req.result as VaultBlobPayload) || null);
+    };
+    req.onerror = () => {
+      db.close();
+      reject(req.error || new Error('Failed to read document blob'));
+    };
+  });
+}
+
+async function deleteVaultBlob(id: string): Promise<void> {
+  if (typeof window === 'undefined' || !window.indexedDB) return;
+  try {
+    const db = await openVaultDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(VAULT_STORE_NAME, 'readwrite');
+      tx.objectStore(VAULT_STORE_NAME).delete(id);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch {
+    // ignore cleanup error
+  }
+}
+
+// =========================================================================
+// LOSSLESS GZIP COMPRESSION / DECOMPRESSION
+// =========================================================================
+
+async function compressArrayBuffer(
+  rawBuffer: ArrayBuffer
+): Promise<{ data: ArrayBuffer; compressionType: 'gzip' | 'none' }> {
+  if (typeof CompressionStream === 'undefined' || rawBuffer.byteLength < 512) {
+    return { data: rawBuffer, compressionType: 'none' };
+  }
+  try {
+    const stream = new Blob([rawBuffer]).stream().pipeThrough(new CompressionStream('gzip'));
+    const compressedBuf = await new Response(stream).arrayBuffer();
+    if (compressedBuf.byteLength > 0 && compressedBuf.byteLength < rawBuffer.byteLength) {
+      return { data: compressedBuf, compressionType: 'gzip' };
+    }
+    return { data: rawBuffer, compressionType: 'none' };
+  } catch {
+    return { data: rawBuffer, compressionType: 'none' };
+  }
+}
+
+async function decompressArrayBuffer(
+  storedBuffer: ArrayBuffer,
+  compressionType: 'gzip' | 'none'
+): Promise<ArrayBuffer> {
+  if (compressionType !== 'gzip' || typeof DecompressionStream === 'undefined') {
+    return storedBuffer;
+  }
+  const stream = new Blob([storedBuffer]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return await new Response(stream).arrayBuffer();
+}
+
+export function inferMimeTypeFromFileName(fileName: string, fallback = 'application/octet-stream'): string {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'text/html';
+  if (lower.endsWith('.docx')) {
+    return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  }
+  if (lower.endsWith('.doc')) return 'application/msword';
+  if (lower.endsWith('.xlsx')) {
+    return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  }
+  if (lower.endsWith('.xls')) return 'application/vnd.ms-excel';
+  if (lower.endsWith('.csv')) return 'text/csv';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.txt')) return 'text/plain';
+  return fallback;
+}
+
+// =========================================================================
+// PUBLIC SAVE / QUERY / RESOLVE APIS
+// =========================================================================
+
+export interface SaveVaultDocParams {
+  slot: VaultDocSlot;
+  invoiceNo: string;
+  linkedInvoiceNos?: string[];
+  containerNo?: string;
+  customer?: string;
+  fileOrBlob: Blob;
+  fileName: string;
+  mimeType?: string;
+  source?: 'UPLOADED' | 'GENERATED';
+}
+
+async function computeContentBlobId(buffer: ArrayBuffer, fallbackId: string): Promise<string> {
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
+      const digest = await crypto.subtle.digest('SHA-256', buffer);
+      const hex = Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      return `blob_${hex}`;
+    }
+  } catch {
+    // Fallback when subtle crypto unavailable (non-secure context)
+  }
+  return fallbackId;
+}
+
+export async function saveDocumentToVault(params: SaveVaultDocParams): Promise<VaultDocumentRecord> {
+  const slotDef = VAULT_DOC_SLOTS.find((s) => s.slot === params.slot);
+  const scope: VaultDocScope = slotDef?.scope || 'INVOICE';
+  const cleanPrimaryInv = cleanCode(params.invoiceNo);
+  const linkedSet = new Set<string>();
+  if (cleanPrimaryInv) linkedSet.add(cleanPrimaryInv);
+  (params.linkedInvoiceNos || []).forEach((n) => {
+    const k = cleanCode(n);
+    if (k) linkedSet.add(k);
+  });
+  const linkedInvoiceNos = Array.from(linkedSet);
+  const cleanContainer = cleanCode(params.containerNo);
+
+  const rawBuffer = await params.fileOrBlob.arrayBuffer();
+  const originalSize = rawBuffer.byteLength;
+  const { data: compressedBuffer, compressionType } = await compressArrayBuffer(rawBuffer);
+  const compressedSize = compressedBuffer.byteLength;
+
+  const mimeType =
+    (params.mimeType && params.mimeType.trim()) ||
+    params.fileOrBlob.type ||
+    inferMimeTypeFromFileName(params.fileName);
+
+  const nowIso = new Date().toISOString();
+  const id = `vdoc_${params.slot.toLowerCase()}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const existing = getVaultIndex();
+
+  const blobId = await computeContentBlobId(rawBuffer, id);
+  const blobAlreadyStored = existing.some((r) => (r.blobId || r.id) === blobId) && Boolean(await getVaultBlob(blobId).catch(() => null));
+
+  if (!blobAlreadyStored) {
+    await putVaultBlob({
+      id: blobId,
+      data: compressedBuffer,
+      compressionType,
+      mimeType,
+      fileName: params.fileName
+    });
+  }
+
+  const candidateDeleteRecords: VaultDocumentRecord[] = [];
+
+  const filtered = existing.filter((rec) => {
+    if (rec.slot !== params.slot) return true;
+    if (scope === 'INVOICE') {
+      const recKey = cleanCode(rec.invoiceNo);
+      const matches = Boolean(cleanPrimaryInv && recKey === cleanPrimaryInv);
+      if (matches) {
+        candidateDeleteRecords.push(rec);
+        return false;
+      }
+      return true;
+    }
+    // CONTAINER scope: replace if same container OR exact same invoice target
+    const recContainer = cleanCode(rec.containerNo);
+    const sameContainer = Boolean(cleanContainer && recContainer && recContainer === cleanContainer);
+    const sameSingleInvoice =
+      !cleanContainer &&
+      !recContainer &&
+      Boolean(cleanPrimaryInv && cleanCode(rec.invoiceNo) === cleanPrimaryInv);
+    if (sameContainer || sameSingleInvoice) {
+      candidateDeleteRecords.push(rec);
+      return false;
+    }
+    return true;
+  });
+
+  const storagePath = `blobs/${blobId}.bin`;
+  const record: VaultDocumentRecord = {
+    id,
+    blobId,
+    slot: params.slot,
+    scope,
+    invoiceNo: params.invoiceNo.trim(),
+    linkedInvoiceNos,
+    containerNo: params.containerNo?.trim() || undefined,
+    customer: params.customer?.trim() || undefined,
+    fileName: params.fileName,
+    mimeType,
+    originalSize,
+    compressedSize,
+    compressionType,
+    source: params.source || 'UPLOADED',
+    storagePath,
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+
+  const nextIndex = [record, ...filtered];
+  const activeBlobKeys = new Set(nextIndex.map((r) => r.blobId || r.id));
+
+  // Reference-counted local & cloud cleanup for replaced slot entries
+  candidateDeleteRecords.forEach((oldRec) => {
+    const oldKey = oldRec.blobId || oldRec.id;
+    if (!activeBlobKeys.has(oldKey)) {
+      void deleteVaultBlob(oldKey);
+    }
+    void deleteVaultRecordFromCloud(oldRec, nextIndex);
+  });
+
+  saveVaultIndex(nextIndex);
+
+  // Fire-and-forget cloud sync so UI responds immediately while multi-PC sync completes in background
+  void syncVaultRecordToCloud(record, compressedBuffer);
+  return record;
+}
+
+export async function syncVaultRecordToCloud(
+  record: VaultDocumentRecord,
+  precompressedBuffer?: ArrayBuffer
+): Promise<boolean> {
+  if (!supabase || !isSupabaseConfigured()) {
+    setVaultCloudStatus('local');
+    return false;
+  }
+  try {
+    setVaultCloudStatus('syncing');
+    const blobKey = record.blobId || record.id;
+    const storagePath = record.storagePath || `blobs/${blobKey}.bin`;
+
+    // Upload binary only if this storage_path is not already present in cloud metadata
+    const existingCloudRef = await supabase
+      .from(VAULT_TABLE)
+      .select('id')
+      .eq('storage_path', storagePath)
+      .limit(1);
+
+    if (existingCloudRef.error) {
+      if (isMissingCloudSchemaError(existingCloudRef.error)) {
+        setVaultCloudStatus('setup_needed', 'Run supabase/migrations/002_document_vault.sql for multi-PC sync');
+        return false;
+      }
+    }
+
+    const alreadyUploaded = Array.isArray(existingCloudRef.data) && existingCloudRef.data.length > 0;
+    if (!alreadyUploaded) {
+      let bufToUpload = precompressedBuffer;
+      if (!bufToUpload) {
+        const localPayload = await getVaultBlob(blobKey).catch(() => null);
+        bufToUpload = localPayload?.data;
+      }
+      if (!bufToUpload) {
+        return false;
+      }
+      const { error: uploadErr } = await supabase.storage
+        .from(VAULT_BUCKET)
+        .upload(storagePath, new Blob([bufToUpload], { type: 'application/octet-stream' }), {
+          upsert: true,
+          contentType: 'application/octet-stream'
+        });
+
+      if (uploadErr) {
+        if (isMissingCloudSchemaError(uploadErr)) {
+          setVaultCloudStatus('setup_needed', 'Create ekdant-docs storage bucket via 002_document_vault.sql');
+          return false;
+        }
+        console.warn('[DocumentVault] Storage upload error:', uploadErr.message);
+        setVaultCloudStatus('error', uploadErr.message);
+        return false;
+      }
+    }
+
+    const syncedIso = new Date().toISOString();
+    const syncedRecord: VaultDocumentRecord = {
+      ...record,
+      storagePath,
+      cloudSyncedAt: syncedIso
+    };
+
+    const { error: dbErr } = await supabase.from(VAULT_TABLE).upsert({
+      id: record.id,
+      blob_id: blobKey,
+      slot: record.slot,
+      scope: record.scope,
+      invoice_no: record.invoiceNo,
+      container_no: record.containerNo || '',
+      storage_path: storagePath,
+      payload: syncedRecord,
+      updated_at: syncedIso
+    });
+
+    if (dbErr) {
+      if (isMissingCloudSchemaError(dbErr)) {
+        setVaultCloudStatus('setup_needed', 'Run supabase/migrations/002_document_vault.sql for multi-PC sync');
+        return false;
+      }
+      console.warn('[DocumentVault] Metadata upsert error:', dbErr.message);
+      setVaultCloudStatus('error', dbErr.message);
+      return false;
+    }
+
+    // Update local record with cloudSyncedAt timestamp
+    const current = getVaultIndex();
+    const updatedIdx = current.map((r) => (r.id === record.id ? syncedRecord : r));
+    saveVaultIndex(updatedIdx);
+    setVaultCloudStatus('synced');
+    return true;
+  } catch (err: any) {
+    console.warn('[DocumentVault] Cloud sync exception:', err);
+    setVaultCloudStatus('error', err?.message || 'Cloud sync failed');
+    return false;
+  }
+}
+
+async function deleteVaultRecordFromCloud(
+  target: VaultDocumentRecord,
+  remainingLocalIndex?: VaultDocumentRecord[]
+): Promise<void> {
+  if (!supabase || !isSupabaseConfigured()) return;
+  try {
+    await supabase.from(VAULT_TABLE).delete().eq('id', target.id);
+    const storagePath = target.storagePath || `blobs/${target.blobId || target.id}.bin`;
+    const stillLocal = (remainingLocalIndex || getVaultIndex()).some(
+      (r) => (r.storagePath || `blobs/${r.blobId || r.id}.bin`) === storagePath
+    );
+    if (stillLocal) return;
+
+    const { data: cloudRefs } = await supabase
+      .from(VAULT_TABLE)
+      .select('id')
+      .eq('storage_path', storagePath)
+      .limit(1);
+
+    if (!cloudRefs || cloudRefs.length === 0) {
+      await supabase.storage.from(VAULT_BUCKET).remove([storagePath]);
+    }
+  } catch {
+    // non-fatal cloud cleanup
+  }
+}
+
+export async function hydrateVaultFromSupabase(): Promise<VaultDocumentRecord[]> {
+  const localRecords = getVaultIndex();
+  if (!supabase || !isSupabaseConfigured()) {
+    setVaultCloudStatus('local');
+    return localRecords;
+  }
+
+  try {
+    setVaultCloudStatus('syncing');
+    const { data, error } = await supabase
+      .from(VAULT_TABLE)
+      .select('*')
+      .order('updated_at', { ascending: false });
+
+    if (error) {
+      if (isMissingCloudSchemaError(error)) {
+        setVaultCloudStatus('setup_needed', 'Run supabase/migrations/002_document_vault.sql for multi-PC sync');
+        return localRecords;
+      }
+      setVaultCloudStatus('error', error.message);
+      return localRecords;
+    }
+
+    const mergedMap = new Map<string, VaultDocumentRecord>();
+    localRecords.forEach((r) => mergedMap.set(r.id, r));
+
+    if (Array.isArray(data)) {
+      data.forEach((row: any) => {
+        const cloudRec = (row?.payload || null) as VaultDocumentRecord | null;
+        if (!cloudRec || !cloudRec.id) return;
+        const enriched: VaultDocumentRecord = {
+          ...cloudRec,
+          storagePath: cloudRec.storagePath || row.storage_path,
+          cloudSyncedAt: cloudRec.cloudSyncedAt || row.updated_at || new Date().toISOString()
+        };
+        const existingLocal = mergedMap.get(enriched.id);
+        if (!existingLocal || (enriched.updatedAt || '') >= (existingLocal.updatedAt || '')) {
+          mergedMap.set(enriched.id, enriched);
+        }
+      });
+    }
+
+    const merged = Array.from(mergedMap.values()).sort((a, b) =>
+      (b.updatedAt || '').localeCompare(a.updatedAt || '')
+    );
+    saveVaultIndex(merged);
+
+    // Push any local-only records that haven't been synced to cloud yet
+    const unsynced = merged.filter((r) => !r.cloudSyncedAt);
+    for (const rec of unsynced) {
+      await syncVaultRecordToCloud(rec);
+    }
+
+    setVaultCloudStatus('synced');
+    return getVaultIndex();
+  } catch (err: any) {
+    setVaultCloudStatus('error', err?.message || 'Cloud hydration failed');
+    return localRecords;
+  }
+}
+
+export interface ResolvedInvoiceVaultSlot {
+  definition: VaultSlotDefinition;
+  document: VaultDocumentRecord | null;
+  sharedViaContainer: boolean;
+}
+
+export function resolveVaultSlotsForInvoice(
+  entry: CFSLedgerEntry,
+  indexArg?: VaultDocumentRecord[]
+): ResolvedInvoiceVaultSlot[] {
+  const index = indexArg || getVaultIndex();
+  const invKey = cleanCode(entry.customInvoiceNo);
+  const entryContainers = getInvoiceContainerNumbers(entry);
+
+  return VAULT_DOC_SLOTS.map((definition) => {
+    const matches = index.filter((doc) => {
+      if (doc.slot !== definition.slot) return false;
+      if (definition.scope === 'INVOICE') {
+        return (
+          Boolean(invKey) &&
+          (cleanCode(doc.invoiceNo) === invKey ||
+            doc.linkedInvoiceNos.some((n) => cleanCode(n) === invKey))
+        );
+      }
+      // CONTAINER-scoped document: matches linked invoice OR matching container number
+      const byInvoice =
+        Boolean(invKey) &&
+        (cleanCode(doc.invoiceNo) === invKey ||
+          doc.linkedInvoiceNos.some((n) => cleanCode(n) === invKey));
+      const docCont = cleanCode(doc.containerNo);
+      const byContainer = Boolean(docCont && entryContainers.includes(docCont));
+      return byInvoice || byContainer;
+    });
+
+    // Latest uploaded/generated match wins
+    const best = matches.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] || null;
+    const sharedViaContainer = Boolean(
+      best &&
+        definition.scope === 'CONTAINER' &&
+        (best.linkedInvoiceNos.length > 1 ||
+          (cleanCode(best.invoiceNo) && cleanCode(best.invoiceNo) !== invKey))
+    );
+
+    return {
+      definition,
+      document: best,
+      sharedViaContainer
+    };
+  });
+}
+
+export async function deleteVaultDocument(id: string): Promise<void> {
+  const existing = getVaultIndex();
+  const target = existing.find((r) => r.id === id);
+  const nextIndex = existing.filter((r) => r.id !== id);
+  saveVaultIndex(nextIndex);
+  if (target) {
+    const targetBlobKey = target.blobId || target.id;
+    const stillReferenced = nextIndex.some((r) => (r.blobId || r.id) === targetBlobKey);
+    if (!stillReferenced) {
+      await deleteVaultBlob(targetBlobKey);
+    }
+    await deleteVaultRecordFromCloud(target, nextIndex);
+  }
+}
+
+export async function loadVaultDocumentBlob(id: string): Promise<{
+  blob: Blob;
+  fileName: string;
+  mimeType: string;
+  record: VaultDocumentRecord | null;
+}> {
+  const record = getVaultIndex().find((r) => r.id === id) || null;
+  const blobKey = record?.blobId || id;
+  let payload = await getVaultBlob(blobKey);
+  if (!payload && blobKey !== id) {
+    payload = await getVaultBlob(id);
+  }
+
+  // Lazy Multi-PC Cloud Download: fetch compressed bytes on first View/Print/Download and cache in IndexedDB
+  if (!payload && record && supabase && isSupabaseConfigured()) {
+    const storagePath = record.storagePath || `blobs/${blobKey}.bin`;
+    const { data, error } = await supabase.storage.from(VAULT_BUCKET).download(storagePath);
+    if (error || !data) {
+      throw new Error(error?.message || 'Document binary not found in Supabase cloud vault.');
+    }
+    const downloadedBuf = await data.arrayBuffer();
+    payload = {
+      id: blobKey,
+      data: downloadedBuf,
+      compressionType: record.compressionType || 'gzip',
+      mimeType: record.mimeType || inferMimeTypeFromFileName(record.fileName),
+      fileName: record.fileName
+    };
+    await putVaultBlob(payload);
+  }
+
+  if (!payload) {
+    throw new Error('Document binary not found in local IndexedDB vault.');
+  }
+  const originalBuffer = await decompressArrayBuffer(payload.data, payload.compressionType);
+  const mimeType = payload.mimeType || record?.mimeType || inferMimeTypeFromFileName(payload.fileName);
+  return {
+    blob: new Blob([originalBuffer], { type: mimeType }),
+    fileName: payload.fileName || record?.fileName || 'document',
+    mimeType,
+    record
+  };
+}
+
+export async function downloadVaultDocument(id: string): Promise<void> {
+  const { blob, fileName } = await loadVaultDocumentBlob(id);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function buildSpreadsheetHtmlDocument(buffer: ArrayBuffer, title: string): string {
+  const wb = XLSX.read(buffer, { type: 'array' });
+  const sections = wb.SheetNames.map((name) => {
+    const ws = wb.Sheets[name];
+    const htmlTable = XLSX.utils.sheet_to_html(ws, { editable: false });
+    return `
+      <section class="sheet-section">
+        <h3 class="sheet-title">${name}</h3>
+        <div class="table-wrap">${htmlTable}</div>
+      </section>
+    `;
+  }).join('');
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${title}</title>
+  <style>
+    body { font-family: Arial, sans-serif; color: #111; margin: 16px; font-size: 11px; }
+    .sheet-section { margin-bottom: 24px; page-break-after: auto; }
+    .sheet-title { font-size: 13px; margin: 0 0 8px 0; padding-bottom: 4px; border-bottom: 2px solid #1e293b; }
+    table { border-collapse: collapse; width: 100%; }
+    td, th { border: 1px solid #cbd5e1; padding: 4px 6px; text-align: left; white-space: nowrap; }
+    @media print { body { margin: 8mm; } }
+  </style>
+</head>
+<body>${sections}</body>
+</html>`;
+}
+
+export function getVaultStorageStats(): {
+  count: number;
+  uniqueCount: number;
+  originalBytes: number;
+  compressedBytes: number;
+  savedPercent: number;
+} {
+  const index = getVaultIndex();
+  const seenKeys = new Set<string>();
+  let originalBytes = 0;
+  let compressedBytes = 0;
+
+  index.forEach((r) => {
+    const dedupKey = r.blobId || `${r.fileName}__${r.originalSize}__${r.compressedSize}`;
+    if (!seenKeys.has(dedupKey)) {
+      seenKeys.add(dedupKey);
+      originalBytes += r.originalSize || 0;
+      compressedBytes += r.compressedSize || 0;
+    }
+  });
+
+  const savedPercent =
+    originalBytes > 0
+      ? Math.max(0, Math.round(((originalBytes - compressedBytes) / originalBytes) * 100))
+      : 0;
+  return {
+    count: seenKeys.size,
+    uniqueCount: seenKeys.size,
+    originalBytes,
+    compressedBytes,
+    savedPercent
+  };
+}
+
+export function formatBytesCompact(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export interface ClassifyInwardFilesResult<T extends { name: string }> {
+  matchedFiles: T[];
+  invoiceFile: T | null;
+  packingListFile: T | null;
+}
+
+const isPackingOnlyFileName = (name: string): boolean => {
+  const lower = name.toLowerCase();
+  const hasPackingKeyword =
+    /packing|pack[_\s-]*list/i.test(lower) ||
+    /(^|[^a-z0-9])p\.?l\.?([^a-z0-9]|$)/i.test(lower);
+  const hasInvoiceKeyword =
+    /(^|[^a-z0-9])inv(oice)?([^a-z0-9]|$)|commercial/i.test(lower);
+  return hasPackingKeyword && !hasInvoiceKeyword;
+};
+
+const isPackingCapableFileName = (name: string): boolean =>
+  /packing|pack[_\s-]*list/i.test(name.toLowerCase()) ||
+  /(^|[^a-z0-9])p\.?l\.?([^a-z0-9]|$)/i.test(name.toLowerCase());
+
+/**
+ * Resolves which uploaded file(s) map to a given invoice and separates Invoice vs Packing List
+ * (or maps a single combined Excel/PDF file to both slots when packing list data is present).
+ */
+export function classifyInwardFilesForEntry<T extends { name: string }>(
+  entry: CFSLedgerEntry,
+  files: T[],
+  isFinalMode: boolean
+): ClassifyInwardFilesResult<T> {
+  if (!files || files.length === 0) {
+    return { matchedFiles: [], invoiceFile: null, packingListFile: null };
+  }
+
+  const invClean = cleanCode(entry.customInvoiceNo);
+  const explicitSourceFiles = new Set(
+    (entry.sourceShipmentJson?.sourceFiles || []).map((f) => f.trim().toLowerCase()).filter(Boolean)
+  );
+  const palletSourceFiles = new Set(
+    (entry.sourceShipmentJson?.pallets || []).map((p) => String(p.sourceFile || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const finalSourceFiles = isFinalMode
+    ? new Set(
+        (entry.finalInvoice?.sourceShipmentJson?.sourceFiles || [])
+          .concat(
+            (entry.finalInvoice?.sourceShipmentJson?.pallets || []).map((p) => String(p.sourceFile || ''))
+          )
+          .map((f) => f.trim().toLowerCase())
+          .filter(Boolean)
+      )
+    : new Set<string>();
+
+  let matchedFiles = files.filter((f) => {
+    const fLower = f.name.trim().toLowerCase();
+    const fClean = cleanCode(f.name);
+    if (isFinalMode && finalSourceFiles.has(fLower)) return true;
+    if (!isFinalMode && (explicitSourceFiles.has(fLower) || palletSourceFiles.has(fLower))) return true;
+    if (invClean && fClean.includes(invClean)) return true;
+    return false;
+  });
+
+  if (matchedFiles.length === 0) {
+    matchedFiles = files;
+  }
+
+  const hasPackingData = isFinalMode
+    ? Boolean(
+        (entry.finalInvoice?.pallets && entry.finalInvoice.pallets.length > 0) ||
+        entry.finalInvoice?.sourceShipmentJson?.packingListFound
+      )
+    : Boolean(
+        entry.sourceShipmentJson?.packingListFound ||
+        (entry.sourceShipmentJson?.pallets && entry.sourceShipmentJson.pallets.length > 0) ||
+        (entry.pallets && entry.pallets.length > 0)
+      );
+
+  if (matchedFiles.length === 1) {
+    const onlyFile = matchedFiles[0];
+    const strictPackingOnly = isPackingOnlyFileName(onlyFile.name);
+    const invoiceFile = strictPackingOnly ? null : onlyFile;
+    const packingListFile =
+      strictPackingOnly || hasPackingData || isPackingCapableFileName(onlyFile.name)
+        ? onlyFile
+        : null;
+    return { matchedFiles, invoiceFile, packingListFile };
+  }
+
+  // Multiple matched files: pair separate Invoice & Packing List files cleanly
+  const explicitPackingFile =
+    matchedFiles.find((f) => isPackingOnlyFileName(f.name)) ||
+    matchedFiles.find((f) => isPackingCapableFileName(f.name) && matchedFiles.some((other) => other !== f && !isPackingOnlyFileName(other.name))) ||
+    null;
+
+  const invoiceFile =
+    matchedFiles.find((f) => f !== explicitPackingFile && !isPackingOnlyFileName(f.name)) ||
+    matchedFiles.find((f) => f !== explicitPackingFile) ||
+    (isPackingOnlyFileName(matchedFiles[0].name) ? null : matchedFiles[0]);
+
+  const packingListFile =
+    explicitPackingFile ||
+    (hasPackingData ? invoiceFile : null);
+
+  return { matchedFiles, invoiceFile, packingListFile };
+}
+
+export async function archiveInwardFilesToVault(
+  entry: CFSLedgerEntry,
+  files: File[],
+  isFinalMode: boolean
+): Promise<VaultDocumentRecord[]> {
+  if (!files || files.length === 0 || !entry.customInvoiceNo) return [];
+  const { invoiceFile, packingListFile } = classifyInwardFilesForEntry(entry, files, isFinalMode);
+  const saved: VaultDocumentRecord[] = [];
+  const primarySlot: VaultDocSlot = isFinalMode ? 'FINAL_INVOICE' : 'CARTING_INVOICE';
+
+  if (invoiceFile) {
+    saved.push(
+      await saveDocumentToVault({
+        slot: primarySlot,
+        invoiceNo: entry.customInvoiceNo,
+        linkedInvoiceNos: [entry.customInvoiceNo],
+        customer: entry.customer,
+        fileOrBlob: invoiceFile,
+        fileName: invoiceFile.name,
+        mimeType: invoiceFile.type,
+        source: 'UPLOADED'
+      })
+    );
+  }
+
+  if (packingListFile) {
+    saved.push(
+      await saveDocumentToVault({
+        slot: 'PACKING_LIST',
+        invoiceNo: entry.customInvoiceNo,
+        linkedInvoiceNos: [entry.customInvoiceNo],
+        customer: entry.customer,
+        fileOrBlob: packingListFile,
+        fileName: packingListFile.name,
+        mimeType: packingListFile.type,
+        source: 'UPLOADED'
+      })
+    );
+  }
+
+  return saved;
+}

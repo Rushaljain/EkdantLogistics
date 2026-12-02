@@ -205,6 +205,7 @@ export interface ExtractedShipmentJSON {
 
   // Granular Pallet Breakdown
   pallets: ExtractedPallet[];
+  packingListFound?: boolean;
 
   // Discrepancy & Validation Warnings
   discrepancyWarnings: string[];
@@ -638,6 +639,8 @@ export interface LinkedShortFill {
   palletNumber?: string | number;
   arrivedPalletNumber?: string | number;
   unitsFilled: number;
+  grossWeightKg?: number;
+  netWeightKg?: number;
   filledDate: string;
   filledMonth: string;
   dispatched?: boolean;
@@ -669,6 +672,8 @@ export interface ShortFillLink {
   palletNumber?: string | number;
   arrivedPalletNumber?: string | number;
   unitsFilled: number;
+  grossWeightKg?: number;
+  netWeightKg?: number;
   dispatched?: boolean;
   date?: string;
   filledDate?: string;
@@ -683,6 +688,8 @@ export interface PalletStockUnit {
   receivedBatteries: number;
   netWeightKg: number;
   grossWeightKg: number;
+  invoicedNetWeightKg?: number;
+  invoicedGrossWeightKg?: number;
   status: PalletStockStatus;
   invoiceNumber?: string;
   containerNo?: string;
@@ -698,6 +705,62 @@ export interface PalletStockUnit {
   receiptStatus?: PalletRowReceiptStatus;
   partialReceipts?: PartialReceiptLog[];
   pendingUnits?: number;
+}
+
+export interface FinalInvoicePalletRow {
+  palletNumber: string;
+  model: string;
+  quantity: number;
+  grossWeightKg: number;
+  netWeightKg: number;
+  palletWeightKg: number;
+}
+
+export interface FinalInvoiceSnapshot {
+  fileName: string;
+  uploadedAt: string;
+  invoiceNo?: string;
+  invoiceDate?: string;
+  totalPallets: number;
+  totalUnits: number;
+  totalGrossWeightKg: number;
+  totalNetWeightKg: number;
+  totalPalletWeightKg: number;
+  pallets: FinalInvoicePalletRow[];
+  sourceShipmentJson?: ExtractedShipmentJSON;
+}
+
+export interface FinalInvoiceComparisonRow {
+  palletNumber: string;
+  modelNumber: string;
+  finalModelNumber: string;
+  cartingQty: number;
+  finalQty: number;
+  qtyDiff: number; // finalQty - cartingQty
+  missingQty: number; // max(0, cartingQty - finalQty)
+  cartingGrossWeightKg: number;
+  finalGrossWeightKg: number;
+  cartingNetWeightKg: number;
+  finalNetWeightKg: number;
+  cartingPalletWeightKg: number;
+  finalPalletWeightKg: number;
+  status: 'MATCH' | 'SHORTFALL' | 'EXTRA' | 'CHANGED';
+}
+
+export interface FinalInvoiceComparisonSummary {
+  rows: FinalInvoiceComparisonRow[];
+  totalCartingPallets: number;
+  totalFinalPallets: number;
+  totalCartingQty: number;
+  totalFinalQty: number;
+  totalMissingQty: number;
+  totalCartingGrossKg: number;
+  totalFinalGrossKg: number;
+  totalCartingNetKg: number;
+  totalFinalNetKg: number;
+  totalCartingPalletWtKg: number;
+  totalFinalPalletWtKg: number;
+  missingPalletNumbers: string[];
 }
 
 export interface CFSLedgerEntry {
@@ -735,6 +798,10 @@ export interface CFSLedgerEntry {
   // Gate-In & DG/BL Flags
   dgCreated?: boolean;
   blCreated?: boolean;
+
+  // Inward Batch Grouping (Multi-Invoice Queue)
+  inwardBatchId?: string;
+  inwardRefNo?: string;
 
   // Inward Completion Lifecycle (Multi-Part Arrivals)
   inwardStatus?: 'COMPLETED' | 'PENDING_INWARD';
@@ -777,6 +844,10 @@ export interface CFSLedgerEntry {
   // Sprint 6: Persisted full source shipment json & dispatch pallet ids
   sourceShipmentJson?: ExtractedShipmentJSON;
   dispatchedPalletIds?: string[];
+
+  // Carting vs. Final Invoice Reconciliation
+  finalInvoiceUploaded?: boolean;
+  finalInvoice?: FinalInvoiceSnapshot;
 }
 
 export type CustomerStockAlert = 'STOCK_OUT' | 'LOW_STOCK' | 'FACTORY_SHORTFALL' | 'OK';
@@ -894,5 +965,39 @@ export interface DgCargoItemLine {
   palletNumbers: string[];
   palletRange: string;
 }
+
+export type VaultDocSlot =
+  | 'CARTING_INVOICE'
+  | 'FINAL_INVOICE'
+  | 'PACKING_LIST'
+  | 'TAX_INVOICE'
+  | 'SHIPPING_BILL'
+  | 'DG_DECLARATION'
+  | 'BILL_OF_LADING'
+  | 'LOADING_SHEET';
+
+export type VaultDocScope = 'INVOICE' | 'CONTAINER';
+
+export interface VaultDocumentRecord {
+  id: string;
+  blobId?: string;
+  slot: VaultDocSlot;
+  scope: VaultDocScope;
+  invoiceNo: string;
+  linkedInvoiceNos: string[];
+  containerNo?: string;
+  customer?: string;
+  fileName: string;
+  mimeType: string;
+  originalSize: number;
+  compressedSize: number;
+  compressionType: 'gzip' | 'none';
+  source: 'UPLOADED' | 'GENERATED';
+  storagePath?: string;
+  cloudSyncedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 
 

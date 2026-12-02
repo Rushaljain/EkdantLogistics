@@ -26,7 +26,8 @@ import {
   toExactWeight,
   formatToDDMMYYYY,
   getSuppliedShortFillsForInvoice,
-  getInvoiceCartingStatus
+  isEntryReadyForDispatch,
+  cleanPalletNumber
 } from '../utils/inventoryStore.ts';
 
 interface CompactInvoiceBlockProps {
@@ -38,7 +39,6 @@ interface CompactInvoiceBlockProps {
   onSelectAllPallets: (palletIds: string[], customer: string) => void;
   onDeselectAllPallets: (palletIds: string[]) => void;
   onConfirmFullGateIn?: (entryId: string) => void;
-  onOpenDispatch: (entry: CFSLedgerEntry) => void;
   onLoadCheckedIntoWorkspace?: (pallets: PalletStockUnit[]) => void;
   onGenerateDgBl?: (entry: CFSLedgerEntry, pallets: PalletStockUnit[]) => void;
   onRecordShortFill: (entry: CFSLedgerEntry) => void;
@@ -58,7 +58,6 @@ export function CompactInvoiceBlock({
   onTogglePallet,
   onSelectAllPallets,
   onDeselectAllPallets,
-  onOpenDispatch,
   onRecordShortFill,
   onDeleteInvoice,
   onEditInward,
@@ -102,18 +101,18 @@ export function CompactInvoiceBlock({
   // Pallet lists
   const allPallets = useMemo(() => entry.pallets || [], [entry.pallets]);
   const readyPallets = useMemo(
-    () => allPallets.filter((p) => p.status === 'IN_WAREHOUSE'),
+    () => allPallets.filter((p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0),
     [allPallets]
   );
-  const invoicePalletIds = useMemo(() => allPallets.map((p) => p.id), [allPallets]);
   const readyPalletIds = useMemo(() => readyPallets.map((p) => p.id), [readyPallets]);
 
   // Selected state for this specific invoice
   const selectedThisInvoiceCount = useMemo(
-    () => invoicePalletIds.filter((id) => selectedPalletIds.has(id)).length,
-    [invoicePalletIds, selectedPalletIds]
+    () => readyPalletIds.filter((id) => selectedPalletIds.has(id)).length,
+    [readyPalletIds, selectedPalletIds]
   );
   const areAllReadySelected = readyPalletIds.length > 0 && readyPalletIds.every((id) => selectedPalletIds.has(id));
+  const isPartiallySelected = selectedThisInvoiceCount > 0 && !areAllReadySelected;
 
   // Units Mode State: allows operator to specify custom units to dispatch per pallet
   const [unitsMode, setUnitsMode] = useState(false);
@@ -192,19 +191,24 @@ export function CompactInvoiceBlock({
   // Rule: Fully Received, Shortfall, Shortfill -> Ready to Dispatch
   //       Not Received, Partially Received -> Not Ready to Dispatch
   //       Even if 1 pallet is partially received or not received -> Not Ready to Dispatch
-  const { cartingStatus, stockStatus } = useMemo(() => {
-    const cStatus = getInvoiceCartingStatus(entry);
+  const { cartingStatus, stockStatus, awaitingFinalInvoice } = useMemo(() => {
+    const readiness = isEntryReadyForDispatch(entry);
+    const cStatus = readiness.cartingStatus;
     let sStatus: 'Ready to Dispatch' | 'Not Ready to Dispatch' | 'Dispatched' = 'Ready to Dispatch';
 
     if (isFullyDispatched) {
       sStatus = 'Dispatched';
-    } else if (cStatus === 'Not Received' || cStatus === 'Partially Received') {
+    } else if (!readiness.ready) {
       sStatus = 'Not Ready to Dispatch';
     } else {
       sStatus = 'Ready to Dispatch';
     }
 
-    return { cartingStatus: cStatus, stockStatus: sStatus };
+    const waitingFinal =
+      !isFullyDispatched &&
+      !entry.finalInvoiceUploaded;
+
+    return { cartingStatus: cStatus, stockStatus: sStatus, awaitingFinalInvoice: waitingFinal };
   }, [entry, isFullyDispatched]);
 
   // Helper to render one side-by-side pallet table
@@ -217,19 +221,20 @@ export function CompactInvoiceBlock({
       );
     }
     return (
-      <div className="bg-surface border border-divider/80 rounded-xl shadow-2xs overflow-hidden">
-        <table className="w-full text-xs font-mono border-collapse select-text">
-          <thead className="bg-surface-secondary/60 border-b border-divider text-[11px] font-semibold text-content-secondary select-none">
-            <tr>
-              <th className="p-2.5 w-9 text-center border-r border-divider/50"></th>
-              <th className="p-2.5 text-left border-r border-divider/50 whitespace-nowrap">PLT No.</th>
-              <th className="p-2.5 text-left border-r border-divider/50 whitespace-nowrap min-w-[120px]">Item / SKU</th>
-              <th className="p-2.5 text-center border-r border-divider/50 whitespace-nowrap">Type</th>
-              <th className="p-2.5 text-right border-r border-divider/50 whitespace-nowrap">Qty (Units)</th>
-              <th className="p-2.5 text-right border-r border-divider/50 whitespace-nowrap">Gross Weight (kg)</th>
-              <th className="p-2.5 text-center whitespace-nowrap">Status</th>
-            </tr>
-          </thead>
+      <div className="bg-surface border border-divider/80 rounded-xl shadow-2xs overflow-hidden min-w-0">
+        <div className="overflow-x-auto">
+          <table className="w-full text-[11px] font-mono border-collapse select-text">
+            <thead className="bg-surface-secondary/60 border-b border-divider text-[10px] font-semibold text-content-secondary select-none">
+              <tr>
+                <th className="px-2 py-2 w-8 text-center border-r border-divider/50"></th>
+                <th className="px-2 py-2 text-left border-r border-divider/50 whitespace-nowrap">PLT No.</th>
+                <th className="px-2 py-2 text-left border-r border-divider/50 whitespace-nowrap">Item / SKU</th>
+                <th className="px-2 py-2 text-center border-r border-divider/50 whitespace-nowrap">Type</th>
+                <th className="px-2 py-2 text-right border-r border-divider/50 whitespace-nowrap">Qty</th>
+                <th className="px-2 py-2 text-right border-r border-divider/50 whitespace-nowrap">Gross (kg)</th>
+                <th className="px-2 py-2 text-center whitespace-nowrap">Status</th>
+              </tr>
+            </thead>
           <tbody className="divide-y divide-divider/50 tabular-nums">
             {pallets.map((pallet) => {
               const isSelected = selectedPalletIds.has(pallet.id);
@@ -247,25 +252,31 @@ export function CompactInvoiceBlock({
                 : exactPalletGrossKg;
 
               // Check if this pallet has linked shortfills (received shortfill from another invoice)
-              const matchingShortfall = (entry.shortfalls || []).find(
-                (sf) => String(sf.palletNumber).trim() === String(displayPalletNum).trim() ||
-                        String(sf.palletNumber).trim() === String(pallet.palletNumber).trim()
-              );
+              const cleanDispPlt = cleanPalletNumber(displayPalletNum).toUpperCase();
+              const cleanRawPlt = cleanPalletNumber(pallet.palletNumber).toUpperCase();
+              const matchingShortfall = (entry.shortfalls || []).find((sf) => {
+                const sfClean = cleanPalletNumber(sf.palletNumber).toUpperCase();
+                return sfClean === cleanDispPlt || sfClean === cleanRawPlt;
+              });
               const linkedFills = matchingShortfall?.linkedShortFills || [];
               const hasAttachedShortFill = linkedFills.length > 0;
               const shortfillUnitsTotal = linkedFills.reduce((s, l) => s + (l.unitsFilled || 0), 0);
+              const shortfillWeightTotal = toExactWeight(linkedFills.reduce((s, l) => s + (l.grossWeightKg || 0), 0));
               const shortfillSources = linkedFills.map((l) => `#${l.shortFillInvoiceNo}`).join(', ');
 
               // Check if this pallet is a shortfill supplier (supplies units to a prior shortfall)
-              const supplierLink = (suppliedShortFills || []).find(
-                (sfl) => String(sfl.arrivedPalletNumber || sfl.palletNumber).trim() === String(displayPalletNum).trim() ||
-                        String(sfl.arrivedPalletNumber || sfl.palletNumber).trim() === String(pallet.palletNumber).trim()
-              );
+              const supplierLink = (suppliedShortFills || []).find((sfl) => {
+                const sflClean = cleanPalletNumber(sfl.arrivedPalletNumber || sfl.palletNumber).toUpperCase();
+                return sflClean === cleanDispPlt || sflClean === cleanRawPlt;
+              });
 
               // Determine Pallet Type: "Shortfall" | "Shortfill" | "Partial" | "Pending" | "Full"
               const isShortfillType = hasAttachedShortFill || Boolean(supplierLink);
               const recBat = pallet.receivedBatteries || 0;
-              const isPartialType = pallet.receiptStatus === 'PARTIALLY_RECEIVED' || (recBat > 0 && ((pallet.pendingUnits || 0) > 0 || (pallet.invoicedBatteries || 0) > recBat));
+              const isExplicitShortfallRow = pallet.receiptStatus === 'SHORTFALL' || Boolean(matchingShortfall);
+              const isPartialType =
+                pallet.receiptStatus === 'PARTIALLY_RECEIVED' ||
+                (!isExplicitShortfallRow && recBat > 0 && ((pallet.pendingUnits || 0) > 0 || (pallet.invoicedBatteries || 0) > recBat));
               const isPendingType = (pallet.receiptStatus === 'NOT_RECEIVED' || pallet.status === 'PENDING_GATE_IN') && recBat === 0 && pallet.receiptStatus !== 'SHORTFALL';
               const hasExplicitShortfall = (pallet.receiptStatus === 'SHORTFALL' && recBat === 0) || Boolean(
                 matchingShortfall && (matchingShortfall.shortfallUnits > 0 || matchingShortfall.remainingShortfallUnits > 0) && recBat === 0
@@ -285,14 +296,14 @@ export function CompactInvoiceBlock({
                 <tr
                   key={pallet.id}
                   onClick={() => {
-                    if (!isStuffed && !isPending) {
+                    if (!isStuffed && !isPending && entry.finalInvoiceUploaded) {
                       onTogglePallet(pallet.id, entry.customer);
                     }
                   }}
                   className={`transition-colors select-none ${
                     isStuffed
                       ? 'bg-slate-50/70 text-content-muted cursor-not-allowed'
-                      : isPending
+                      : isPending || !entry.finalInvoiceUploaded
                       ? 'bg-amber-50/30 text-amber-900 cursor-not-allowed'
                       : isSelected
                       ? 'bg-brand-primary-soft/70 hover:bg-brand-primary-soft cursor-pointer'
@@ -300,13 +311,17 @@ export function CompactInvoiceBlock({
                   }`}
                 >
                   {/* Checkbox */}
-                  <td className="p-2.5 text-center border-r border-divider/50" onClick={(e) => e.stopPropagation()}>
+                  <td className="px-2 py-2 text-center border-r border-divider/50" onClick={(e) => e.stopPropagation()}>
                     {!isStuffed && !isPending ? (
                       <input
                         type="checkbox"
+                        disabled={!entry.finalInvoiceUploaded}
                         checked={isSelected}
-                        onChange={() => onTogglePallet(pallet.id, entry.customer)}
-                        className="rounded border-divider text-brand-primary focus:ring-brand-primary cursor-pointer w-3.5 h-3.5"
+                        onChange={() => {
+                          if (entry.finalInvoiceUploaded) onTogglePallet(pallet.id, entry.customer);
+                        }}
+                        title={!entry.finalInvoiceUploaded ? 'Upload Final Invoice before dispatching' : undefined}
+                        className="rounded border-divider text-brand-primary focus:ring-brand-primary cursor-pointer w-3.5 h-3.5 disabled:opacity-40 disabled:cursor-not-allowed"
                       />
                     ) : (
                       <span className="text-content-muted text-[10px]">—</span>
@@ -314,7 +329,7 @@ export function CompactInvoiceBlock({
                   </td>
 
                   {/* PLT No. */}
-                  <td className="p-2.5 font-bold text-brand-primary border-r border-divider/50 whitespace-nowrap">
+                  <td className="px-2 py-2 font-bold text-brand-primary border-r border-divider/50 whitespace-nowrap">
                     <div className="flex flex-col">
                       <span>PLT #{displayPalletNum}</span>
                       {pallet.isFloorStock && (
@@ -346,14 +361,14 @@ export function CompactInvoiceBlock({
 
                   {/* Item / SKU */}
                   <td
-                    className="p-2.5 font-mono text-[11px] text-content-primary border-r border-divider/50 max-w-[130px] truncate"
+                    className="px-2 py-2 font-mono text-[11px] text-content-primary border-r border-divider/50 max-w-[110px] truncate"
                     title={pallet.model}
                   >
                     {pallet.model || 'GENERIC'}
                   </td>
 
                   {/* Type: Full / Shortfall / Shortfill */}
-                  <td className="p-2.5 text-center border-r border-divider/50 whitespace-nowrap">
+                  <td className="px-2 py-2 text-center border-r border-divider/50 whitespace-nowrap">
                     <span
                       className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono uppercase tracking-wider ${
                         palletType === 'Shortfill'
@@ -390,7 +405,7 @@ export function CompactInvoiceBlock({
                   </td>
 
                   {/* Qty (u) */}
-                  <td className="p-2.5 text-right font-bold text-content-primary border-r border-divider/50 whitespace-nowrap">
+                  <td className="px-2 py-2 text-right font-bold text-content-primary border-r border-divider/50 whitespace-nowrap">
                     {unitsMode && !isStuffed && !isPending ? (
                       <div className="flex items-center justify-end space-x-1" onClick={(e) => e.stopPropagation()}>
                         <input
@@ -410,13 +425,35 @@ export function CompactInvoiceBlock({
                       </div>
                     ) : (
                       <div className="flex flex-col items-end">
-                        <span>{pallet.receivedBatteries || pallet.invoicedBatteries} Units</span>
+                        {isPendingType ? (
+                          <span className="text-amber-800">
+                            0 / {pallet.invoicedBatteries || pallet.pendingUnits || 0} Units
+                          </span>
+                        ) : isPartialType ? (
+                          <>
+                            <span>{recBat} / {pallet.invoicedBatteries || recBat} Units</span>
+                            <span className="text-[10px] text-indigo-700 font-semibold font-mono">
+                              ({pallet.pendingUnits || Math.max(0, (pallet.invoicedBatteries || 0) - recBat)} u pending)
+                            </span>
+                          </>
+                        ) : isExplicitShortfallRow && (pallet.invoicedBatteries || 0) > recBat ? (
+                          <>
+                            <span>{recBat} / {pallet.invoicedBatteries} Units</span>
+                            {!hasAttachedShortFill && (
+                              <span className="text-[10px] text-amber-800 font-semibold font-mono">
+                                ({matchingShortfall ? (matchingShortfall.remainingShortfallUnits ?? matchingShortfall.shortfallUnits) : Math.max(0, (pallet.invoicedBatteries || 0) - recBat)} u shortfall)
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span>{pallet.receivedBatteries ?? pallet.invoicedBatteries ?? 0} Units</span>
+                        )}
                         {hasAttachedShortFill && (
                           <span
                             className="text-[10px] text-purple-700 font-semibold font-mono"
-                            title={`Includes +${shortfillUnitsTotal} units recovered from ${shortfillSources}`}
+                            title={`Includes +${shortfillUnitsTotal} units${shortfillWeightTotal > 0 ? ` (+${shortfillWeightTotal} kg)` : ''} recovered from ${shortfillSources}`}
                           >
-                            (+{shortfillUnitsTotal} u via {shortfillSources})
+                            (+{shortfillUnitsTotal} u{shortfillWeightTotal > 0 ? ` / ${shortfillWeightTotal} kg` : ''} via {shortfillSources})
                           </span>
                         )}
                         {supplierLink && (
@@ -432,7 +469,7 @@ export function CompactInvoiceBlock({
                   </td>
 
                   {/* Gross Weight (kg) */}
-                  <td className="p-2.5 text-right font-mono text-content-secondary border-r border-divider/50 whitespace-nowrap">
+                  <td className="px-2 py-2 text-right font-mono text-content-secondary border-r border-divider/50 whitespace-nowrap">
                     {displayGrossKg.toLocaleString(undefined, {
                       minimumFractionDigits: 1,
                       maximumFractionDigits: 3
@@ -441,7 +478,7 @@ export function CompactInvoiceBlock({
                   </td>
 
                   {/* Status Badge */}
-                  <td className="p-2.5 text-center whitespace-nowrap">
+                  <td className="px-2 py-2 text-center whitespace-nowrap">
                     <span
                       className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono uppercase tracking-wider ${
                         isStuffed
@@ -458,7 +495,8 @@ export function CompactInvoiceBlock({
               );
             })}
           </tbody>
-        </table>
+          </table>
+        </div>
       </div>
     );
   };
@@ -471,9 +509,57 @@ export function CompactInvoiceBlock({
       <tr
         onClick={onToggleExpand}
         className={`transition-colors select-none cursor-pointer ${
-          isExpanded ? 'bg-indigo-50/25 border-b border-divider' : 'hover:bg-slate-50/70'
+          areAllReadySelected || isPartiallySelected
+            ? 'bg-brand-primary-soft/40 hover:bg-brand-primary-soft/60 border-b border-divider'
+            : isExpanded
+            ? 'bg-indigo-50/25 border-b border-divider'
+            : 'hover:bg-slate-50/70'
         }`}
       >
+        {/* Col 0: Invoice Selection Checkbox */}
+        <td
+          className="p-3 w-10 text-center border-r border-divider/50"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {readyPalletIds.length > 0 ? (
+            <div className="flex flex-col items-center justify-center">
+              <input
+                type="checkbox"
+                disabled={!entry.finalInvoiceUploaded}
+                checked={areAllReadySelected}
+                ref={(el) => {
+                  if (el) el.indeterminate = isPartiallySelected;
+                }}
+                onChange={() => {
+                  if (!entry.finalInvoiceUploaded) return;
+                  if (areAllReadySelected) {
+                    onDeselectAllPallets(readyPalletIds);
+                  } else {
+                    onSelectAllPallets(readyPalletIds, entry.customer);
+                  }
+                }}
+                className="rounded border-divider text-brand-primary focus:ring-brand-primary cursor-pointer w-3.5 h-3.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                title={
+                  !entry.finalInvoiceUploaded
+                    ? `Upload Final Invoice for #${entry.customInvoiceNo} before dispatching`
+                    : areAllReadySelected
+                    ? `Deselect all ${readyPalletIds.length} ready pallets in #${entry.customInvoiceNo}`
+                    : `Select ${readyPalletIds.length} ready pallets in #${entry.customInvoiceNo} for Dispatch`
+                }
+              />
+              {isPartiallySelected && (
+                <span className="text-[9px] font-mono font-bold text-brand-primary mt-0.5 leading-none">
+                  {selectedThisInvoiceCount}/{readyPalletIds.length}
+                </span>
+              )}
+            </div>
+          ) : (
+            <span className="text-content-muted text-[10px]" title="No ready floor pallets available to dispatch">
+              —
+            </span>
+          )}
+        </td>
+
         {/* Col 1: Invoice Number & Month Badge */}
         <td className="p-3 border-r border-divider/50 whitespace-nowrap">
           <div className="flex items-center space-x-2">
@@ -569,10 +655,25 @@ export function CompactInvoiceBlock({
             </span>
           )}
           {stockStatus === 'Not Ready to Dispatch' && (
-            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-orange-200 border border-orange-400 text-orange-950 select-none shadow-2xs">
-              <Lock className="w-3.5 h-3.5 mr-1 text-orange-800" />
-              <span>Not Ready to Dispatch</span>
-            </span>
+            <div className="inline-flex flex-col items-center gap-0.5">
+              <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-orange-200 border border-orange-400 text-orange-950 select-none shadow-2xs">
+                <Lock className="w-3.5 h-3.5 mr-1 text-orange-800" />
+                <span>Not Ready to Dispatch</span>
+              </span>
+              {awaitingFinalInvoice && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditInward?.(entry);
+                  }}
+                  className="text-[10px] font-semibold text-amber-800 hover:text-amber-950 underline cursor-pointer"
+                  title="Click to open Edit Inward and upload Final Invoice"
+                >
+                  Awaiting Final Invoice
+                </button>
+              )}
+            </div>
           )}
           {stockStatus === 'Dispatched' && (
             <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-200 border border-slate-300 text-slate-800 select-none shadow-2xs">
@@ -648,19 +749,6 @@ export function CompactInvoiceBlock({
                     <span>Dispatch Tool</span>
                   </button>
                 )}
-                {onOpenDispatch && (entry.balancePallets || 0) > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowActionMenu(false);
-                      onOpenDispatch(entry);
-                    }}
-                    className="w-full px-3 py-2 hover:bg-emerald-50 text-emerald-700 flex items-center space-x-2 text-xs transition-colors cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Dispatch</span>
-                  </button>
-                )}
                 {hasOpenShortfall && (
                   <button
                     type="button"
@@ -696,7 +784,7 @@ export function CompactInvoiceBlock({
           ========================================================================= */}
       {isExpanded && (
         <tr className="bg-surface">
-          <td colSpan={9} className="p-4 sm:p-5 border-t border-divider space-y-4">
+          <td colSpan={10} className="p-4 sm:p-5 border-t border-divider space-y-4">
             {/* A. FOUR SUMMARY METRICS + SHIPMENT METADATA (Horizontal 5-block grid) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
               {/* 1. Invoiced */}
@@ -917,7 +1005,7 @@ export function CompactInvoiceBlock({
               </div>
 
               {/* Two Side-by-Side Pallet Tables */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
                 {renderPalletTable(leftTablePallets)}
                 {renderPalletTable(rightTablePallets)}
               </div>

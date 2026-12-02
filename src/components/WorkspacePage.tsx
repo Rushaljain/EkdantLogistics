@@ -17,7 +17,8 @@ import {
   AlertTriangle,
   Save,
   Plus,
-  Trash2
+  Trash2,
+  FolderOpen
 } from 'lucide-react';
 import type {
   ExtractedShipmentJSON,
@@ -29,8 +30,10 @@ import { DgDocumentCanvas } from './DgDocumentCanvas.tsx';
 import { BlDocumentCanvas } from './BlDocumentCanvas.tsx';
 import { ContainerBayWorkspace } from './ContainerBayWorkspace.tsx';
 import { DateInput } from './DateInput.tsx';
-import { synthesizePalletRanges } from '../utils/manifestKeywordReference.ts';
+import { normalizeShippingMarksWithPalletRanges } from '../utils/manifestKeywordReference.ts';
 import { syncStage2FieldsToLedger, executeWorkspaceDispatch, formatToDDMMYYYY, markLedgerDocumentCreated } from '../utils/inventoryStore.ts';
+import { generateManifestHtml } from '../utils/documentExporter.ts';
+import { getVaultStorageStats, saveDocumentToVault } from '../utils/documentVault.ts';
 import { InventoryStockSelector } from './InventoryStockSelector.tsx';
 
 export type WorkspaceTab = 'dg_manifest' | 'bl_manifest' | 'container_bay' | 'extracted_data' | 'export_center';
@@ -65,6 +68,7 @@ interface WorkspacePageProps {
   onOpenApiKeyModal: () => void;
   hasCustomKey: boolean;
   onOpenInventory?: () => void;
+  onOpenDocs?: () => void;
 
   // Export actions
   onPrintPdf: (docType: FormatDocumentType) => void;
@@ -78,8 +82,8 @@ interface WorkspacePageProps {
 export function WorkspacePage({
   shipmentJson,
   onUpdateShipment,
-  activeDgFormat: _activeDgFormat,
-  activeBlFormat: _activeBlFormat,
+  activeDgFormat,
+  activeBlFormat,
   dgFormats,
   blFormats,
   selectedDgFormatId,
@@ -102,6 +106,7 @@ export function WorkspacePage({
   onOpenApiKeyModal: _onOpenApiKeyModal,
   hasCustomKey: _hasCustomKey,
   onOpenInventory,
+  onOpenDocs,
   onPrintPdf,
   onDownloadDocx,
   onDownloadHtml,
@@ -169,11 +174,49 @@ export function WorkspacePage({
     };
   });
 
+  const [vaultDocCount, setVaultDocCount] = useState<number>(() => getVaultStorageStats().count);
+
+  useEffect(() => {
+    const refreshVault = () => setVaultDocCount(getVaultStorageStats().count);
+    window.addEventListener('ekdant-vault-updated', refreshVault);
+    return () => window.removeEventListener('ekdant-vault-updated', refreshVault);
+  }, []);
+
+  const archiveWorkspaceDoc = (docType: FormatDocumentType, targetShipment: ExtractedShipmentJSON = shipmentJson) => {
+    try {
+      const invList = (targetShipment.invoiceNumbers || [])
+        .map((n) => String(n || '').trim())
+        .filter(Boolean);
+      const primaryInv = invList[0] || targetShipment.bookingNumber || targetShipment.shipperReference || '';
+      if (!primaryInv) return;
+      const format = docType === 'DG' ? activeDgFormat : activeBlFormat;
+      const fields = docType === 'DG' ? mappedDgFields : mappedBlFields;
+      const html = generateManifestHtml(targetShipment, format, fields);
+      const blob = new Blob([html], { type: 'text/html' });
+      const cleanCont = (targetShipment.containerNumber || '').trim();
+      const safeInv = primaryInv.replace(/[^a-zA-Z0-9-_]/g, '_');
+      void saveDocumentToVault({
+        slot: docType === 'DG' ? 'DG_DECLARATION' : 'BILL_OF_LADING',
+        invoiceNo: primaryInv,
+        linkedInvoiceNos: invList.length > 0 ? invList : [primaryInv],
+        containerNo: cleanCont && cleanCont !== '---' ? cleanCont : undefined,
+        customer: targetShipment.consigneeName,
+        fileOrBlob: blob,
+        fileName: `${docType}_Manifest_${safeInv}.html`,
+        mimeType: 'text/html',
+        source: 'GENERATED'
+      });
+    } catch (err) {
+      console.warn('[WorkspacePage] Failed to archive doc to Vault:', err);
+    }
+  };
+
   // Standalone Document Creation tracking (DG / BL)
   const handlePrintPdf = (docType: FormatDocumentType) => {
     if (shipmentJson.sourceLedgerIds && shipmentJson.sourceLedgerIds.length > 0) {
       markLedgerDocumentCreated(shipmentJson.sourceLedgerIds, docType);
     }
+    archiveWorkspaceDoc(docType, shipmentJson);
     onPrintPdf(docType);
   };
 
@@ -181,6 +224,7 @@ export function WorkspacePage({
     if (shipmentJson.sourceLedgerIds && shipmentJson.sourceLedgerIds.length > 0) {
       markLedgerDocumentCreated(shipmentJson.sourceLedgerIds, docType);
     }
+    archiveWorkspaceDoc(docType, overrideShipment || shipmentJson);
     onDownloadDocx(docType, overrideShipment);
   };
 
@@ -188,6 +232,7 @@ export function WorkspacePage({
     if (shipmentJson.sourceLedgerIds && shipmentJson.sourceLedgerIds.length > 0) {
       markLedgerDocumentCreated(shipmentJson.sourceLedgerIds, docType);
     }
+    archiveWorkspaceDoc(docType, shipmentJson);
     onDownloadHtml(docType);
   };
 
@@ -196,6 +241,8 @@ export function WorkspacePage({
       markLedgerDocumentCreated(shipmentJson.sourceLedgerIds, 'DG');
       markLedgerDocumentCreated(shipmentJson.sourceLedgerIds, 'BL');
     }
+    archiveWorkspaceDoc('DG', shipmentJson);
+    archiveWorkspaceDoc('BL', shipmentJson);
     onDownloadZip();
   };
 
@@ -307,6 +354,8 @@ export function WorkspacePage({
     };
     onUpdateShipment(updated);
     syncStage2FieldsToLedger(updated);
+    archiveWorkspaceDoc('DG', updated);
+    archiveWorkspaceDoc('BL', updated);
     setShowDispatchConfirmModal(false);
 
     const totalUnits = shipmentJson.totalBoxes || 0;
@@ -407,15 +456,10 @@ export function WorkspacePage({
     const scopedBoxes = scopedPallets.reduce((s, p) => s + (p.boxCount || 0), 0);
     const scopedGross = scopedPallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
     const scopedNet = scopedPallets.reduce((s, p) => s + (p.netWeightKg || 0), 0);
-    const palletRanges = synthesizePalletRanges(scopedPallets);
-    const palletStr = palletRanges.join(', ');
-
-    let scopedMarks = (shipmentJson.shippingMarks || '')
-      .replace(/(?:\r?\n)?PALLET\s*NOS?:\s*[^\r\n]*/gi, '')
-      .trim();
-    if (palletStr) {
-      scopedMarks = scopedMarks ? `${scopedMarks}\nPALLET NOS: ${palletStr}` : `PALLET NOS: ${palletStr}`;
-    }
+    const scopedMarks = normalizeShippingMarksWithPalletRanges(
+      shipmentJson.shippingMarks || '',
+      scopedPallets
+    );
 
     return {
       ...shipmentJson,
@@ -520,13 +564,15 @@ export function WorkspacePage({
 
           <div className="h-4 w-px bg-divider" />
 
-          {/* Navigation Dropdown: Warehouse / Dispatch Tool */}
+          {/* Navigation Dropdown: Warehouse / Dispatch Tool / Docs */}
           <div className="relative">
             <select
               value="workspace"
               onChange={(e) => {
                 if (e.target.value === 'inventory' && onOpenInventory) {
                   onOpenInventory();
+                } else if (e.target.value === 'docs' && onOpenDocs) {
+                  onOpenDocs();
                 }
               }}
               className="pl-3 pr-8 py-1.5 bg-surface border border-divider rounded-lg font-bold text-xs sm:text-sm text-content-primary focus:outline-none focus:border-brand-primary cursor-pointer appearance-none shadow-2xs hover:bg-surface-secondary transition-colors"
@@ -534,9 +580,27 @@ export function WorkspacePage({
             >
               <option value="workspace">Dispatch Tool</option>
               <option value="inventory">Warehouse</option>
+              <option value="docs">Docs Vault</option>
             </select>
             <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
+
+          {onOpenDocs && (
+            <button
+              type="button"
+              onClick={onOpenDocs}
+              className="px-3 py-1.5 rounded-lg bg-surface border border-divider hover:border-brand-primary/50 hover:bg-surface-secondary text-content-primary text-xs font-semibold flex items-center space-x-1.5 shadow-2xs transition-colors cursor-pointer"
+              title="Open 8-Document Vault for all invoices & shipments"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-brand-primary" />
+              <span>Docs</span>
+              {vaultDocCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-brand-primary/10 text-brand-primary text-[10px] font-mono font-bold">
+                  {vaultDocCount}
+                </span>
+              )}
+            </button>
+          )}
         </div>
 
         {/* Right: Header Utilities */}

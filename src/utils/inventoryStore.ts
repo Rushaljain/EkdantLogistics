@@ -20,10 +20,18 @@ import type {
   LinkedShortFill,
   MergedTransfer,
   TrashBinItem,
-  FloorStockItem
+  FloorStockItem,
+  FinalInvoicePalletRow,
+  FinalInvoiceSnapshot,
+  FinalInvoiceComparisonRow,
+  FinalInvoiceComparisonSummary
 } from '../types/index.ts';
 import { createEmptyShipmentJSON } from '../types/index.ts';
-import { autoAllocate20GPContainers } from './manifestKeywordReference.ts';
+import {
+  autoAllocate20GPContainers,
+  synthesizePalletRanges,
+  cleanTechnicalName
+} from './manifestKeywordReference.ts';
 import { supabase, isSupabaseConfigured } from './supabaseClient.ts';
 
 /**
@@ -32,6 +40,37 @@ import { supabase, isSupabaseConfigured } from './supabaseClient.ts';
 export function toExactWeight(val?: number | null): number {
   if (val === undefined || val === null || isNaN(val)) return 0;
   return Number(val.toFixed(3));
+}
+
+/**
+ * Scales a pallet's Net and Gross weights proportionally when its unit count changes,
+ * preserving the fixed wooden pallet tare weight (Gross - Net).
+ */
+export function scalePalletWeightsKeepingTare(
+  origGrossKg: number | undefined,
+  origNetKg: number | undefined,
+  origUnits: number,
+  newUnits: number
+): { grossWeightKg: number; netWeightKg: number } {
+  const g = toExactWeight(origGrossKg || 0);
+  const n = toExactWeight(origNetKg || 0);
+  if (origUnits <= 0 || newUnits <= 0) {
+    return { grossWeightKg: 0, netWeightKg: 0 };
+  }
+  if (newUnits === origUnits) {
+    return { grossWeightKg: g, netWeightKg: n };
+  }
+  const ratio = newUnits / origUnits;
+  if (n > 0) {
+    const tareKg = g > n ? toExactWeight(g - n) : 0;
+    const scaledNet = toExactWeight(n * ratio);
+    const scaledGross = toExactWeight(scaledNet + tareKg);
+    return { grossWeightKg: scaledGross, netWeightKg: scaledNet };
+  }
+  return {
+    grossWeightKg: toExactWeight(g * ratio),
+    netWeightKg: 0
+  };
 }
 
 export const CFS_LEDGER_STORAGE_KEY = 'ekdant_cha_cfs_ledger_v1';
@@ -274,19 +313,112 @@ export function recomputeCFSDerivedFields(entry: CFSLedgerEntry): CFSLedgerEntry
   const stfPallets = Number(entry.actualStuffedPallets) || 0;
   const stfBatteries = Number(entry.actualStuffedBatteries) || 0;
 
-  // Strict physical reconciliation: if pallets array exists, prevent double-counting
-  if (entry.pallets && entry.pallets.length > 0) {
-    if (invPallets > entry.pallets.length && (entry.shortfalls || []).length === 0) {
-      invPallets = entry.pallets.length;
-    }
-    const pendingBat = (entry.pendingInwardBatteries !== undefined)
-      ? entry.pendingInwardBatteries
-      : entry.pallets.reduce((s, p) => s + (p.pendingUnits || 0), 0);
+  // Strict physical reconciliation when pallet breakdown exists
+  let computedPendingBat = Number(entry.pendingInwardBatteries) || 0;
+  let hasUnarrivedPendingPallets = false;
+  let derivedBalancePallets: number | null = null;
+  let derivedBalanceBatteries: number | null = null;
+  let derivedActualGrossKg: number | null = null;
+  let derivedActualNetKg: number | null = null;
 
-    if (pendingBat > 0 || entry.inwardStatus === 'PENDING_INWARD') {
-      const warehousePallets = entry.pallets.filter((p) => p.status === 'IN_WAREHOUSE');
-      recPallets = warehousePallets.length;
-      recBatteries = warehousePallets.reduce((s, p) => s + (p.receivedBatteries || 0), 0);
+  let normalizedPallets = entry.pallets;
+  if (normalizedPallets && normalizedPallets.length > 0) {
+    const refMap = new Map<string, { qty: number; gross: number }>();
+    (entry.sourceShipmentJson?.pallets || []).forEach((cp) => {
+      const k = cleanPalletNumber(cp.palletNumber).toUpperCase();
+      if (k && cp.grossWeightKg > 0) refMap.set(k, { qty: cp.boxCount || 0, gross: toExactWeight(cp.grossWeightKg) });
+    });
+    (entry.finalInvoice?.pallets || []).forEach((fp) => {
+      const k = cleanPalletNumber(fp.palletNumber).toUpperCase();
+      if (k && fp.grossWeightKg > 0) refMap.set(k, { qty: fp.quantity || 0, gross: toExactWeight(fp.grossWeightKg) });
+    });
+    normalizedPallets = normalizedPallets.map((p) => {
+      const recBat = p.receivedBatteries || 0;
+      const invBat = p.invoicedBatteries || 0;
+      if (p.receiptStatus === 'SHORTFALL' && recBat > 0 && recBat < invBat) {
+        const refPlt = refMap.get(cleanPalletNumber(p.palletNumber).toUpperCase());
+        const matchesRefPallet = Boolean(
+          refPlt &&
+          refPlt.qty === invBat &&
+          refPlt.gross > 0 &&
+          Math.abs(toExactWeight(p.grossWeightKg) - refPlt.gross) < 0.01
+        );
+        const matchesInvoicedPallet = Boolean(
+          (p.invoicedGrossWeightKg || 0) > 0 &&
+          Math.abs(toExactWeight(p.grossWeightKg) - toExactWeight(p.invoicedGrossWeightKg!)) < 0.01
+        );
+        const matchesSinglePalletEntry = Boolean(
+          normalizedPallets!.length === 1 &&
+          (entry.invoicedGrossWeightKg || 0) > 0 &&
+          Math.abs(toExactWeight(p.grossWeightKg) - toExactWeight(entry.invoicedGrossWeightKg)) < 0.01
+        );
+        if (matchesRefPallet || matchesInvoicedPallet || matchesSinglePalletEntry) {
+          const scaled = scalePalletWeightsKeepingTare(p.grossWeightKg, p.netWeightKg, invBat, recBat);
+          return {
+            ...p,
+            grossWeightKg: scaled.grossWeightKg,
+            netWeightKg: scaled.netWeightKg
+          };
+        }
+      }
+      return p;
+    });
+  }
+
+  if (normalizedPallets && normalizedPallets.length > 0) {
+    const warehousePallets = normalizedPallets.filter(
+      (p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0
+    );
+    const dispatchedPallets = normalizedPallets.filter((p) => p.status === 'STUFFED_DISPATCHED');
+    const pendingGateInPallets = normalizedPallets.filter(
+      (p) => p.status === 'PENDING_GATE_IN' && p.receiptStatus !== 'SHORTFALL'
+    );
+    const palletPendingSum = normalizedPallets.reduce((s, p) => {
+      if (p.receiptStatus === 'SHORTFALL') return s;
+      if ((p.pendingUnits || 0) > 0) return s + (p.pendingUnits || 0);
+      if (p.status === 'PENDING_GATE_IN' && (p.receivedBatteries || 0) === 0) {
+        return s + (p.invoicedBatteries || 0);
+      }
+      return s;
+    }, 0);
+    computedPendingBat = palletPendingSum;
+    hasUnarrivedPendingPallets = pendingGateInPallets.length > 0 || palletPendingSum > 0;
+
+    if (invPallets > normalizedPallets.length && (entry.shortfalls || []).length === 0) {
+      invPallets = normalizedPallets.filter((p) => !(p.isFloorStock && p.status === 'IN_WAREHOUSE')).length || normalizedPallets.length;
+    }
+
+    // Total physically received across BOTH floor (IN_WAREHOUSE) and already-dispatched (STUFFED_DISPATCHED)
+    if (
+      hasUnarrivedPendingPallets ||
+      entry.inwardStatus === 'PENDING_INWARD' ||
+      warehousePallets.length > 0 ||
+      dispatchedPallets.length > 0
+    ) {
+      const arrivedOriginalPallets = normalizedPallets.filter(
+        (p) =>
+          ((p.status === 'IN_WAREHOUSE' && !p.isFloorStock) || p.status === 'STUFFED_DISPATCHED') &&
+          (p.receivedBatteries || 0) > 0
+      );
+      const arrivedFloorFallback = arrivedOriginalPallets.length === 0 ? warehousePallets : arrivedOriginalPallets;
+      recPallets = arrivedFloorFallback.length;
+      recBatteries =
+        warehousePallets.reduce((s, p) => s + (p.receivedBatteries || 0), 0) +
+        dispatchedPallets.reduce((s, p) => s + (p.receivedBatteries || 0), 0);
+
+      derivedBalancePallets = warehousePallets.length;
+      derivedBalanceBatteries = warehousePallets.reduce((s, p) => s + (p.receivedBatteries || 0), 0);
+
+      const activeGrossSum = toExactWeight(
+        warehousePallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0) +
+        dispatchedPallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0)
+      );
+      const activeNetSum = toExactWeight(
+        warehousePallets.reduce((s, p) => s + (p.netWeightKg || 0), 0) +
+        dispatchedPallets.reduce((s, p) => s + (p.netWeightKg || 0), 0)
+      );
+      if (activeGrossSum > 0) derivedActualGrossKg = activeGrossSum;
+      if (activeNetSum > 0) derivedActualNetKg = activeNetSum;
     }
   }
 
@@ -302,9 +434,10 @@ export function recomputeCFSDerivedFields(entry: CFSLedgerEntry): CFSLedgerEntry
     shortfallBatteries = remUnits;
     shortfallPallets = remPlts;
   } else {
-    const isPendingCarting = entry.inwardStatus === 'PENDING_INWARD' ||
-      (entry.pendingInwardBatteries || 0) > 0 ||
-      Boolean(entry.pallets && entry.pallets.some((p) => p.receiptStatus === 'NOT_RECEIVED' || p.receiptStatus === 'PARTIALLY_RECEIVED'));
+    const isPendingCarting =
+      entry.inwardStatus === 'PENDING_INWARD' ||
+      computedPendingBat > 0 ||
+      hasUnarrivedPendingPallets;
 
     if (!isPendingCarting) {
       shortfallPallets = Math.max(0, invPallets - recPallets);
@@ -312,16 +445,36 @@ export function recomputeCFSDerivedFields(entry: CFSLedgerEntry): CFSLedgerEntry
     }
   }
 
-  const isFullyDispatched = (stfPallets > 0 && recPallets <= stfPallets) || Boolean(entry.pallets && entry.pallets.length > 0 && entry.pallets.every((p) => p.status === 'STUFFED_DISPATCHED'));
-  const balancePallets = isFullyDispatched ? 0 : Math.max(0, recPallets - stfPallets);
-  const balanceBatteries = isFullyDispatched ? 0 : Math.max(0, recBatteries - stfBatteries);
+  const balancePallets = derivedBalancePallets !== null
+    ? derivedBalancePallets
+    : (stfPallets > 0 && recPallets <= stfPallets ? 0 : Math.max(0, recPallets - stfPallets));
+  const balanceBatteries = derivedBalanceBatteries !== null
+    ? derivedBalanceBatteries
+    : (balancePallets === 0 && stfPallets > 0 ? 0 : Math.max(0, recBatteries - stfBatteries));
+
+  const isFullyDispatched =
+    balancePallets === 0 &&
+    balanceBatteries === 0 &&
+    stfPallets > 0 &&
+    !hasUnarrivedPendingPallets &&
+    entry.inwardStatus !== 'PENDING_INWARD';
 
   const daysInCFS = safeDiffDays(entry.cartingInDate, entry.portGateInDate);
 
   let remarks = entry.remarks || '';
-  if (!remarks || remarks === 'DONE' || remarks === 'PARTIAL / BALANCE IN CFS' || remarks === 'FACTORY SHORTFALL' || remarks === 'IN CFS - READY' || remarks === 'PENDING GATE-IN') {
-    if (balancePallets === 0 && shortfallPallets === 0 && stfPallets > 0) {
+  if (
+    !remarks ||
+    remarks === 'DONE' ||
+    remarks === 'PARTIAL / BALANCE IN CFS' ||
+    remarks === 'PARTIAL / PENDING GATE-IN' ||
+    remarks === 'FACTORY SHORTFALL' ||
+    remarks === 'IN CFS - READY' ||
+    remarks === 'PENDING GATE-IN'
+  ) {
+    if (isFullyDispatched && shortfallPallets === 0) {
       remarks = 'DONE';
+    } else if (balancePallets === 0 && stfPallets > 0 && hasUnarrivedPendingPallets) {
+      remarks = 'PARTIAL / PENDING GATE-IN';
     } else if (balancePallets > 0 && stfPallets > 0) {
       remarks = 'PARTIAL / BALANCE IN CFS';
     } else if (shortfallPallets > 0 || shortfallBatteries > 0) {
@@ -339,8 +492,8 @@ export function recomputeCFSDerivedFields(entry: CFSLedgerEntry): CFSLedgerEntry
     invoicedBatteries: invBatteries,
     invoicedGrossWeightKg: toExactWeight(entry.invoicedGrossWeightKg),
     invoicedNetWeightKg: entry.invoicedNetWeightKg !== undefined ? toExactWeight(entry.invoicedNetWeightKg) : undefined,
-    actualGrossWeightKg: entry.actualGrossWeightKg !== undefined ? toExactWeight(entry.actualGrossWeightKg) : undefined,
-    actualNetWeightKg: entry.actualNetWeightKg !== undefined ? toExactWeight(entry.actualNetWeightKg) : undefined,
+    actualGrossWeightKg: derivedActualGrossKg !== null ? derivedActualGrossKg : (entry.actualGrossWeightKg !== undefined ? toExactWeight(entry.actualGrossWeightKg) : undefined),
+    actualNetWeightKg: derivedActualNetKg !== null ? derivedActualNetKg : (entry.actualNetWeightKg !== undefined ? toExactWeight(entry.actualNetWeightKg) : undefined),
     actualReceivedPallets: recPallets,
     actualReceivedBatteries: recBatteries,
     shortfallPallets,
@@ -355,7 +508,8 @@ export function recomputeCFSDerivedFields(entry: CFSLedgerEntry): CFSLedgerEntry
     shortfalls: entry.shortfalls || [],
     shortFillLinks: entry.shortFillLinks || [],
     dgCreated: Boolean(entry.dgCreated),
-    blCreated: Boolean(entry.blCreated)
+    blCreated: Boolean(entry.blCreated),
+    pallets: normalizedPallets
   };
 }
 
@@ -569,6 +723,8 @@ export function reconcileShortfallsWithActiveInwards(entries: CFSLedgerEntry[]):
             palletNumber: sf.palletNumber,
             arrivedPalletNumber: link.arrivedPalletNumber,
             unitsFilled: fillAmt,
+            grossWeightKg: link.grossWeightKg,
+            netWeightKg: link.netWeightKg,
             filledDate: link.filledDate || link.date || supplierEntry.invoiceDate || supplierEntry.cartingInDate || '',
             filledMonth: supplierEntry.month || ''
           };
@@ -581,7 +737,7 @@ export function reconcileShortfallsWithActiveInwards(entries: CFSLedgerEntry[]):
             clearedMonth: isCleared ? (supplierEntry.month || '') : sf.clearedMonth,
             linkedShortFills: [...(sf.linkedShortFills || []), lsf]
           };
-        } else if (sf.status !== 'CLEARED' && (sf.remainingShortfallUnits ?? sf.shortfallUnits) <= 0) {
+        } else if (sf.status !== 'CLEARED' && sf.status !== 'FULFILLED' && (sf.remainingShortfallUnits ?? sf.shortfallUnits) <= 0) {
           sfChanged = true;
           hasChanges = true;
           return {
@@ -1382,11 +1538,28 @@ export function confirmFullGateIn(entryId: string): CFSLedgerEntry | null {
   if (!entry) return null;
 
   const today = formatToDDMMYYYY(new Date());
-  const updatedPallets = (entry.pallets || []).map((p) => ({
-    ...p,
-    receivedBatteries: p.invoicedBatteries,
-    status: 'IN_WAREHOUSE' as const
-  }));
+  const srcPltMap = new Map<string, { grossWeightKg: number; netWeightKg: number }>();
+  (entry.sourceShipmentJson?.pallets || []).forEach((sp) => {
+    const k = cleanPalletNumber(sp.palletNumber).toUpperCase();
+    if (k && (sp.grossWeightKg || 0) > 0) {
+      srcPltMap.set(k, {
+        grossWeightKg: toExactWeight(sp.grossWeightKg),
+        netWeightKg: toExactWeight(sp.netWeightKg || 0)
+      });
+    }
+  });
+  const updatedPallets = (entry.pallets || []).map((p) => {
+    const src = srcPltMap.get(cleanPalletNumber(p.palletNumber).toUpperCase());
+    const restoredGross = p.grossWeightKg > 0 ? p.grossWeightKg : (p.invoicedGrossWeightKg || src?.grossWeightKg || p.grossWeightKg);
+    const restoredNet = p.netWeightKg > 0 ? p.netWeightKg : (p.invoicedNetWeightKg || src?.netWeightKg || p.netWeightKg);
+    return {
+      ...p,
+      receivedBatteries: p.invoicedBatteries,
+      grossWeightKg: toExactWeight(restoredGross),
+      netWeightKg: toExactWeight(restoredNet),
+      status: 'IN_WAREHOUSE' as const
+    };
+  });
 
   const updated = recomputeCFSDerivedFields({
     ...entry,
@@ -1413,9 +1586,18 @@ export function updatePalletReceivedQuantity(entryId: string, palletId: string, 
   const validQty = Math.max(0, Number(receivedQty) || 0);
   const updatedPallets = (entry.pallets || []).map((p) => {
     if (p.id === palletId) {
+      const refGross = p.grossWeightKg > 0 ? p.grossWeightKg : (p.invoicedGrossWeightKg || 0);
+      const refNet = p.netWeightKg > 0 ? p.netWeightKg : (p.invoicedNetWeightKg || 0);
+      const baseUnits = (p.grossWeightKg > 0 ? p.receivedBatteries : p.invoicedBatteries) || p.invoicedBatteries || p.receivedBatteries || 0;
+      const scaled = baseUnits > 0 && baseUnits !== validQty
+        ? scalePalletWeightsKeepingTare(refGross, refNet, baseUnits, validQty)
+        : { grossWeightKg: toExactWeight(refGross), netWeightKg: toExactWeight(refNet) };
       return {
         ...p,
         receivedBatteries: validQty,
+        remainingUnits: validQty,
+        grossWeightKg: scaled.grossWeightKg,
+        netWeightKg: scaled.netWeightKg,
         status: validQty > 0 ? ('IN_WAREHOUSE' as const) : ('PENDING_GATE_IN' as const)
       };
     }
@@ -1475,9 +1657,9 @@ export function confirmStuffingDispatch(
 
     const updatedPallets: PalletStockUnit[] = [];
 
-    (entry.pallets || []).forEach((p) => {
-      if (selectedSet.has(p.id) && p.status !== 'STUFFED_DISPATCHED') {
-        const availableUnits = p.receivedBatteries || p.invoicedBatteries || 0;
+    (entry.pallets || []).forEach((p, pIdx) => {
+      if (selectedSet.has(p.id) && p.status === 'IN_WAREHOUSE' && (p.receivedBatteries ?? 0) > 0) {
+        const availableUnits = p.receivedBatteries ?? 0;
         const requestedUnits = palletUnitMap?.[p.id] ?? p.allocatedUnits ?? availableUnits;
         const unitsToDispatch = Math.min(availableUnits, Math.max(0, requestedUnits));
         const isFullDispatch = unitsToDispatch >= availableUnits;
@@ -1494,7 +1676,7 @@ export function confirmStuffingDispatch(
           });
         } else {
           // Partial unit dispatch:
-          // 1. Mark dispatched slice as STUFFED_DISPATCHED
+          // 1. Mark dispatched slice as STUFFED_DISPATCHED (pendingUnits stays once on remaining floor row)
           const ratioDispatched = availableUnits > 0 ? unitsToDispatch / availableUnits : 1;
           const ratioRemaining = availableUnits > 0 ? (availableUnits - unitsToDispatch) / availableUnits : 0;
           const remainingUnits = availableUnits - unitsToDispatch;
@@ -1506,6 +1688,7 @@ export function confirmStuffingDispatch(
             ...p,
             receivedBatteries: unitsToDispatch,
             invoicedBatteries: unitsToDispatch,
+            pendingUnits: 0,
             grossWeightKg: toExactWeight((p.grossWeightKg || 0) * ratioDispatched),
             netWeightKg: p.netWeightKg !== undefined ? toExactWeight(p.netWeightKg * ratioDispatched) : 0,
             status: 'STUFFED_DISPATCHED' as const,
@@ -1517,12 +1700,13 @@ export function confirmStuffingDispatch(
           // 2. Spawn remaining units into Floor Stock
           updatedPallets.push({
             ...p,
-            id: `${p.id}_floor_${Date.now()}`,
+            id: `${p.id}_floor_${Date.now()}_${pIdx}`,
             palletNumber: p.palletNumber,
             parentPalletNumber: p.palletNumber,
             isFloorStock: true,
             receivedBatteries: remainingUnits,
             invoicedBatteries: remainingUnits,
+            pendingUnits: p.pendingUnits || 0,
             grossWeightKg: toExactWeight((p.grossWeightKg || 0) * ratioRemaining),
             netWeightKg: p.netWeightKg !== undefined ? toExactWeight(p.netWeightKg * ratioRemaining) : 0,
             status: 'IN_WAREHOUSE' as const,
@@ -1826,8 +2010,13 @@ export function buildShipmentFromStockPallets(
   exporterShipper?: string,
   palletUnitMap?: Record<string, number>
 ): ExtractedShipmentJSON {
+  // Never build shipment cargo from 0-unit Not Received / Pending Gate-In pallets
+  const dispatchablePallets = selectedPallets.filter(
+    (p) => p.status !== 'PENDING_GATE_IN' && p.status !== 'STUFFED_DISPATCHED' && (p.receivedBatteries ?? p.invoicedBatteries ?? 0) > 0
+  );
+
   const selectedPalletUnits: Record<string, number> = {};
-  selectedPallets.forEach((p) => {
+  dispatchablePallets.forEach((p) => {
     const custom = palletUnitMap?.[p.id];
     if (custom !== undefined && custom > 0) {
       selectedPalletUnits[p.id] = custom;
@@ -1836,12 +2025,12 @@ export function buildShipmentFromStockPallets(
     }
   });
 
-  const palletItems: PalletItem[] = selectedPallets.map((p, idx) => {
-    const fullUnits = p.receivedBatteries || p.invoicedBatteries || 0;
+  const palletItems: PalletItem[] = dispatchablePallets.map((p, idx) => {
+    const fullUnits = p.receivedBatteries ?? p.invoicedBatteries ?? 0;
     const custom = palletUnitMap?.[p.id];
     const actualUnits = custom !== undefined && custom > 0
-      ? custom
-      : (p.allocatedUnits !== undefined && p.allocatedUnits > 0 ? p.allocatedUnits : fullUnits);
+      ? Math.min(fullUnits, custom)
+      : (p.allocatedUnits !== undefined && p.allocatedUnits > 0 ? Math.min(fullUnits, p.allocatedUnits) : fullUnits);
     const ratio = fullUnits > 0 ? actualUnits / fullUnits : 1;
     const grossKg = toExactWeight((p.grossWeightKg || 0) * ratio);
     const netKg = p.netWeightKg ? toExactWeight(p.netWeightKg * ratio) : 0;
@@ -1854,6 +2043,7 @@ export function buildShipmentFromStockPallets(
       boxCount: actualUnits,
       grossWeightKg: grossKg,
       netWeightKg: netKg,
+      mergedTransfers: p.mergedTransfers && p.mergedTransfers.length > 0 ? p.mergedTransfers : undefined,
       sourceFile: 'CFS_WAREHOUSE'
     };
   });
@@ -1872,7 +2062,10 @@ export function buildShipmentFromStockPallets(
     uniqueInvoices.some((inv) => inv.toUpperCase() === e.customInvoiceNo?.trim().toUpperCase())
   );
   const firstEntry = matchedEntries[0];
-  const src = firstEntry?.sourceShipmentJson;
+  const src =
+    (firstEntry?.finalInvoiceUploaded && firstEntry?.finalInvoice?.sourceShipmentJson)
+      ? firstEntry.finalInvoice.sourceShipmentJson
+      : firstEntry?.sourceShipmentJson;
 
   const matchedSbLines: string[] = [];
   matchedEntries.forEach((entry) => {
@@ -1883,12 +2076,11 @@ export function buildShipmentFromStockPallets(
   });
   const shippingBillNumbers = Array.from(new Set(matchedSbLines)).join('\n');
 
-  const palletNumbers = Array.from(new Set(palletItems.map((p) => p.palletNumber).filter(Boolean)));
-  const synthesizedRange = palletNumbers.length > 0
-    ? (palletNumbers.length === 1 ? palletNumbers[0] : `${palletNumbers[0]} TO ${palletNumbers[palletNumbers.length - 1]}`)
-    : '';
+  const palletRanges = synthesizePalletRanges(palletItems);
   const marksLines = [customerName, destinationPort].filter(Boolean);
-  if (synthesizedRange) marksLines.push(synthesizedRange);
+  palletRanges.forEach((r) => {
+    if (r) marksLines.push(r);
+  });
   const shippingMarks = marksLines.join('\n');
 
   // Run deterministic 20' GP multi-container planner
@@ -1930,7 +2122,7 @@ export function buildShipmentFromStockPallets(
     portOfDischarge: destinationPort || src?.portOfDischarge || '',
     placeOfDelivery: destinationPort || src?.placeOfDelivery || '',
     finalDestination: destinationPort || src?.finalDestination || '',
-    productDescription: src?.productDescription ? src.productDescription.replace(/\bAUTOMOTIVE\b/gi, '').replace(/\s{2,}/g, ' ').trim() : 'LEAD ACID STORAGE BATTERIES',
+    productDescription: cleanTechnicalName(src?.productDescription),
     brandName: src?.brandName || (palletItems[0]?.brand || ''),
     hsnCode: src?.hsnCode || '85071000',
     properShippingName: 'BATTERIES, WET, FILLED WITH ACID',
@@ -1949,7 +2141,7 @@ export function buildShipmentFromStockPallets(
     sealNumber: allocatedContainers[0]?.sealNumber || firstEntry?.sealNo || '',
     containers: allocatedContainers,
     pallets: palletItems,
-    selectedPalletIds: selectedPallets.map((p) => p.id),
+    selectedPalletIds: dispatchablePallets.map((p) => p.id),
     selectedPalletUnits,
     shippingMarks,
     freightTerms: src?.freightTerms || 'FREIGHT COLLECT',
@@ -1965,45 +2157,86 @@ export function buildShipmentFromStockPallets(
  * and attaches sourceLedgerIds & selectedPalletIds for closed-loop dispatch tracking.
  */
 export function buildShipmentFromInventoryInvoices(
-  selections: { entry: CFSLedgerEntry; palletIds?: string[] }[]
+  selections: { entry: CFSLedgerEntry; palletIds?: string[] }[],
+  palletUnitMap?: Record<string, number>
 ): ExtractedShipmentJSON {
   if (selections.length === 0) {
     return createEmptyShipmentJSON('SINGLE_INVOICE');
   }
 
-  // If single selection and it has sourceShipmentJson
+  // If single selection and it has sourceShipmentJson:
+  // ALWAYS derive pallet quantities and weights from live floor stock (IN_WAREHOUSE & receivedBatteries > 0)
+  // so PARTIALLY_RECEIVED landed units/weights and NOT_RECEIVED 0-unit exclusions are 100% accurate.
   if (selections.length === 1 && selections[0].entry.sourceShipmentJson) {
     const { entry, palletIds } = selections[0];
     const source = JSON.parse(JSON.stringify(selections[0].entry.sourceShipmentJson)) as ExtractedShipmentJSON;
 
-    // Filter to selected pallet IDs or available pallets
     const palletIdSet = palletIds && palletIds.length > 0 ? new Set(palletIds) : null;
     const availableStockPallets = (entry.pallets || []).filter((p) =>
-      palletIdSet ? palletIdSet.has(p.id) : p.status === 'IN_WAREHOUSE'
-    );
-    const selectedPalletNumbers = new Set(availableStockPallets.map((p) => String(p.palletNumber).trim()));
-
-    const filteredPallets = source.pallets.filter((p) =>
-      selectedPalletNumbers.has(String(p.palletNumber).trim())
+      p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0 && (!palletIdSet || palletIdSet.has(p.id))
     );
 
-    if (filteredPallets.length > 0) {
-      source.pallets = filteredPallets;
-      source.totalPallets = filteredPallets.length;
-      source.totalBoxes = filteredPallets.reduce((s, p) => s + (p.boxCount || 0), 0);
-      source.totalPackages = source.totalBoxes;
-      source.outerPackagingCount = filteredPallets.length;
-      source.innerPackageCount = source.totalBoxes;
-      source.grossWeightKg = toExactWeight(filteredPallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0));
-      source.netWeightKg = toExactWeight(filteredPallets.reduce((s, p) => s + (p.netWeightKg || 0), 0));
-      source.containers = autoAllocate20GPContainers(filteredPallets, [], '', '');
-      source.tareWeightKg = source.containers.reduce((sum, c) => sum + (c.tareWeightKg || 2150), 0);
-      source.volumeCbm = Number((filteredPallets.length * 1.15).toFixed(2));
+    const templateByNum = new Map<string, PalletItem>();
+    (source.pallets || []).forEach((tp) => {
+      const k = String(tp.palletNumber || '').trim();
+      if (k && !templateByNum.has(k)) templateByNum.set(k, tp);
+    });
+
+    const selectedPalletUnits: Record<string, number> = {};
+    const filteredPallets: PalletItem[] = availableStockPallets.map((sp) => {
+      const pNum = String(sp.palletNumber).trim();
+      const parentNum = sp.parentPalletNumber ? String(sp.parentPalletNumber).trim() : '';
+      const tpl = templateByNum.get(pNum) || (parentNum ? templateByNum.get(parentNum) : undefined);
+
+      const floorUnits = sp.receivedBatteries ?? 0;
+      const customUnits = palletUnitMap?.[sp.id];
+      const dispatchUnits = customUnits !== undefined && customUnits > 0
+        ? Math.min(floorUnits, customUnits)
+        : (sp.allocatedUnits !== undefined && sp.allocatedUnits > 0 ? Math.min(floorUnits, sp.allocatedUnits) : floorUnits);
+
+      if (customUnits !== undefined && customUnits > 0) {
+        selectedPalletUnits[sp.id] = dispatchUnits;
+      } else if (sp.allocatedUnits !== undefined && sp.allocatedUnits > 0) {
+        selectedPalletUnits[sp.id] = dispatchUnits;
+      }
+
+      const ratio = floorUnits > 0 ? dispatchUnits / floorUnits : 1;
+      const landedGrossKg = toExactWeight((sp.grossWeightKg || tpl?.grossWeightKg || 0) * ratio);
+      const landedNetKg = sp.netWeightKg !== undefined
+        ? toExactWeight(sp.netWeightKg * ratio)
+        : (tpl?.netWeightKg ? toExactWeight(tpl.netWeightKg * ratio) : 0);
+
+      return {
+        ...(tpl || {}),
+        palletNumber: pNum,
+        modelCode: sp.model || tpl?.modelCode || 'STANDARD',
+        brand: sp.brand || tpl?.brand || '',
+        invoiceNumber: sp.invoiceNumber || entry.customInvoiceNo || tpl?.invoiceNumber || '',
+        boxCount: dispatchUnits,
+        grossWeightKg: landedGrossKg,
+        netWeightKg: landedNetKg,
+        mergedTransfers: sp.mergedTransfers && sp.mergedTransfers.length > 0 ? sp.mergedTransfers : tpl?.mergedTransfers,
+        sourceFile: tpl?.sourceFile || 'CFS_WAREHOUSE'
+      };
+    });
+
+    source.pallets = filteredPallets;
+    source.totalPallets = filteredPallets.length;
+    source.totalBoxes = filteredPallets.reduce((s, p) => s + (p.boxCount || 0), 0);
+    source.totalPackages = source.totalBoxes;
+    source.outerPackagingCount = filteredPallets.length;
+    source.innerPackageCount = source.totalBoxes;
+    source.grossWeightKg = toExactWeight(filteredPallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0));
+    source.netWeightKg = toExactWeight(filteredPallets.reduce((s, p) => s + (p.netWeightKg || 0), 0));
+    source.containers = filteredPallets.length > 0 ? autoAllocate20GPContainers(filteredPallets, [], '', '') : [];
+    source.tareWeightKg = source.containers.reduce((sum, c) => sum + (c.tareWeightKg || 2150), 0);
+    source.volumeCbm = Number((filteredPallets.length * 1.15).toFixed(2));
+    if (Object.keys(selectedPalletUnits).length > 0) {
+      source.selectedPalletUnits = selectedPalletUnits;
     }
 
     source.shipperReference = source.shipperReference || entry.customInvoiceNo || source.invoiceNumbers?.[0] || '';
     source.forwarderReference = source.forwarderReference || '';
-    source.volumeCbm = source.volumeCbm || Number(((source.pallets?.length || 1) * 1.15).toFixed(2));
     source.sourceLedgerIds = [entry.id];
     source.selectedPalletIds = availableStockPallets.map((p) => p.id);
     source.isDispatched = false;
@@ -2017,7 +2250,7 @@ export function buildShipmentFromInventoryInvoices(
 
   selections.forEach(({ entry, palletIds }) => {
     sourceLedgerIds.push(entry.id);
-    const availableUnits = (entry.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE');
+    const availableUnits = (entry.pallets || []).filter((p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0);
     const toInclude = palletIds && palletIds.length > 0
       ? availableUnits.filter((p) => palletIds.includes(p.id))
       : availableUnits;
@@ -2032,7 +2265,7 @@ export function buildShipmentFromInventoryInvoices(
   const destinationPort = firstEntry.pod || '';
   const exporterShipper = firstEntry.exporterShipper || '';
 
-  const shipment = buildShipmentFromStockPallets(allPallets, customerName, destinationPort, exporterShipper);
+  const shipment = buildShipmentFromStockPallets(allPallets, customerName, destinationPort, exporterShipper, palletUnitMap);
 
   const invoiceNumbers = Array.from(new Set(selections.map((s) => s.entry.customInvoiceNo).filter(Boolean)));
   if (invoiceNumbers.length > 0) {
@@ -2081,17 +2314,20 @@ export function executeWorkspaceDispatch(
 
     let newlyStuffedPallets = 0;
     let newlyStuffedBatteries = 0;
+    let hadUnitSplitDispatch = false;
+    let mergedLooseUnitsIncluded = 0;
+    const unitSplitNotes: string[] = [];
     const newlyStuffedPalletIds: string[] = [];
 
     const updatedPallets: PalletStockUnit[] = [];
 
-    (entry.pallets || []).forEach((p) => {
+    (entry.pallets || []).forEach((p, pIdx) => {
       const isMatch = targetPalletIds.size > 0
         ? targetPalletIds.has(p.id)
         : p.status === 'IN_WAREHOUSE';
 
-      if (isMatch && p.status !== 'STUFFED_DISPATCHED') {
-        const availableUnits = p.receivedBatteries || p.invoicedBatteries || 0;
+      if (isMatch && p.status === 'IN_WAREHOUSE' && (p.receivedBatteries ?? 0) > 0) {
+        const availableUnits = p.receivedBatteries ?? 0;
         const requestedUnits = shipment.selectedPalletUnits?.[p.id] ?? p.allocatedUnits ?? availableUnits;
         const unitsToDispatch = Math.min(availableUnits, Math.max(0, requestedUnits));
         const isFullDispatch = unitsToDispatch >= availableUnits;
@@ -2100,6 +2336,9 @@ export function executeWorkspaceDispatch(
           newlyStuffedPallets += 1;
           newlyStuffedBatteries += availableUnits;
           newlyStuffedPalletIds.push(p.id);
+          if (p.mergedTransfers && p.mergedTransfers.length > 0) {
+            mergedLooseUnitsIncluded += p.mergedTransfers.reduce((s, mt) => s + (mt.units || 0), 0);
+          }
           updatedPallets.push({
             ...p,
             status: 'STUFFED_DISPATCHED' as const,
@@ -2109,11 +2348,13 @@ export function executeWorkspaceDispatch(
           });
         } else {
           // Partial Unit Dispatch:
-          // 1. Mark dispatched slice as STUFFED_DISPATCHED
+          // 1. Mark dispatched slice as STUFFED_DISPATCHED (keep pendingUnits once on remaining floor slice)
           const ratioDispatched = availableUnits > 0 ? unitsToDispatch / availableUnits : 1;
           const ratioRemaining = availableUnits > 0 ? (availableUnits - unitsToDispatch) / availableUnits : 0;
           const remainingUnits = availableUnits - unitsToDispatch;
 
+          hadUnitSplitDispatch = true;
+          unitSplitNotes.push(`${unitsToDispatch}/${availableUnits}u of PLT #${p.palletNumber} (${remainingUnits}u Floor Stock)`);
           newlyStuffedPallets += 1;
           newlyStuffedBatteries += unitsToDispatch;
           newlyStuffedPalletIds.push(p.id);
@@ -2122,6 +2363,7 @@ export function executeWorkspaceDispatch(
             ...p,
             receivedBatteries: unitsToDispatch,
             invoicedBatteries: unitsToDispatch,
+            pendingUnits: 0,
             grossWeightKg: toExactWeight((p.grossWeightKg || 0) * ratioDispatched),
             netWeightKg: p.netWeightKg !== undefined ? toExactWeight(p.netWeightKg * ratioDispatched) : 0,
             status: 'STUFFED_DISPATCHED' as const,
@@ -2133,12 +2375,13 @@ export function executeWorkspaceDispatch(
           // 2. Spawn remaining units into Floor Stock
           updatedPallets.push({
             ...p,
-            id: `${p.id}_floor_${Date.now()}`,
+            id: `${p.id}_floor_${Date.now()}_${pIdx}`,
             palletNumber: p.palletNumber,
             parentPalletNumber: p.palletNumber,
             isFloorStock: true,
             receivedBatteries: remainingUnits,
             invoicedBatteries: remainingUnits,
+            pendingUnits: p.pendingUnits || 0,
             grossWeightKg: toExactWeight((p.grossWeightKg || 0) * ratioRemaining),
             netWeightKg: p.netWeightKg !== undefined ? toExactWeight(p.netWeightKg * ratioRemaining) : 0,
             status: 'IN_WAREHOUSE' as const,
@@ -2178,7 +2421,14 @@ export function executeWorkspaceDispatch(
         ? toExactWeight(updatedPallets.filter((p) => newlyStuffedPalletIds.includes(p.id)).reduce((s, p) => s + (p.grossWeightKg || 0), 0))
         : (entry.invoicedPallets > 0 ? toExactWeight((entry.invoicedGrossWeightKg / entry.invoicedPallets) * (newlyStuffedPallets || 1)) : 0);
 
+      const dispatchRemarks = hadUnitSplitDispatch
+        ? `Units Mode Dispatch: ${unitSplitNotes.join(', ')}`
+        : updated.balancePallets === 0
+        ? `Full Dispatch (Stock-Out)${mergedLooseUnitsIncluded > 0 ? ` • incl. ${mergedLooseUnitsIncluded} merged loose units` : ''}`
+        : `Partial Dispatch${mergedLooseUnitsIncluded > 0 ? ` • incl. ${mergedLooseUnitsIncluded} merged loose units` : ''}`;
+
       recordMovementLog({
+        sourceLedgerId: entry.id,
         receivedDate: entry.cartingInDate || entry.truckReportingDate || entry.lastPltRecdDate || today,
         dispatchedDate: dispatchDetails.stuffingDate || today,
         status: updated.balancePallets === 0 ? 'DISPATCHED' : 'PARTIAL_DISPATCHED',
@@ -2197,7 +2447,7 @@ export function executeWorkspaceDispatch(
         vehicleNo: dispatchDetails.vehicleNo || entry.vehicleNo,
         remainingBalancePallets: updated.balancePallets,
         remainingBalanceBatteries: updated.balanceBatteries,
-        remarks: updated.balancePallets === 0 ? 'Full Dispatch (Stock-Out)' : 'Partial Dispatch'
+        remarks: dispatchRemarks
       });
     }
 
@@ -3262,10 +3512,14 @@ export interface ManualInwardShortFillInput {
   arrivedPalletNumber?: string | number;
   unitsFilled: number;
   regularUnits?: number;
+  grossWeightKg?: number;
+  netWeightKg?: number;
 }
 
 export interface RecordManualInwardParams {
   existingEntryId?: string;
+  inwardBatchId?: string;
+  inwardRefNo?: string;
   customer: string;
   consigneeAddress?: string;
   sourceShipmentJson?: ExtractedShipmentJSON;
@@ -3291,6 +3545,8 @@ export interface RecordManualInwardParams {
     receivedBatteries?: number;
     grossWeightKg?: number;
     netWeightKg?: number;
+    invoicedGrossWeightKg?: number;
+    invoicedNetWeightKg?: number;
     receiptStatus?: PalletRowReceiptStatus;
     partialReceipts?: PartialReceiptLog[];
     pendingUnits?: number;
@@ -3299,6 +3555,23 @@ export interface RecordManualInwardParams {
   shortFillInputs?: ManualInwardShortFillInput[];
   month?: string;
   remarks?: string;
+  finalInvoiceUploaded?: boolean;
+  finalInvoice?: FinalInvoiceSnapshot;
+}
+
+export function getNextInwardRefNo(): string {
+  const existing = getCFSLedgerEntries();
+  let maxNum = 0;
+  existing.forEach((e) => {
+    if (e.inwardRefNo) {
+      const m = e.inwardRefNo.match(/(\d+)$/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (!isNaN(n) && n > maxNum) maxNum = n;
+      }
+    }
+  });
+  return `INW-${String(maxNum + 1).padStart(3, '0')}`;
 }
 
 /**
@@ -3348,12 +3621,48 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
   let accumulatedGross = 0;
   let accumulatedNet = 0;
 
+  const sourcePalletWeightMap = new Map<string, { grossWeightKg: number; netWeightKg: number }>();
+  const resolvedSourceJson = params.sourceShipmentJson || existingEntry?.sourceShipmentJson;
+  (resolvedSourceJson?.pallets || []).forEach((sp) => {
+    const k = cleanPalletNumber(sp.palletNumber).toUpperCase();
+    if (k && (sp.grossWeightKg || 0) > 0) {
+      const prev = sourcePalletWeightMap.get(k);
+      if (prev) {
+        prev.grossWeightKg = toExactWeight(prev.grossWeightKg + (sp.grossWeightKg || 0));
+        prev.netWeightKg = toExactWeight(prev.netWeightKg + (sp.netWeightKg || 0));
+      } else {
+        sourcePalletWeightMap.set(k, {
+          grossWeightKg: toExactWeight(sp.grossWeightKg || 0),
+          netWeightKg: toExactWeight(sp.netWeightKg || 0)
+        });
+      }
+    }
+  });
+
+  const existingPalletWeightMap = new Map<string, { grossWeightKg: number; netWeightKg: number }>();
+  (existingEntry?.pallets || []).forEach((ep) => {
+    const k = cleanPalletNumber(ep.palletNumber).toUpperCase();
+    const eg = (ep.invoicedGrossWeightKg || 0) > 0 ? ep.invoicedGrossWeightKg! : (ep.grossWeightKg || 0);
+    const en = (ep.invoicedNetWeightKg || 0) > 0 ? ep.invoicedNetWeightKg! : (ep.netWeightKg || 0);
+    if (k && eg > 0) {
+      existingPalletWeightMap.set(k, { grossWeightKg: toExactWeight(eg), netWeightKg: toExactWeight(en) });
+    }
+  });
+
   const resolvedRawPallets = rawPallets.map((p, idx) => {
     const isLast = idx === rawPallets.length - 1;
+    const pKey = cleanPalletNumber(p.palletNumber).toUpperCase();
+    const srcWt = sourcePalletWeightMap.get(pKey) || existingPalletWeightMap.get(pKey);
     let palletGross: number;
     let palletNet: number;
 
-    if (p.grossWeightKg !== undefined) {
+    if (p.grossWeightKg !== undefined && p.grossWeightKg > 0) {
+      palletGross = toExactWeight(p.grossWeightKg);
+    } else if (p.invoicedGrossWeightKg !== undefined && p.invoicedGrossWeightKg > 0) {
+      palletGross = toExactWeight(p.invoicedGrossWeightKg);
+    } else if (p.receiptStatus !== 'NOT_RECEIVED' && srcWt && srcWt.grossWeightKg > 0) {
+      palletGross = srcWt.grossWeightKg;
+    } else if (p.grossWeightKg !== undefined) {
       palletGross = toExactWeight(p.grossWeightKg);
     } else {
       if (isLast && !hasShortfallInputs) {
@@ -3366,7 +3675,13 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
       }
     }
 
-    if (p.netWeightKg !== undefined) {
+    if (p.netWeightKg !== undefined && p.netWeightKg > 0) {
+      palletNet = toExactWeight(p.netWeightKg);
+    } else if (p.invoicedNetWeightKg !== undefined && p.invoicedNetWeightKg > 0) {
+      palletNet = toExactWeight(p.invoicedNetWeightKg);
+    } else if (p.receiptStatus !== 'NOT_RECEIVED' && srcWt && srcWt.netWeightKg > 0) {
+      palletNet = srcWt.netWeightKg;
+    } else if (p.netWeightKg !== undefined) {
       palletNet = toExactWeight(p.netWeightKg);
     } else if (invoicedNetKg !== undefined) {
       if (isLast && !hasShortfallInputs) {
@@ -3381,12 +3696,37 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
       palletNet = 0;
     }
 
+    const invoicedPalletGross =
+      p.invoicedGrossWeightKg !== undefined && p.invoicedGrossWeightKg > 0
+        ? toExactWeight(p.invoicedGrossWeightKg)
+        : palletGross > 0
+        ? palletGross
+        : (srcWt?.grossWeightKg || 0);
+    const invoicedPalletNet =
+      p.invoicedNetWeightKg !== undefined && p.invoicedNetWeightKg > 0
+        ? toExactWeight(p.invoicedNetWeightKg)
+        : palletNet > 0
+        ? palletNet
+        : (srcWt?.netWeightKg || 0);
+
     return {
       ...p,
       grossWeightKg: palletGross,
-      netWeightKg: palletNet
+      netWeightKg: palletNet,
+      invoicedGrossWeightKg: invoicedPalletGross,
+      invoicedNetWeightKg: invoicedPalletNet
     };
   });
+
+  const finalPalletMap = new Map<string, FinalInvoicePalletRow>();
+  const resolvedFinalInv = params.finalInvoice ?? existingEntry?.finalInvoice;
+  const resolvedFinalUploaded = params.finalInvoiceUploaded ?? existingEntry?.finalInvoiceUploaded ?? false;
+  if (resolvedFinalUploaded && resolvedFinalInv?.pallets) {
+    resolvedFinalInv.pallets.forEach((fp) => {
+      const k = cleanPalletNumber(fp.palletNumber).toUpperCase();
+      if (k) finalPalletMap.set(k, fp);
+    });
+  }
 
   // 1. Physically received stock enters active floor stock (IN_WAREHOUSE)
   // Pallets marked NOT_RECEIVED stay in PENDING_GATE_IN with 0 floor units.
@@ -3394,6 +3734,7 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
   const finalPalletUnits: PalletStockUnit[] = resolvedRawPallets.map((p, idx) => {
     const rStatus: PalletRowReceiptStatus = p.receiptStatus || 'RECEIVED';
     const invBat = p.invoicedBatteries || 0;
+    const matchedFinalPlt = finalPalletMap.get(cleanPalletNumber(p.palletNumber).toUpperCase());
     let recBat = invBat;
     let pendUnits = 0;
     let floorStatus: 'IN_WAREHOUSE' | 'PENDING_GATE_IN' = 'IN_WAREHOUSE';
@@ -3410,20 +3751,29 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
       recBat = p.receivedBatteries !== undefined ? p.receivedBatteries : invBat;
       pendUnits = Math.max(0, invBat - recBat);
       floorStatus = 'IN_WAREHOUSE';
-      const ratio = invBat > 0 ? recBat / invBat : 1;
-      pGross = toExactWeight(p.grossWeightKg * ratio);
-      pNet = toExactWeight(p.netWeightKg * ratio);
+      const scaled = scalePalletWeightsKeepingTare(p.grossWeightKg, p.netWeightKg, invBat, recBat);
+      pGross = scaled.grossWeightKg;
+      pNet = scaled.netWeightKg;
     } else if (rStatus === 'SHORTFALL') {
       recBat = p.receivedBatteries !== undefined ? p.receivedBatteries : 0;
       pendUnits = 0;
       floorStatus = recBat > 0 ? 'IN_WAREHOUSE' : 'PENDING_GATE_IN';
-      const ratio = invBat > 0 ? recBat / invBat : 0;
-      pGross = toExactWeight(p.grossWeightKg * ratio);
-      pNet = toExactWeight(p.netWeightKg * ratio);
+      if (recBat > 0 && matchedFinalPlt && matchedFinalPlt.grossWeightKg > 0 && matchedFinalPlt.quantity === recBat) {
+        pGross = toExactWeight(matchedFinalPlt.grossWeightKg);
+        pNet = toExactWeight(matchedFinalPlt.netWeightKg || scalePalletWeightsKeepingTare(p.grossWeightKg, p.netWeightKg, invBat, recBat).netWeightKg);
+      } else {
+        const scaled = scalePalletWeightsKeepingTare(p.grossWeightKg, p.netWeightKg, invBat, recBat);
+        pGross = scaled.grossWeightKg;
+        pNet = scaled.netWeightKg;
+      }
     } else {
       recBat = invBat;
       pendUnits = 0;
       floorStatus = 'IN_WAREHOUSE';
+      if (matchedFinalPlt && matchedFinalPlt.grossWeightKg > 0 && matchedFinalPlt.quantity === recBat) {
+        pGross = toExactWeight(matchedFinalPlt.grossWeightKg);
+        pNet = toExactWeight(matchedFinalPlt.netWeightKg || pGross);
+      }
     }
 
     return {
@@ -3444,6 +3794,8 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
       }] : []),
       grossWeightKg: pGross,
       netWeightKg: pNet,
+      invoicedGrossWeightKg: (p.invoicedGrossWeightKg || 0) > 0 ? p.invoicedGrossWeightKg : undefined,
+      invoicedNetWeightKg: (p.invoicedNetWeightKg || 0) > 0 ? p.invoicedNetWeightKg : undefined,
       status: floorStatus,
       invoiceNumber: params.customInvoiceNo
     };
@@ -3507,11 +3859,15 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
 
       let totalUnitsAllocated = 0;
       let totalPalletsAllocated = 0;
+      let totalGrossAllocated = 0;
+      let totalNetAllocated = 0;
       let currentShortfalls = priorEntry.shortfalls ? [...priorEntry.shortfalls] : [];
 
       sfInputs.forEach((sfi) => {
         let unitsToAllocate = sfi.unitsFilled;
         totalUnitsAllocated += unitsToAllocate;
+        totalGrossAllocated = toExactWeight(totalGrossAllocated + (sfi.grossWeightKg || 0));
+        totalNetAllocated = toExactWeight(totalNetAllocated + (sfi.netWeightKg || 0));
 
         if (currentShortfalls.length > 0) {
           const sfiPalletClean = cleanPalletNumber(sfi.palletNumber);
@@ -3528,6 +3884,7 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
 
             const remUnits = sf.remainingShortfallUnits ?? sf.shortfallUnits;
             const fillAmt = Math.min(unitsToAllocate, remUnits);
+            const unitShare = sfi.unitsFilled > 0 ? fillAmt / sfi.unitsFilled : 1;
             unitsToAllocate -= fillAmt;
             const newRemaining = Math.max(0, remUnits - fillAmt);
             const isCleared = newRemaining === 0;
@@ -3541,6 +3898,8 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
               palletNumber: sf.palletNumber,
               arrivedPalletNumber: sfi.arrivedPalletNumber,
               unitsFilled: fillAmt,
+              grossWeightKg: sfi.grossWeightKg ? toExactWeight(sfi.grossWeightKg * unitShare) : undefined,
+              netWeightKg: sfi.netWeightKg ? toExactWeight(sfi.netWeightKg * unitShare) : undefined,
               filledDate: today,
               filledMonth: entryMonth
             };
@@ -3559,6 +3918,7 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
           const sfUnits = Math.min(unitsToAllocate, priorEntry.shortfallBatteries || unitsToAllocate);
           const isPalletMode = (priorEntry.shortfallPallets || 0) > 0;
           if (isPalletMode) totalPalletsAllocated += 1;
+          const unitShare = sfi.unitsFilled > 0 ? sfUnits / sfi.unitsFilled : 1;
 
           const linked: LinkedShortFill = {
             shortFillInvoiceNo: params.customInvoiceNo,
@@ -3566,6 +3926,8 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
             palletNumber: sfi.palletNumber || '1',
             arrivedPalletNumber: sfi.arrivedPalletNumber,
             unitsFilled: sfUnits,
+            grossWeightKg: sfi.grossWeightKg ? toExactWeight(sfi.grossWeightKg * unitShare) : undefined,
+            netWeightKg: sfi.netWeightKg ? toExactWeight(sfi.netWeightKg * unitShare) : undefined,
             filledDate: today,
             filledMonth: entryMonth
           };
@@ -3587,12 +3949,6 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
         }
       });
 
-      const isPriorDispatched = Boolean(
-        (priorEntry.actualStuffedPallets || 0) > 0 ||
-        (priorEntry.pallets && priorEntry.pallets.length > 0 && priorEntry.pallets.every((p) => p.status === 'STUFFED_DISPATCHED')) ||
-        (priorEntry.balancePallets === 0 && (priorEntry.actualStuffedBatteries || 0) > 0)
-      );
-
       const remainingShortfallBatteries = currentShortfalls.length > 0
         ? currentShortfalls.reduce((sum, sf) => sum + (sf.status !== 'CLEARED' && sf.status !== 'FULFILLED' ? (sf.remainingShortfallUnits ?? sf.shortfallUnits) : 0), 0)
         : 0;
@@ -3600,13 +3956,9 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
         ? currentShortfalls.filter((sf) => sf.mode === 'PALLET' && sf.status !== 'CLEARED' && sf.status !== 'FULFILLED' && (sf.remainingShortfallUnits ?? sf.shortfallUnits) > 0).length
         : 0;
 
-      // Cleanly update prior entry's received metrics and cleared shortfalls
+      // Update prior entry's cleared shortfall status & recovery links (physical recovery units/weights sit on the supplying invoice's floor stock)
       const updatedPriorEntry = recomputeCFSDerivedFields({
         ...priorEntry,
-        actualReceivedPallets: (priorEntry.actualReceivedPallets || 0) + totalPalletsAllocated,
-        actualReceivedBatteries: (priorEntry.actualReceivedBatteries || 0) + totalUnitsAllocated,
-        balancePallets: isPriorDispatched ? 0 : Math.max(0, (priorEntry.balancePallets || 0) + totalPalletsAllocated),
-        balanceBatteries: isPriorDispatched ? 0 : Math.max(0, (priorEntry.balanceBatteries || 0) + totalUnitsAllocated),
         shortfalls: currentShortfalls,
         shortfallBatteries: remainingShortfallBatteries,
         shortfallPallets: remainingShortfallPallets,
@@ -3626,9 +3978,10 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
         modelDescription: `Shortfill Fulfillment (via Inv #${params.customInvoiceNo})`,
         pallets: totalPalletsAllocated,
         batteries: totalUnitsAllocated,
+        grossWeightKg: totalGrossAllocated > 0 ? totalGrossAllocated : undefined,
         remainingBalancePallets: updatedPriorEntry.balancePallets || 0,
         remainingBalanceBatteries: updatedPriorEntry.balanceBatteries || 0,
-        remarks: `Shortfill Allocated: +${totalUnitsAllocated} units received from Inv #${params.customInvoiceNo} to fulfill prior Shortfall`
+        remarks: `Shortfill Allocated: +${totalUnitsAllocated} units${totalGrossAllocated > 0 ? ` (${totalGrossAllocated} kg)` : ''} received under Inv #${params.customInvoiceNo} to fulfill prior Shortfall`
       });
     });
   }
@@ -3659,6 +4012,8 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
 
   const newEntry: CFSLedgerEntry = recomputeCFSDerivedFields({
     id: entryId,
+    inwardBatchId: params.inwardBatchId || existingEntry?.inwardBatchId,
+    inwardRefNo: params.inwardRefNo || existingEntry?.inwardRefNo,
     createdAt: existingEntry ? existingEntry.createdAt : new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     month: entryMonth,
@@ -3698,6 +4053,8 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
         palletNumber: sfi.palletNumber,
         arrivedPalletNumber: sfi.arrivedPalletNumber,
         unitsFilled: sfi.unitsFilled,
+        grossWeightKg: sfi.grossWeightKg,
+        netWeightKg: sfi.netWeightKg,
         date: today,
         filledDate: today
       }));
@@ -3717,6 +4074,8 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
     })(),
     dgCreated: existingEntry ? existingEntry.dgCreated : false,
     blCreated: existingEntry ? existingEntry.blCreated : false,
+    finalInvoiceUploaded: params.finalInvoiceUploaded ?? existingEntry?.finalInvoiceUploaded ?? false,
+    finalInvoice: params.finalInvoice ?? existingEntry?.finalInvoice,
     cartingInDate: (params.cartingInDate && params.cartingInDate !== '-' && params.cartingInDate !== '—')
       ? params.cartingInDate
       : ((existingEntry?.cartingInDate && existingEntry?.cartingInDate !== '-' && existingEntry?.cartingInDate !== '—')
@@ -3762,7 +4121,9 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
     customer: newEntry.customer,
     customInvoiceNo: newEntry.customInvoiceNo,
     modelDescription: isEdit
-      ? 'Inward Edited'
+      ? (params.finalInvoiceUploaded && !existingEntry?.finalInvoiceUploaded
+          ? 'Final Invoice Uploaded & Reconciled'
+          : 'Inward Edited')
       : isInwardPending
       ? 'Carting Inward (Split Intake)'
       : 'Carting Inward (Gate-In)',
@@ -3773,7 +4134,9 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
     remainingBalancePallets: newEntry.balancePallets,
     remainingBalanceBatteries: newEntry.balanceBatteries,
     remarks: isEdit
-      ? `Inward Edited: Details & quantities updated (${actualRecPallets} Plt, ${actualRecBatteries} Units landed${pendingInwardBatteries > 0 ? `, ${pendingInwardBatteries} pending` : ''}) • Truck: ${newEntry.vehicleNo || '—'}`
+      ? (params.finalInvoiceUploaded && !existingEntry?.finalInvoiceUploaded
+          ? `Final Invoice (${newEntry.finalInvoice?.fileName || 'Uploaded'}) linked (${actualRecPallets} Plt, ${actualRecBatteries} Units${totalShortfallBatteries > 0 ? `, ${totalShortfallBatteries} Shortfall` : ''})`
+          : `Inward Edited: Details & quantities updated (${actualRecPallets} Plt, ${actualRecBatteries} Units landed${pendingInwardBatteries > 0 ? `, ${pendingInwardBatteries} pending` : ''}) • Truck: ${newEntry.vehicleNo || '—'}`)
       : isInwardPending
       ? `Split Intake Gate-In (${actualRecBatteries} units landed, ${pendingInwardBatteries} pending arrival) • Truck: ${newEntry.vehicleNo || '—'}`
       : `Carting Inward Gate-In (${actualRecPallets} Plt, ${actualRecBatteries} Units) • Truck: ${newEntry.vehicleNo || '—'}`
@@ -3853,39 +4216,86 @@ export function getInvoiceMissingUnits(entry: CFSLedgerEntry): {
   const existingShortfallBat = entry.shortfallBatteries || 0;
   const existingShortfallPlt = entry.shortfallPallets || 0;
 
-  let palletMissingBat = 0;
-  let palletMissingPlt = 0;
+  // Shortfalls recovered via Shortfill move shortfallBatteries -> 0 and store filled qty in linkedShortFills
+  // while keeping physical recovery units on the supplying invoice to avoid double-counting floor stock.
+  const recoveredShortfillBat = (entry.shortfalls || []).reduce(
+    (sum, sf) =>
+      sum + (sf.linkedShortFills || []).reduce((s, l) => s + (l.unitsFilled || 0), 0),
+    0
+  );
+  const totalShortfallRecordBat = (entry.shortfalls || []).reduce(
+    (sum, sf) => sum + (sf.shortfallUnits || 0),
+    0
+  );
+  const accountedShortfallBat = Math.max(
+    existingShortfallBat + recoveredShortfillBat,
+    totalShortfallRecordBat
+  );
+
+  const clearedShortfallPlt = (entry.shortfalls || []).filter(
+    (sf) =>
+      sf.mode === 'PALLET' &&
+      (sf.status === 'CLEARED' || sf.status === 'FULFILLED' || (sf.remainingShortfallUnits || 0) <= 0)
+  ).length;
+  const totalShortfallRecordPlt = (entry.shortfalls || []).filter(
+    (sf) => sf.mode === 'PALLET'
+  ).length;
+  const accountedShortfallPlt = Math.max(
+    existingShortfallPlt + clearedShortfallPlt,
+    totalShortfallRecordPlt
+  );
+
+  const invoicedBat = entry.invoicedBatteries || 0;
+  const receivedBat = entry.actualReceivedBatteries || 0;
+  const rawDiffBat = Math.max(0, invoicedBat - receivedBat - accountedShortfallBat);
+
+  const invoicedPlt = entry.invoicedPallets || 0;
+  const receivedPlt = entry.actualReceivedPallets || 0;
+  const rawDiffPlt = Math.max(0, invoicedPlt - receivedPlt - accountedShortfallPlt);
+
+  // Exclude missing units already converted into formal shortfalls (including Shortfill-recovered shortfalls)
+  let adjustedPalletMissingBat = 0;
+  let adjustedPalletMissingPlt = 0;
+  const shortfallPalletNums = new Set(
+    (entry.shortfalls || []).map((sf) => cleanPalletNumber(sf.palletNumber))
+  );
 
   if (entry.pallets && entry.pallets.length > 0) {
     entry.pallets.forEach((p) => {
+      const pNumClean = cleanPalletNumber(p.palletNumber);
       if (p.receiptStatus === 'SHORTFALL') return;
+      if (p.receiptStatus === 'SHORTFILL' && shortfallPalletNums.has(pNumClean)) return;
 
       const invU = p.invoicedBatteries || 0;
       const recU = p.receivedBatteries || 0;
       const pendU = p.pendingUnits || 0;
+      const alreadyHasShortfall = shortfallPalletNums.has(pNumClean) && pendU === 0;
 
       if (p.receiptStatus === 'NOT_RECEIVED' || p.status === 'PENDING_GATE_IN') {
-        palletMissingPlt += 1;
-        palletMissingBat += invU > 0 ? invU : pendU;
-      } else if (p.receiptStatus === 'PARTIALLY_RECEIVED' || pendU > 0 || (invU > recU && recU > 0)) {
-        const missing = pendU > 0 ? pendU : Math.max(0, invU - recU);
-        if (missing > 0) {
-          palletMissingBat += missing;
+        if (!alreadyHasShortfall) {
+          adjustedPalletMissingPlt += 1;
+          adjustedPalletMissingBat += pendU > 0 ? pendU : invU;
         }
+      } else if (pendU > 0) {
+        adjustedPalletMissingBat += pendU;
+      } else if (
+        p.receiptStatus === 'PARTIALLY_RECEIVED' &&
+        !alreadyHasShortfall &&
+        entry.inwardStatus === 'PENDING_INWARD' &&
+        invU > recU
+      ) {
+        adjustedPalletMissingBat += Math.max(0, invU - recU);
       }
     });
   }
 
-  const invoicedBat = entry.invoicedBatteries || 0;
-  const receivedBat = entry.actualReceivedBatteries || 0;
-  const rawDiffBat = Math.max(0, invoicedBat - receivedBat - existingShortfallBat);
-
-  const invoicedPlt = entry.invoicedPallets || 0;
-  const receivedPlt = entry.actualReceivedPallets || 0;
-  const rawDiffPlt = Math.max(0, invoicedPlt - receivedPlt - existingShortfallPlt);
-
-  const missingBatteries = Math.max(palletMissingBat, rawDiffBat);
-  const missingPallets = Math.max(palletMissingPlt, rawDiffPlt);
+  // Note: suppress fallback rawDiff if entry explicitly converted all pending inward to COMPLETED shortfall
+  const missingBatteries = (entry.inwardStatus === 'COMPLETED' && rawDiffBat === 0)
+    ? adjustedPalletMissingBat
+    : Math.max(adjustedPalletMissingBat, rawDiffBat);
+  const missingPallets = (entry.inwardStatus === 'COMPLETED' && rawDiffPlt === 0)
+    ? adjustedPalletMissingPlt
+    : Math.max(adjustedPalletMissingPlt, rawDiffPlt);
   const hasMissingStock = missingBatteries > 0 || missingPallets > 0;
 
   return { missingBatteries, missingPallets, hasMissingStock };
@@ -3900,12 +4310,20 @@ export function getInvoiceCartingStatus(
   allEntries?: CFSLedgerEntry[]
 ): 'Fully Received' | 'Partially Received' | 'Not Received' | 'Shortfall' | 'Shortfill' {
   const pallets = entry.pallets || [];
+  const shortfallPalletNums = new Set(
+    (entry.shortfalls || []).map((sf) => cleanPalletNumber(sf.palletNumber))
+  );
 
   const suppliedShortFills = getSuppliedShortFillsForInvoice(entry, allEntries);
+  const hasIncomingShortfill = Boolean(
+    entry.shortfalls &&
+    entry.shortfalls.some((s) => (s.linkedShortFills && s.linkedShortFills.length > 0))
+  );
   const hasShortfill =
     entry.receiptMode === 'SHORT_FILL' ||
     (entry.shortFillLinks && entry.shortFillLinks.length > 0) ||
     suppliedShortFills.length > 0 ||
+    hasIncomingShortfill ||
     pallets.some((p) => p.receiptStatus === 'SHORTFILL');
 
   const hasShortfall =
@@ -3916,16 +4334,24 @@ export function getInvoiceCartingStatus(
 
   const missing = getInvoiceMissingUnits(entry);
   const hasNotReceivedPallet = pallets.some(
-    (p) => p.receiptStatus === 'NOT_RECEIVED' || (p.status === 'PENDING_GATE_IN' && p.receiptStatus !== 'SHORTFALL')
+    (p) =>
+      (p.receiptStatus === 'NOT_RECEIVED' || p.status === 'PENDING_GATE_IN') &&
+      p.receiptStatus !== 'SHORTFALL' &&
+      !(shortfallPalletNums.has(cleanPalletNumber(p.palletNumber)) && (p.pendingUnits || 0) === 0) &&
+      (p.receivedBatteries || 0) === 0
   );
   const hasPartiallyReceivedPallet = pallets.some(
-    (p) => p.receiptStatus === 'PARTIALLY_RECEIVED' || ((p.pendingUnits || 0) > 0 && p.receiptStatus !== 'SHORTFALL')
+    (p) =>
+      (p.pendingUnits || 0) > 0 &&
+      p.receiptStatus !== 'SHORTFALL' &&
+      !(p.receiptStatus === 'SHORTFILL' && shortfallPalletNums.has(cleanPalletNumber(p.palletNumber)))
   );
-  const isPendingInwardLifecycle = entry.inwardStatus === 'PENDING_INWARD' || (entry.pendingInwardBatteries || 0) > 0;
-  const hasUnreceivedQuantities = missing.hasMissingStock && !hasShortfall;
+  const isPendingInwardLifecycle = (entry.inwardStatus === 'PENDING_INWARD' || (entry.pendingInwardBatteries || 0) > 0) && missing.hasMissingStock;
+  const hasUnreceivedQuantities = missing.hasMissingStock;
   const isCompletelyNotReceived =
-    (entry.actualReceivedPallets === 0 && entry.invoicedPallets > 0) ||
-    (pallets.length > 0 && pallets.every((p) => p.receiptStatus === 'NOT_RECEIVED'));
+    !hasShortfall &&
+    ((entry.actualReceivedPallets === 0 && entry.invoicedPallets > 0) ||
+    (pallets.length > 0 && pallets.every((p) => p.receiptStatus === 'NOT_RECEIVED' || (p.status === 'PENDING_GATE_IN' && (p.receivedBatteries || 0) === 0))));
 
   if (isCompletelyNotReceived) {
     return 'Not Received';
@@ -3940,6 +4366,257 @@ export function getInvoiceCartingStatus(
     return 'Shortfall';
   }
   return 'Fully Received';
+}
+
+/**
+ * Dispatch gate: an inward entry is Ready to Dispatch ONLY when:
+ * 1) Its Final Invoice has been uploaded into the system, AND
+ * 2) Its Carting Status is Fully Received, Shortfall, or Shortfill (not Not Received / Partially Received).
+ */
+export function isEntryReadyForDispatch(
+  entry: CFSLedgerEntry,
+  allEntries?: CFSLedgerEntry[]
+): {
+  ready: boolean;
+  reason?: string;
+  cartingStatus: 'Fully Received' | 'Partially Received' | 'Not Received' | 'Shortfall' | 'Shortfill';
+} {
+  const cartingStatus = getInvoiceCartingStatus(entry, allEntries);
+  if (cartingStatus === 'Not Received' || cartingStatus === 'Partially Received') {
+    return {
+      ready: false,
+      reason: `Carting status is ${cartingStatus}`,
+      cartingStatus
+    };
+  }
+  if (!entry.finalInvoiceUploaded) {
+    return {
+      ready: false,
+      reason: 'Final Invoice must be uploaded before dispatch',
+      cartingStatus
+    };
+  }
+  return { ready: true, cartingStatus };
+}
+
+/**
+ * Builds a structured FinalInvoiceSnapshot from a parsed ExtractedShipmentJSON.
+ */
+export function buildFinalInvoiceSnapshot(
+  shipment: ExtractedShipmentJSON,
+  fileName: string
+): FinalInvoiceSnapshot {
+  const pallets: FinalInvoicePalletRow[] = (shipment.pallets || []).map((p, idx) => {
+    const gross = toExactWeight(p.grossWeightKg || 0);
+    const net = toExactWeight(p.netWeightKg || 0);
+    const palletWt = toExactWeight(Math.max(0, gross - net));
+    return {
+      palletNumber: String(p.palletNumber || idx + 1).trim(),
+      model: String(p.modelCode || shipment.productDescription || 'STANDARD').trim(),
+      quantity: Number(p.boxCount) || 0,
+      grossWeightKg: gross,
+      netWeightKg: net,
+      palletWeightKg: palletWt
+    };
+  });
+
+  const totalPallets = pallets.length > 0 ? pallets.length : (shipment.totalPallets || 0);
+  const totalUnits = pallets.length > 0
+    ? pallets.reduce((s, p) => s + (p.quantity || 0), 0)
+    : (shipment.totalBoxes || shipment.totalPackages || 0);
+  const totalGrossWeightKg = toExactWeight(
+    pallets.length > 0
+      ? pallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0)
+      : (shipment.grossWeightKg || 0)
+  );
+  const totalNetWeightKg = toExactWeight(
+    pallets.length > 0
+      ? pallets.reduce((s, p) => s + (p.netWeightKg || 0), 0)
+      : (shipment.netWeightKg || 0)
+  );
+  const totalPalletWeightKg = toExactWeight(Math.max(0, totalGrossWeightKg - totalNetWeightKg));
+
+  return {
+    fileName,
+    uploadedAt: new Date().toISOString(),
+    invoiceNo: shipment.invoiceNumbers?.[0] || shipment.shipperReference || '',
+    invoiceDate: shipment.invoiceDates?.[0] || '',
+    totalPallets,
+    totalUnits,
+    totalGrossWeightKg,
+    totalNetWeightKg,
+    totalPalletWeightKg,
+    pallets,
+    sourceShipmentJson: shipment
+  };
+}
+
+/**
+ * Compares Carting Invoice pallet rows against a parsed FinalInvoiceSnapshot.
+ * Highlights missing/shortfall pallet quantities and total gross/net/pallet weight diffs.
+ */
+export function compareCartingVsFinalInvoice(
+  cartingPallets: Array<{
+    palletNumber: string | number;
+    model: string;
+    billedUnits: number;
+    grossWeightKg?: number;
+    netWeightKg?: number;
+  }>,
+  finalInvoice: FinalInvoiceSnapshot
+): FinalInvoiceComparisonSummary {
+  const rows: FinalInvoiceComparisonRow[] = [];
+  const finalByCleanPlt = new Map<string, FinalInvoicePalletRow>();
+
+  (finalInvoice.pallets || []).forEach((fp) => {
+    const key = cleanPalletNumber(fp.palletNumber).toUpperCase();
+    if (!key) return;
+    const prev = finalByCleanPlt.get(key);
+    if (prev) {
+      prev.quantity += fp.quantity || 0;
+      prev.grossWeightKg = toExactWeight(prev.grossWeightKg + (fp.grossWeightKg || 0));
+      prev.netWeightKg = toExactWeight(prev.netWeightKg + (fp.netWeightKg || 0));
+      prev.palletWeightKg = toExactWeight(Math.max(0, prev.grossWeightKg - prev.netWeightKg));
+    } else {
+      finalByCleanPlt.set(key, { ...fp });
+    }
+  });
+
+  const matchedFinalKeys = new Set<string>();
+  const hasFinalPalletRows = (finalInvoice.pallets || []).length > 0;
+  let remainingSummaryUnits = finalInvoice.totalUnits || 0;
+
+  let totalCartingQty = 0;
+  let totalCartingGrossKg = 0;
+  let totalCartingNetKg = 0;
+  let totalCartingPalletWtKg = 0;
+  const missingPalletNumbers: string[] = [];
+
+  cartingPallets.forEach((cp) => {
+    const pltStr = String(cp.palletNumber || '').trim();
+    const cleanKey = cleanPalletNumber(pltStr).toUpperCase();
+    const cartingQty = Number(cp.billedUnits) || 0;
+    const cGross = toExactWeight(cp.grossWeightKg || 0);
+    const cNet = toExactWeight(cp.netWeightKg || 0);
+    const cPalletWt = toExactWeight(Math.max(0, cGross - cNet));
+
+    totalCartingQty += cartingQty;
+    totalCartingGrossKg = toExactWeight(totalCartingGrossKg + cGross);
+    totalCartingNetKg = toExactWeight(totalCartingNetKg + cNet);
+    totalCartingPalletWtKg = toExactWeight(totalCartingPalletWtKg + cPalletWt);
+
+    let fQty = 0;
+    let fGross = 0;
+    let fNet = 0;
+    let fPalletWt = 0;
+    let fModel = cp.model || '';
+
+    if (hasFinalPalletRows) {
+      const matched = finalByCleanPlt.get(cleanKey);
+      if (matched) {
+        matchedFinalKeys.add(cleanKey);
+        fQty = matched.quantity || 0;
+        fGross = toExactWeight(matched.grossWeightKg || 0);
+        fNet = toExactWeight(matched.netWeightKg || 0);
+        fPalletWt = toExactWeight(Math.max(0, fGross - fNet));
+        fModel = matched.model || fModel;
+      }
+    } else {
+      // Invoice-level totals only fallback (e.g., commercial invoice PDF without per-pallet breakdown)
+      fQty = Math.min(cartingQty, remainingSummaryUnits);
+      remainingSummaryUnits = Math.max(0, remainingSummaryUnits - fQty);
+      const ratio = cartingQty > 0 ? fQty / cartingQty : 0;
+      fGross = toExactWeight(cGross * ratio);
+      fNet = toExactWeight(cNet * ratio);
+      fPalletWt = toExactWeight(Math.max(0, fGross - fNet));
+    }
+
+    const qtyDiff = fQty - cartingQty;
+    const missingQty = Math.max(0, cartingQty - fQty);
+    if (missingQty > 0) {
+      missingPalletNumbers.push(pltStr);
+    }
+
+    let status: FinalInvoiceComparisonRow['status'] = 'MATCH';
+    if (missingQty > 0) {
+      status = 'SHORTFALL';
+    } else if (qtyDiff > 0) {
+      status = 'EXTRA';
+    } else if (
+      Math.abs(fGross - cGross) > 0.05 ||
+      Math.abs(fNet - cNet) > 0.05 ||
+      (fModel && cp.model && fModel.trim().toUpperCase() !== cp.model.trim().toUpperCase())
+    ) {
+      status = 'CHANGED';
+    }
+
+    rows.push({
+      palletNumber: pltStr,
+      modelNumber: cp.model || 'STANDARD',
+      finalModelNumber: fModel || cp.model || 'STANDARD',
+      cartingQty,
+      finalQty: fQty,
+      qtyDiff,
+      missingQty,
+      cartingGrossWeightKg: cGross,
+      finalGrossWeightKg: fGross,
+      cartingNetWeightKg: cNet,
+      finalNetWeightKg: fNet,
+      cartingPalletWeightKg: cPalletWt,
+      finalPalletWeightKg: fPalletWt,
+      status
+    });
+  });
+
+  // Include any extra pallets billed in Final Invoice that weren't in Carting
+  if (hasFinalPalletRows) {
+    finalByCleanPlt.forEach((fp, key) => {
+      if (matchedFinalKeys.has(key)) return;
+      rows.push({
+        palletNumber: fp.palletNumber,
+        modelNumber: '—',
+        finalModelNumber: fp.model || 'STANDARD',
+        cartingQty: 0,
+        finalQty: fp.quantity || 0,
+        qtyDiff: fp.quantity || 0,
+        missingQty: 0,
+        cartingGrossWeightKg: 0,
+        finalGrossWeightKg: toExactWeight(fp.grossWeightKg || 0),
+        cartingNetWeightKg: 0,
+        finalNetWeightKg: toExactWeight(fp.netWeightKg || 0),
+        cartingPalletWeightKg: 0,
+        finalPalletWeightKg: toExactWeight(fp.palletWeightKg || 0),
+        status: 'EXTRA'
+      });
+    });
+  }
+
+  const totalFinalQty = hasFinalPalletRows
+    ? rows.reduce((s, r) => s + r.finalQty, 0)
+    : finalInvoice.totalUnits;
+  const totalFinalGrossKg = hasFinalPalletRows && finalInvoice.totalGrossWeightKg === 0
+    ? toExactWeight(rows.reduce((s, r) => s + r.finalGrossWeightKg, 0))
+    : toExactWeight(finalInvoice.totalGrossWeightKg || rows.reduce((s, r) => s + r.finalGrossWeightKg, 0));
+  const totalFinalNetKg = hasFinalPalletRows && finalInvoice.totalNetWeightKg === 0
+    ? toExactWeight(rows.reduce((s, r) => s + r.finalNetWeightKg, 0))
+    : toExactWeight(finalInvoice.totalNetWeightKg || rows.reduce((s, r) => s + r.finalNetWeightKg, 0));
+  const totalFinalPalletWtKg = toExactWeight(Math.max(0, totalFinalGrossKg - totalFinalNetKg));
+
+  return {
+    rows,
+    totalCartingPallets: cartingPallets.length,
+    totalFinalPallets: finalInvoice.totalPallets || rows.filter((r) => r.finalQty > 0).length,
+    totalCartingQty,
+    totalFinalQty,
+    totalMissingQty: rows.reduce((s, r) => s + r.missingQty, 0),
+    totalCartingGrossKg,
+    totalFinalGrossKg,
+    totalCartingNetKg,
+    totalFinalNetKg,
+    totalCartingPalletWtKg,
+    totalFinalPalletWtKg,
+    missingPalletNumbers
+  };
 }
 
 /**
@@ -4039,8 +4716,11 @@ export function convertPendingInwardToShortfall(
     return updatedEntry;
   }
 
-  // Case B: General inward conversion (e.g. from DG/BL action prompt)
+  // Case B: General inward conversion (e.g. from DG/BL or Dispatch action prompt)
   const updatedPallets = (entry.pallets || []).map((p, idx) => {
+    // Already-dispatched pallets must never be reverted to IN_WAREHOUSE
+    if (p.status === 'STUFFED_DISPATCHED') return p;
+
     const pend = p.pendingUnits || 0;
     const invU = p.invoicedBatteries || 0;
     const recU = p.receivedBatteries || 0;
@@ -4255,7 +4935,7 @@ export function mergeUnitsOntoPallet(
   const sourcePallet = entry.pallets[sourceIndex];
   const targetPallet = entry.pallets[targetIndex];
 
-  const sourceAvailableUnits = sourcePallet.receivedBatteries || sourcePallet.invoicedBatteries || 0;
+  const sourceAvailableUnits = sourcePallet.receivedBatteries ?? sourcePallet.invoicedBatteries ?? 0;
   if (unitsToMove <= 0 || unitsToMove > sourceAvailableUnits) {
     return { success: false, error: `Invalid unitsToMove: ${unitsToMove}. Max available: ${sourceAvailableUnits}.` };
   }
@@ -4271,7 +4951,7 @@ export function mergeUnitsOntoPallet(
   const newSourceGross = toExactWeight(origSourceGross - deltaGross);
   const newSourceNet = toExactWeight(origSourceNet - deltaNet);
 
-  const targetAvailableUnits = targetPallet.receivedBatteries || targetPallet.invoicedBatteries || 0;
+  const targetAvailableUnits = targetPallet.receivedBatteries ?? targetPallet.invoicedBatteries ?? 0;
   const origTargetGross = targetPallet.grossWeightKg || 0;
   const origTargetNet = targetPallet.netWeightKg || 0;
 
@@ -4306,9 +4986,14 @@ export function mergeUnitsOntoPallet(
     mergedTransfers: [...(targetPallet.mergedTransfers || []), transferRecord]
   };
 
-  const updatedPallets = [...entry.pallets];
+  let updatedPallets = [...entry.pallets];
   updatedPallets[sourceIndex] = updatedSourcePallet;
   updatedPallets[targetIndex] = updatedTargetPallet;
+
+  // Remove emptied loose floor stock slice cleanly so no 0-unit ghost row lingers on floor
+  if (newSourceUnits === 0 && (sourcePallet.isFloorStock || sourcePallet.id.includes('_floor_'))) {
+    updatedPallets = updatedPallets.filter((p) => p.id !== sourcePallet.id);
+  }
 
   const updatedEntry: CFSLedgerEntry = recomputeCFSDerivedFields({
     ...entry,
@@ -4320,12 +5005,250 @@ export function mergeUnitsOntoPallet(
   saveCFSLedgerEntries(existing);
   syncEntryToCloud(updatedEntry);
 
+  const today = formatToDDMMYYYY(new Date());
+  recordMovementLog({
+    sourceLedgerId: updatedEntry.id,
+    receivedDate: updatedEntry.cartingInDate || updatedEntry.truckReportingDate || today,
+    status: 'IN_STOCK',
+    direction: 'STOCK_IN',
+    customer: updatedEntry.customer,
+    customInvoiceNo: updatedEntry.customInvoiceNo,
+    modelDescription: 'Loose Stock Merged',
+    pallets: 0,
+    batteries: unitsToMove,
+    grossWeightKg: deltaGross,
+    vehicleNo: updatedEntry.vehicleNo,
+    remainingBalancePallets: updatedEntry.balancePallets || 0,
+    remainingBalanceBatteries: updatedEntry.balanceBatteries || 0,
+    remarks: `Transfer / Merged +${unitsToMove} loose units (${sourcePallet.isFloorStock ? `EX-PLT #${sourcePallet.parentPalletNumber || sourcePallet.palletNumber}` : `PLT #${sourcePallet.palletNumber}`}) onto PLT #${targetPallet.palletNumber} (New total: ${newTargetUnits} u)`
+  });
+
   return {
     success: true,
     updatedEntry,
     sourcePallet: updatedSourcePallet,
     targetPallet: updatedTargetPallet
   };
+}
+
+export interface LooseStockSplitAllocation {
+  sourceEntryId: string;
+  sourcePalletId: string;
+  targetEntryId: string;
+  targetPalletId: string;
+  units: number;
+}
+
+/**
+ * Applies user-defined split allocations from loose floor stock rows onto selected target pallets
+ * before opening the Dispatch Tool:
+ * - Same-invoice targets are merged persistently via mergeUnitsOntoPallet.
+ * - Cross-invoice targets are merged onto the Dispatch Tool pallet items cleanly while keeping
+ *   the source pallet in selectedPalletIds for closed-loop stock-out deduction.
+ */
+export function prepareShipmentWithLooseAllocations(
+  initialSelections: { entry: CFSLedgerEntry; palletIds: string[] }[],
+  allocations: LooseStockSplitAllocation[],
+  palletUnitMap?: Record<string, number>
+): { shipment: ExtractedShipmentJSON; resolvedPalletIds: string[] } {
+  const sameInvoiceAllocs = allocations.filter((a) => a.sourceEntryId === a.targetEntryId && a.units > 0);
+  const crossInvoiceAllocs = allocations.filter((a) => a.sourceEntryId !== a.targetEntryId && a.units > 0);
+
+  const mergedSourceIds = new Set<string>();
+  const crossSourceAllocatedUnits = new Map<string, number>();
+  const ensuredTargetIdsByEntry = new Map<string, Set<string>>();
+
+  allocations.forEach((a) => {
+    if (a.units <= 0) return;
+    if (!ensuredTargetIdsByEntry.has(a.targetEntryId)) {
+      ensuredTargetIdsByEntry.set(a.targetEntryId, new Set());
+    }
+    ensuredTargetIdsByEntry.get(a.targetEntryId)!.add(a.targetPalletId);
+  });
+
+  // 1. Execute persistent same-invoice merges
+  sameInvoiceAllocs.forEach((a) => {
+    const res = mergeUnitsOntoPallet(a.sourceEntryId, a.sourcePalletId, a.targetPalletId, a.units);
+    if (res.success) {
+      mergedSourceIds.add(a.sourcePalletId);
+    }
+  });
+
+  // 2. Refresh entries & rebuild selections preserving target pallets + cross-invoice loose sources
+  const freshEntries = getCFSLedgerEntries();
+  const freshById = new Map(freshEntries.map((e) => [e.id, e]));
+
+  const selectionMap = new Map<string, Set<string>>();
+  initialSelections.forEach(({ entry, palletIds }) => {
+    const fresh = freshById.get(entry.id) || entry;
+    const validReadyIds = new Set(
+      (fresh.pallets || [])
+        .filter((p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0)
+        .map((p) => p.id)
+    );
+    const picked = new Set(palletIds.filter((id) => validReadyIds.has(id) && !mergedSourceIds.has(id)));
+    const extraTargets = ensuredTargetIdsByEntry.get(entry.id);
+    if (extraTargets) {
+      extraTargets.forEach((tid) => {
+        if (validReadyIds.has(tid)) picked.add(tid);
+      });
+    }
+    if (picked.size > 0) {
+      selectionMap.set(entry.id, picked);
+    }
+  });
+
+  // Add any cross-invoice target entry that wasn't originally in initialSelections
+  ensuredTargetIdsByEntry.forEach((tIds, entryId) => {
+    const fresh = freshById.get(entryId);
+    if (!fresh) return;
+    const validReadyIds = new Set(
+      (fresh.pallets || [])
+        .filter((p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries || 0) > 0)
+        .map((p) => p.id)
+    );
+    if (!selectionMap.has(entryId)) selectionMap.set(entryId, new Set());
+    const set = selectionMap.get(entryId)!;
+    tIds.forEach((tid) => {
+      if (validReadyIds.has(tid)) set.add(tid);
+    });
+  });
+
+  crossInvoiceAllocs.forEach((a) => {
+    crossSourceAllocatedUnits.set(
+      a.sourcePalletId,
+      (crossSourceAllocatedUnits.get(a.sourcePalletId) || 0) + a.units
+    );
+    if (!selectionMap.has(a.sourceEntryId)) selectionMap.set(a.sourceEntryId, new Set());
+    selectionMap.get(a.sourceEntryId)!.add(a.sourcePalletId);
+  });
+
+  const finalSelections: { entry: CFSLedgerEntry; palletIds: string[] }[] = [];
+  const resolvedPalletIds: string[] = [];
+  selectionMap.forEach((idSet, entryId) => {
+    const fresh = freshById.get(entryId);
+    if (!fresh || idSet.size === 0) return;
+    const ids = Array.from(idSet);
+    finalSelections.push({ entry: fresh, palletIds: ids });
+    ids.forEach((id) => resolvedPalletIds.push(id));
+  });
+
+  const mergedUnitMap = { ...(palletUnitMap || {}) };
+  crossSourceAllocatedUnits.forEach((units, sourceId) => {
+    mergedUnitMap[sourceId] = units;
+  });
+
+  const shipment = buildShipmentFromInventoryInvoices(finalSelections, mergedUnitMap);
+
+  // 3. For cross-invoice merges, fold loose pallet items onto target pallet items in shipment
+  if (crossInvoiceAllocs.length > 0) {
+    const sourceMeta = new Map<string, { palletNumber: string; invoiceNo: string; avail: number; gross: number; net: number }>();
+    const targetMeta = new Map<string, { palletNumber: string; invoiceNo: string }>();
+
+    freshEntries.forEach((e) => {
+      (e.pallets || []).forEach((p) => {
+        sourceMeta.set(p.id, {
+          palletNumber: String(p.palletNumber),
+          invoiceNo: e.customInvoiceNo,
+          avail: p.receivedBatteries ?? p.invoicedBatteries ?? 0,
+          gross: p.grossWeightKg || 0,
+          net: p.netWeightKg || 0
+        });
+        targetMeta.set(p.id, {
+          palletNumber: String(p.palletNumber),
+          invoiceNo: e.customInvoiceNo
+        });
+      });
+    });
+
+    const sourceNumsMerged = new Set<string>();
+    crossInvoiceAllocs.forEach((a) => {
+      const s = sourceMeta.get(a.sourcePalletId);
+      const t = targetMeta.get(a.targetPalletId);
+      if (!s || !t || s.avail <= 0) return;
+
+      const deltaGross = toExactWeight((s.gross / s.avail) * a.units);
+      const deltaNet = toExactWeight((s.net / s.avail) * a.units);
+
+      const targetItem = shipment.pallets.find(
+        (pi) =>
+          String(pi.palletNumber).trim() === String(t.palletNumber).trim() &&
+          (!pi.invoiceNumber || pi.invoiceNumber.trim().toUpperCase() === t.invoiceNo.trim().toUpperCase())
+      );
+
+      if (targetItem) {
+        targetItem.boxCount = (targetItem.boxCount || 0) + a.units;
+        targetItem.grossWeightKg = toExactWeight((targetItem.grossWeightKg || 0) + deltaGross);
+        targetItem.netWeightKg = toExactWeight((targetItem.netWeightKg || 0) + deltaNet);
+        targetItem.mergedTransfers = [
+          ...(targetItem.mergedTransfers || []),
+          {
+            fromPalletId: a.sourcePalletId,
+            fromPalletNumber: `${s.palletNumber} (${s.invoiceNo})`,
+            units: a.units,
+            grossWeightKg: deltaGross,
+            netWeightKg: deltaNet
+          }
+        ];
+        sourceNumsMerged.add(`${s.palletNumber}::${s.invoiceNo}`);
+
+        const srcEntry = freshById.get(a.sourceEntryId);
+        const tgtEntry = freshById.get(a.targetEntryId);
+        const todayStr = formatToDDMMYYYY(new Date());
+        if (srcEntry) {
+          recordMovementLog({
+            sourceLedgerId: srcEntry.id,
+            receivedDate: srcEntry.cartingInDate || srcEntry.truckReportingDate || todayStr,
+            status: 'IN_STOCK',
+            direction: 'STOCK_OUT',
+            customer: srcEntry.customer,
+            customInvoiceNo: srcEntry.customInvoiceNo,
+            modelDescription: 'Loose Stock Combined (Transfer)',
+            pallets: 0,
+            batteries: a.units,
+            grossWeightKg: deltaGross,
+            remainingBalancePallets: srcEntry.balancePallets || 0,
+            remainingBalanceBatteries: srcEntry.balanceBatteries || 0,
+            remarks: `Transfer: Combined ${a.units} loose units onto Inv #${t.invoiceNo} PLT #${t.palletNumber}`
+          });
+        }
+        if (tgtEntry) {
+          recordMovementLog({
+            sourceLedgerId: tgtEntry.id,
+            receivedDate: tgtEntry.cartingInDate || tgtEntry.truckReportingDate || todayStr,
+            status: 'IN_STOCK',
+            direction: 'STOCK_IN',
+            customer: tgtEntry.customer,
+            customInvoiceNo: tgtEntry.customInvoiceNo,
+            modelDescription: 'Loose Stock Combined (Transfer)',
+            pallets: 0,
+            batteries: a.units,
+            grossWeightKg: deltaGross,
+            remainingBalancePallets: tgtEntry.balancePallets || 0,
+            remainingBalanceBatteries: tgtEntry.balanceBatteries || 0,
+            remarks: `Transfer: Added +${a.units} loose units from Inv #${s.invoiceNo} onto PLT #${t.palletNumber}`
+          });
+        }
+      }
+    });
+
+    if (sourceNumsMerged.size > 0) {
+      shipment.pallets = shipment.pallets.filter(
+        (pi) => !sourceNumsMerged.has(`${String(pi.palletNumber)}::${pi.invoiceNumber || ''}`)
+      );
+      shipment.totalPallets = shipment.pallets.length;
+      shipment.outerPackagingCount = shipment.pallets.length;
+      shipment.totalBoxes = shipment.pallets.reduce((s, p) => s + (p.boxCount || 0), 0);
+      shipment.totalPackages = shipment.totalBoxes;
+      shipment.innerPackageCount = shipment.totalBoxes;
+      shipment.grossWeightKg = toExactWeight(shipment.pallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0));
+      shipment.netWeightKg = toExactWeight(shipment.pallets.reduce((s, p) => s + (p.netWeightKg || 0), 0));
+      shipment.containers = shipment.pallets.length > 0 ? autoAllocate20GPContainers(shipment.pallets, [], '', '') : [];
+      shipment.tareWeightKg = shipment.containers.reduce((sum, c) => sum + (c.tareWeightKg || 2150), 0);
+    }
+  }
+
+  return { shipment, resolvedPalletIds };
 }
 
 // =========================================================================

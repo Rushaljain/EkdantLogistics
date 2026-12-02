@@ -27,8 +27,12 @@ import type {
   FloorStockItem
 } from '../types/index.ts';
 import { CONTAINER_SPECS } from '../types/index.ts';
-import { autoAllocate20GPContainers } from '../utils/manifestKeywordReference.ts';
+import {
+  autoAllocate20GPContainers,
+  normalizeShippingMarksWithPalletRanges
+} from '../utils/manifestKeywordReference.ts';
 import { toExactWeight, getFloorStockItems, recordMovementLog, formatToDDMMYYYY } from '../utils/inventoryStore.ts';
+import { saveDocumentToVault } from '../utils/documentVault.ts';
 
 export interface ContainerItem {
   id: string;
@@ -1110,7 +1114,40 @@ export function ContainerBayWorkspace({
     XLSX.utils.book_append_sheet(wb, ws, 'Container Plan');
     const bookingRef = (shipmentJson.bookingNumber || shipmentJson.shipperReference || 'Plan').replace(/[^a-zA-Z0-9-_]/g, '_');
     const todayStr = new Date().toISOString().slice(0, 10);
-    XLSX.writeFile(wb, `Container_Plan_${bookingRef}_${todayStr}.xlsx`);
+    const exportName = `Container_Plan_${bookingRef}_${todayStr}.xlsx`;
+    XLSX.writeFile(wb, exportName);
+
+    try {
+      const wbBytes = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+      const linkedInvs = Array.from(
+        new Set(
+          containerPlanData.containerGroups
+            .flatMap((g) => g.lineItems.map((it) => it.customInv))
+            .concat(shipmentJson.invoiceNumbers || [])
+            .map((n) => String(n || '').trim())
+            .filter((n) => n && n !== '-')
+        )
+      );
+      const primaryInv = linkedInvs[0] || shipmentJson.bookingNumber || '';
+      const primaryContainer = containers.map((c) => c.containerNumber?.trim()).find((n) => n && !n.startsWith('Container ')) || shipmentJson.containerNumber;
+      if (primaryInv) {
+        void saveDocumentToVault({
+          slot: 'LOADING_SHEET',
+          invoiceNo: primaryInv,
+          linkedInvoiceNos: linkedInvs.length > 0 ? linkedInvs : [primaryInv],
+          containerNo: primaryContainer,
+          customer: shipmentJson.consigneeName,
+          fileOrBlob: new Blob([wbBytes], {
+            type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          }),
+          fileName: exportName,
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          source: 'GENERATED'
+        });
+      }
+    } catch (err) {
+      console.warn('[ContainerBayWorkspace] Failed to archive Loading Sheet to Vault:', err);
+    }
   };
 
   // Open Pallet Edit
@@ -1254,16 +1291,10 @@ export function ContainerBayWorkspace({
     const primaryContNum = contNums.length > 0 ? contNums.join(', ') : activeContainer.containerNumber.trim();
     const primarySealNum = sealNums.length > 0 ? sealNums.join(', ') : activeContainer.sealNumber.trim();
 
-    const palletNumbers = allAllocatedPallets.map((p) => p.palletNumber).filter(Boolean);
-    const rangeStr =
-      palletNumbers.length > 0
-        ? `${palletNumbers[0]} TO ${palletNumbers[palletNumbers.length - 1]}`
-        : '';
-
-    let updatedMarks = shipmentJson.shippingMarks || '';
-    if (rangeStr && !updatedMarks.includes(rangeStr)) {
-      updatedMarks = `${updatedMarks}\nPALLET NOS: ${rangeStr}`.trim();
-    }
+    const updatedMarks = normalizeShippingMarksWithPalletRanges(
+      shipmentJson.shippingMarks || '',
+      allAllocatedPallets
+    );
 
     const totalAllGross = allAllocatedPallets.reduce((sum, p) => sum + (p.grossWeightKg || 0), 0);
     const totalAllNet = allAllocatedPallets.reduce((sum, p) => sum + (p.netWeightKg || 0), 0);
@@ -1507,52 +1538,34 @@ export function ContainerBayWorkspace({
                         : 'bg-surface-secondary/60 border-divider text-content-secondary hover:border-brand-primary/30 opacity-75'
                     }`}
                   >
-                    <div className="flex items-center justify-between mb-1.5">
-                      <div className="flex items-center space-x-2 flex-wrap gap-1.5">
+                    <div className="flex items-start justify-between gap-2 mb-2">
+                      <div className="flex items-center space-x-2 min-w-0 flex-wrap gap-y-1">
                         <GripVertical className="w-3.5 h-3.5 text-content-muted shrink-0 cursor-grab active:cursor-grabbing" />
                         <input
                           type="checkbox"
                           checked={isAllocated}
                           onChange={() => togglePalletAllocation(p.palletNumber)}
-                          className="rounded border-divider bg-input-bg text-brand-primary focus:ring-0 cursor-pointer"
+                          className="rounded border-divider bg-input-bg text-brand-primary focus:ring-0 cursor-pointer shrink-0"
                         />
                         <span className="text-xs font-mono font-bold text-brand-primary shrink-0">
-                          {p.palletNumber} ({p.boxCount || 0} Units)
+                          {p.palletNumber}
+                        </span>
+                        <span className="text-[11px] font-mono font-semibold text-content-secondary shrink-0">
+                          ({p.boxCount || 0} Units)
                         </span>
                         {p.isSplitPiece && (
-                          <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded border bg-purple-100 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border-purple-300 dark:border-purple-800 shrink-0">
+                          <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded border bg-purple-50 text-purple-700 border-purple-200 shrink-0">
                             SPLIT
                           </span>
                         )}
                         {p.parentPalletNumber && (
-                          <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded border bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800 shrink-0" title={`Origin Pallet: #${p.parentPalletNumber}`}>
+                          <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded border bg-amber-50 text-amber-800 border-amber-200 shrink-0" title={`Origin Pallet: #${p.parentPalletNumber}`}>
                             Ex-PLT #{p.parentPalletNumber}
                           </span>
                         )}
-                        {p.modelCode && (
-                          <span
-                            className="font-mono text-[11px] font-medium tracking-tight leading-none px-2 py-0.5 rounded border bg-surface border-divider text-content-primary whitespace-nowrap shrink-0"
-                            title={p.modelCode}
-                          >
-                            {p.modelCode}
-                          </span>
-                        )}
-                        {cardBrand && (
-                          <span
-                            className="font-mono text-[11px] font-medium tracking-tight leading-none px-2 py-0.5 rounded border bg-slate-100/80 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-slate-200/90 dark:border-slate-700 whitespace-nowrap shrink-0"
-                            title={`Brand: ${cardBrand}`}
-                          >
-                            {cardBrand}
-                          </span>
-                        )}
-                        {cardInvoice && (
-                          <span
-                            className="font-mono text-[11px] font-medium tracking-tight leading-none px-2 py-0.5 rounded border bg-indigo-50/60 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-200/70 dark:border-indigo-800/60 whitespace-nowrap shrink-0"
-                            title={`Invoice: ${cardInvoice}`}
-                          >
-                            {cardInvoice.toUpperCase().startsWith('INV') ? cardInvoice : `INV: ${cardInvoice}`}
-                          </span>
-                        )}
+                      </div>
+
+                      <div className="flex items-center space-x-1 shrink-0">
                         {(() => {
                           const assignedContId = palletAllocationMap[p.palletNumber];
                           const cIdx = containers.findIndex((c) => c.id === assignedContId);
@@ -1562,10 +1575,10 @@ export function ContainerBayWorkspace({
                             const isCurrentActive = assignedContId === activeContainer.id;
                             return (
                               <span
-                                className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${
+                                className={`font-mono text-[10px] font-semibold px-2 py-0.5 rounded-md border mr-1 shrink-0 ${
                                   isCurrentActive
-                                    ? 'bg-sky-100/90 dark:bg-sky-950/50 text-sky-800 dark:text-sky-300 border-sky-300 dark:border-sky-800'
-                                    : 'bg-indigo-100/80 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300 border-indigo-300 dark:border-indigo-800'
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-sky-50 text-sky-700 border-sky-200'
                                 }`}
                               >
                                 C{cIdx + 1} &bull; Slot {slotNum}
@@ -1573,14 +1586,11 @@ export function ContainerBayWorkspace({
                             );
                           }
                           return (
-                            <span className="font-mono text-[10px] font-medium px-1.5 py-0.5 rounded border bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-300 dark:border-slate-700 shrink-0">
+                            <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-md border bg-slate-100 text-slate-600 border-slate-200 mr-1 shrink-0">
                               Unassigned
                             </span>
                           );
                         })()}
-                      </div>
-
-                      <div className="flex items-center space-x-1 shrink-0">
                         {(p.boxCount || 0) > 1 && (
                           <button
                             type="button"
@@ -1618,6 +1628,35 @@ export function ContainerBayWorkspace({
                         </button>
                       </div>
                     </div>
+
+                    {(p.modelCode || cardBrand || cardInvoice) && (
+                      <div className="flex flex-wrap items-center gap-1.5 mb-2 pl-6">
+                        {p.modelCode && (
+                          <span
+                            className="font-mono text-[10px] font-semibold tracking-tight px-2 py-0.5 rounded-md border bg-surface border-divider text-content-primary whitespace-nowrap"
+                            title={p.modelCode}
+                          >
+                            {p.modelCode}
+                          </span>
+                        )}
+                        {cardBrand && (
+                          <span
+                            className="font-mono text-[10px] font-medium tracking-tight px-2 py-0.5 rounded-md border bg-slate-100 text-slate-700 border-slate-200 whitespace-nowrap"
+                            title={`Brand: ${cardBrand}`}
+                          >
+                            {cardBrand}
+                          </span>
+                        )}
+                        {cardInvoice && (
+                          <span
+                            className="font-mono text-[10px] font-semibold tracking-tight px-2 py-0.5 rounded-md border bg-brand-primary-soft/80 text-brand-primary border-brand-primary/25 whitespace-nowrap"
+                            title={`Invoice: ${cardInvoice}`}
+                          >
+                            {cardInvoice.toUpperCase().startsWith('INV') ? cardInvoice : `INV: ${cardInvoice}`}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-3 gap-2 text-[10px] font-mono text-content-secondary mt-1 bg-surface/60 p-1.5 rounded-lg border border-divider/60">
                       <div>
@@ -1908,7 +1947,7 @@ export function ContainerBayWorkspace({
                                   {pallet.palletNumber}
                                 </span>
                                 {pallet.isSplitPiece && (
-                                  <span className="text-[7px] font-bold px-0.5 py-0 rounded bg-purple-500/20 text-purple-700 dark:text-purple-300 shrink-0">
+                                  <span className="text-[7px] font-bold px-0.5 py-0 rounded bg-purple-100 text-purple-700 shrink-0">
                                     SPLIT
                                   </span>
                                 )}
@@ -1997,7 +2036,7 @@ export function ContainerBayWorkspace({
                                   {pallet.palletNumber}
                                 </span>
                                 {pallet.isSplitPiece && (
-                                  <span className="text-[7px] font-bold px-0.5 py-0 rounded bg-purple-500/20 text-purple-700 dark:text-purple-300 shrink-0">
+                                  <span className="text-[7px] font-bold px-0.5 py-0 rounded bg-purple-100 text-purple-700 shrink-0">
                                     SPLIT
                                   </span>
                                 )}
@@ -2218,7 +2257,7 @@ export function ContainerBayWorkspace({
         </div>
 
         {containerPlanData.unallocatedPalletsCount > 0 && (
-          <div className="px-5 py-2.5 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-700 dark:text-amber-300 flex items-center justify-between">
+          <div className="px-5 py-2.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-800 flex items-center justify-between">
             <span>
               <strong>Note:</strong> {containerPlanData.unallocatedPalletsCount} pallet{containerPlanData.unallocatedPalletsCount > 1 ? 's' : ''} currently unallocated on the floor. Drag or assign them to containers above to include them in the container plan.
             </span>
