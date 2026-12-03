@@ -1,7 +1,7 @@
 import React, { useRef } from 'react';
 import { Calendar } from 'lucide-react';
 
-export function parseDateToIso(str?: string | null): string {
+function parseDateToIso(str?: string | null): string {
   if (!str) return '';
   const trimmed = str.trim();
   if (!trimmed) return '';
@@ -39,16 +39,6 @@ export function parseDateToIso(str?: string | null): string {
   }
 
   return '';
-}
-
-export function formatIsoToDDMMYYYY(isoStr: string): string {
-  if (!isoStr) return '';
-  const parts = isoStr.split('-');
-  if (parts.length === 3) {
-    const [year, month, day] = parts;
-    return `${day}/${month}/${year}`;
-  }
-  return isoStr;
 }
 
 interface DateInputProps {

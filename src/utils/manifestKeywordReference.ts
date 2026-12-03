@@ -122,12 +122,12 @@ export function synthesizePalletRanges(pallets: ExtractedPallet[]): string[] {
       return { prefix: trimmed, num: null, suffix: '' };
     }
     // 1. Slash/hyphen middle counter (e.g. TAL/1703/2026 -> prefix 'TAL/', num 1703, suffix '/2026')
-    const midMatch = trimmed.match(/^([A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*[\/-])(\d+)([\/-]\d{2,4})$/);
+    const midMatch = trimmed.match(/^([A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*[/-])(\d+)([/-]\d{2,4})$/);
     if (midMatch) {
       return { prefix: midMatch[1], num: parseInt(midMatch[2], 10), suffix: midMatch[3] };
     }
     // 2. Trailing integer (e.g. 4533, P-01, PLT-12, TAL/2026/01)
-    const endMatch = trimmed.match(/^([A-Za-z0-9_\/-]*?)(\d+)$/);
+    const endMatch = trimmed.match(/^([A-Za-z0-9_/-]*?)(\d+)$/);
     if (endMatch) {
       return { prefix: endMatch[1], num: parseInt(endMatch[2], 10), suffix: '' };
     }
@@ -249,8 +249,8 @@ export function cleanTechnicalName(desc?: string): string {
       let line = rawLine.trim();
       if (!line) return '';
       line = line
-        .replace(/\bBRAND\s*NAME\s*[:\-].*?(?=\s*\[HSN:|$)/gi, '')
-        .replace(/\bBRAND\s*[:\-]\s*(?:DYNEX|MATRIX|MAX)[^\r\n]*/gi, '')
+        .replace(/\bBRAND\s*NAME\s*[:-].*?(?=\s*\[HSN:|$)/gi, '')
+        .replace(/\bBRAND\s*[:-]\s*(?:DYNEX|MATRIX|MAX)[^\r\n]*/gi, '')
         .replace(/\bBRAND\s+NEW\s+CAR\s+BATTER(?:Y|IES)\b/gi, '')
         .replace(/\bCAR\s+BATTER(?:Y|IES)\b/gi, '')
         .replace(/\bDYNEX(?:\s+(?:MATRIX|MAX))?(?:\s*\/\s*DYNEX\s+MAX)?\b/gi, '')
@@ -259,7 +259,7 @@ export function cleanTechnicalName(desc?: string): string {
         .replace(/\[HSN:\s*[^\]]*\]/gi, '')
         .replace(/\(\s*\)/g, '')
         .replace(/\s{2,}/g, ' ')
-        .replace(/^[\s,\/-]+|[\s,\/-]+$/g, '')
+        .replace(/^[\s,/-]+|[\s,/-]+$/g, '')
         .trim();
       if (!line) return '';
       if (/^(?:brand\s*new|brand\s*name|dynex|matrix|max\b|car\s*batter)/i.test(line)) {

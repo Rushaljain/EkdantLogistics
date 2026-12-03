@@ -25,5 +25,22 @@ export default defineConfig(({ mode }) => {
       'import.meta.env.VITE_GEMINI_API_KEY': JSON.stringify(apiKey),
       'process.env.PDF_Parser': JSON.stringify(apiKey),
     },
+    build: {
+      chunkSizeWarningLimit: 1000,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 30 },
+              { name: 'vendor-exceljs', test: /node_modules[\\/]exceljs[\\/]/, priority: 25 },
+              { name: 'vendor-xlsx', test: /node_modules[\\/]xlsx[\\/]/, priority: 25 },
+              { name: 'vendor-docx', test: /node_modules[\\/](docx-preview|docxtemplater|pizzip|jszip)[\\/]/, priority: 20 },
+              { name: 'vendor-supabase', test: /node_modules[\\/]@supabase[\\/]/, priority: 20 },
+              { name: 'vendor-ui', test: /node_modules[\\/](lucide-react|@tanstack)[\\/]/, priority: 15 },
+            ],
+          },
+        },
+      },
+    },
   };
 });

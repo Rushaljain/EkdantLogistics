@@ -814,14 +814,14 @@ export function buildSpreadsheetHtmlDocument(buffer: ArrayBuffer, title: string)
 </html>`;
 }
 
-export function getVaultStorageStats(): {
+export function getVaultStorageStats(indexOverride?: VaultDocumentRecord[]): {
   count: number;
   uniqueCount: number;
   originalBytes: number;
   compressedBytes: number;
   savedPercent: number;
 } {
-  const index = getVaultIndex();
+  const index = indexOverride ?? getVaultIndex();
   const seenKeys = new Set<string>();
   let originalBytes = 0;
   let compressedBytes = 0;

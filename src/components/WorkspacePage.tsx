@@ -423,20 +423,6 @@ export function WorkspacePage({
     return shipmentJson.containers && shipmentJson.containers.length > 0 ? shipmentJson.containers[0].id : '';
   });
 
-  // Ensure default view updates to Container 1 whenever shipmentJson containers are loaded or change
-  useEffect(() => {
-    if (shipmentJson.containers && shipmentJson.containers.length > 0) {
-      const firstContId = shipmentJson.containers[0].id;
-      // If current selection is invalid or not in containers list, default to Container 1
-      const exists = shipmentJson.containers.some((c) => c.id === selectedContainerScope);
-      if (!exists) {
-        setSelectedContainerScope(firstContId);
-      }
-    } else {
-      setSelectedContainerScope('');
-    }
-  }, [shipmentJson.containers, selectedContainerScope]);
-
   const activeScopedContainerId = useMemo(() => {
     if (!shipmentJson.containers || shipmentJson.containers.length === 0) return '';
     const exists = shipmentJson.containers.some((c) => c.id === selectedContainerScope);

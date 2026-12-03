@@ -6,7 +6,7 @@ import { cleanTechnicalName } from '../utils/dgTemplates.ts';
 import { normalizeShippingMarksWithPalletRanges } from '../utils/manifestKeywordReference.ts';
 
 // Builds the standard clean BL commodity & package description without hardcoded values
-export const buildStandardBlCargoDescription = (s: ExtractedShipmentJSON): string => {
+const buildStandardBlCargoDescription = (s: ExtractedShipmentJSON): string => {
   const contCount = s.containers && s.containers.length > 0 ? s.containers.length : 1;
   const pCount = s.pallets?.length || s.totalPallets || 0;
   const brand = s.brandName || (s.pallets && s.pallets[0]?.brand);

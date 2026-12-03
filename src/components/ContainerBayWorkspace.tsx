@@ -52,6 +52,14 @@ interface ContainerBayWorkspaceProps {
   registerSyncHandler?: (handler: () => void) => void;
 }
 
+function formatLoosePalletNumber(baseNum: string): string {
+  return `${baseNum}_loose_${Date.now().toString().slice(-4)}`;
+}
+
+function getTodayFormattedDDMMYYYY(): string {
+  return formatToDDMMYYYY(new Date());
+}
+
 export function ContainerBayWorkspace({
   shipmentJson,
   onUpdateShipment,
@@ -255,12 +263,15 @@ export function ContainerBayWorkspace({
 
   // Floor Stock Picker State
   const [showFloorStockPicker, setShowFloorStockPicker] = useState<boolean>(false);
-  const floorStockWarehouseItems = useMemo(() => getFloorStockItems(), [showFloorStockPicker]);
+  const floorStockWarehouseItems = useMemo(
+    () => (showFloorStockPicker ? getFloorStockItems() : []),
+    [showFloorStockPicker]
+  );
 
   const handleAddFloorStockToContainer = (item: FloorStockItem) => {
     const baseNum = String(item.palletNumber).replace(/^PLT\s*#?/i, '');
     const palletNum = pallets.some((p) => String(p.palletNumber) === baseNum)
-      ? `${baseNum}_loose_${Date.now().toString().slice(-4)}`
+      ? formatLoosePalletNumber(baseNum)
       : baseNum;
 
     const newPallet: ExtractedPallet = {
@@ -301,7 +312,7 @@ export function ContainerBayWorkspace({
 
     recordMovementLog({
       sourceLedgerId: item.entryId,
-      receivedDate: item.landedDate || formatToDDMMYYYY(new Date()),
+      receivedDate: item.landedDate || getTodayFormattedDDMMYYYY(),
       status: 'IN_STOCK',
       direction: 'STOCK_OUT',
       customer: item.customer,

@@ -2,7 +2,7 @@
 // Invoice-wise primary index with shared Container/Shipment doc cross-linking,
 // Gzip + IndexedDB storage stats, and same-format View / Print / Download modal.
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { renderAsync } from 'docx-preview';
 import {
   CheckCircle2,
@@ -103,6 +103,37 @@ export function DocumentVaultPage({
     };
   }, []);
 
+  const handleTriggerPreviewPrint = useCallback(() => {
+    if (!previewState) return;
+    if (previewIframeRef.current?.contentWindow) {
+      previewIframeRef.current.contentWindow.focus();
+      previewIframeRef.current.contentWindow.print();
+      return;
+    }
+    if (previewState.kind === 'docx' && docxHostRef.current) {
+      const printWin = window.open('', '_blank');
+      if (!printWin) {
+        window.print();
+        return;
+      }
+      printWin.document.write(`<!DOCTYPE html><html><head><title>${previewState.fileName}</title></head><body>${docxHostRef.current.innerHTML}</body></html>`);
+      printWin.document.close();
+      printWin.focus();
+      setTimeout(() => {
+        printWin.print();
+      }, 300);
+      return;
+    }
+    if (previewState.kind === 'image' && previewState.objectUrl) {
+      const printWin = window.open('', '_blank');
+      if (!printWin) return;
+      printWin.document.write(`<!DOCTYPE html><html><head><title>${previewState.fileName}</title><style>body{margin:0;display:flex;justify-content:center;align-items:flex-start;}img{max-width:100%;height:auto;}</style></head><body><img src="${previewState.objectUrl}" onload="window.print()" /></body></html>`);
+      printWin.document.close();
+      return;
+    }
+    window.print();
+  }, [previewState]);
+
   // Render DOCX inside preview modal host
   useEffect(() => {
     if (!previewState || previewState.kind !== 'docx' || !previewState.docxBuffer || !docxHostRef.current) {
@@ -120,7 +151,7 @@ export function DocumentVaultPage({
         setTimeout(() => handleTriggerPreviewPrint(), 250);
       }
     });
-  }, [previewState]);
+  }, [previewState, handleTriggerPreviewPrint]);
 
   // Cleanup blob object URL on close
   useEffect(() => {
@@ -136,7 +167,7 @@ export function DocumentVaultPage({
     setTimeout(() => setToastMsg(null), 3200);
   };
 
-  const storageStats = useMemo(() => getVaultStorageStats(), [vaultIndex]);
+  const storageStats = useMemo(() => getVaultStorageStats(vaultIndex), [vaultIndex]);
 
   const invoiceRows = useMemo(() => {
     return entries
@@ -285,37 +316,6 @@ export function DocumentVaultPage({
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to remove document.');
     }
-  };
-
-  const handleTriggerPreviewPrint = () => {
-    if (!previewState) return;
-    if (previewIframeRef.current?.contentWindow) {
-      previewIframeRef.current.contentWindow.focus();
-      previewIframeRef.current.contentWindow.print();
-      return;
-    }
-    if (previewState.kind === 'docx' && docxHostRef.current) {
-      const printWin = window.open('', '_blank');
-      if (!printWin) {
-        window.print();
-        return;
-      }
-      printWin.document.write(`<!DOCTYPE html><html><head><title>${previewState.fileName}</title></head><body>${docxHostRef.current.innerHTML}</body></html>`);
-      printWin.document.close();
-      printWin.focus();
-      setTimeout(() => {
-        printWin.print();
-      }, 300);
-      return;
-    }
-    if (previewState.kind === 'image' && previewState.objectUrl) {
-      const printWin = window.open('', '_blank');
-      if (!printWin) return;
-      printWin.document.write(`<!DOCTYPE html><html><head><title>${previewState.fileName}</title><style>body{margin:0;display:flex;justify-content:center;align-items:flex-start;}img{max-width:100%;height:auto;}</style></head><body><img src="${previewState.objectUrl}" onload="window.print()" /></body></html>`);
-      printWin.document.close();
-      return;
-    }
-    window.print();
   };
 
   const handleOpenPreview = async (rec: VaultDocumentRecord, autoPrint = false) => {

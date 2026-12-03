@@ -170,6 +170,7 @@ export function WarehouseInventoryHub({
   activeShipmentJson: _activeShipmentJson
 }: WarehouseInventoryHubProps): React.JSX.Element {
   const [entries, setEntries] = useState<CFSLedgerEntry[]>(() => getCFSLedgerEntries());
+  const [trashBinItems, setTrashBinItems] = useState<TrashBinItem[]>(() => getCFSTrashBinEntries());
   const [vaultDocCount, setVaultDocCount] = useState<number>(() => getVaultStorageStats().count);
 
   useEffect(() => {
@@ -1184,8 +1185,7 @@ export function WarehouseInventoryHub({
     executeUndoDispatch(act, false);
   };
 
-  // Trash Bin State & Modals
-  const [trashBinItems, setTrashBinItems] = useState<TrashBinItem[]>(() => getCFSTrashBinEntries());
+  // Trash Bin Modal State & Handlers
   const [showTrashBinModal, setShowTrashBinModal] = useState(false);
 
   // Deletion Confirmation Modal State & Handlers
@@ -2428,13 +2428,13 @@ export function WarehouseInventoryHub({
                         return (
                           <React.Fragment key={inv.id}>
                             <tr
-                              onDoubleClick={() => toggleStatusLogExpand(inv.id)}
+                              onClick={() => toggleStatusLogExpand(inv.id)}
                               className={`cursor-pointer transition-colors ${
                                 isExpanded
                                   ? 'bg-surface-secondary/70'
                                   : 'hover:bg-surface-secondary/40'
                               }`}
-                              title="Double-click to expand/collapse chronological activity tracks & shortfall reconciliation"
+                              title="Click to expand/collapse chronological activity tracks & shortfall reconciliation"
                             >
                               {/* 1. Invoice No. + Expand button */}
                               <td className="p-2.5 border-r border-divider whitespace-nowrap font-bold text-brand-primary">
@@ -4682,6 +4682,7 @@ export function WarehouseInventoryHub({
 
       {showManualInwardModal && (
         <ManualInwardModal
+          key={`${editingInwardEntry?.id || 'new'}_${shortfallTargetInvoiceNo || ''}`}
           isOpen={showManualInwardModal}
           onClose={() => {
             setShowManualInwardModal(false);

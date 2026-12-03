@@ -2,7 +2,7 @@
 // Document-First SmartFill + Row-by-Row Tallying (Received, Shortfall, Shortfill)
 // Strict Floor Inventory Hygiene (0 phantom stock, exact decimal weights, zero drift)
 
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { DateInput } from './DateInput.tsx';
 import {
   X,
@@ -485,6 +485,269 @@ function splitShipmentIntoTabDrafts(
   });
 }
 
+function generateRuntimeToken(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+}
+
+function getPriorRemainingShortfallUnits(e: CFSLedgerEntry): number {
+  if (e.shortfalls && e.shortfalls.length > 0) {
+    return e.shortfalls.reduce(
+      (sum, sf) =>
+        sum +
+        (sf.status !== 'CLEARED' && (sf.remainingShortfallUnits ?? sf.shortfallUnits) > 0
+          ? sf.remainingShortfallUnits ?? sf.shortfallUnits
+          : 0),
+      0
+    );
+  }
+  return e.shortfallBatteries || 0;
+}
+
+function sortPriorInvoicesByOpenShortfall(entries: CFSLedgerEntry[]): CFSLedgerEntry[] {
+  return entries
+    .filter((e) => e.customInvoiceNo && e.customInvoiceNo.trim())
+    .sort((a, b) => {
+      const remA = getPriorRemainingShortfallUnits(a);
+      const remB = getPriorRemainingShortfallUnits(b);
+      if (remA > 0 && remB === 0) return -1;
+      if (remB > 0 && remA === 0) return 1;
+      return a.customInvoiceNo.localeCompare(b.customInvoiceNo);
+    });
+}
+
+function computeOpenPalletsForInvoice(priorInvoices: CFSLedgerEntry[], invNo?: string) {
+  if (!invNo) return [];
+  const targetClean = cleanInvoiceNumber(invNo);
+  const entry = priorInvoices.find(
+    (e) => cleanInvoiceNumber(e.customInvoiceNo) === targetClean
+  );
+  if (!entry) return [];
+
+  if (entry.shortfalls && entry.shortfalls.length > 0) {
+    const openSfs = entry.shortfalls.filter(
+      (sf) => sf.status !== 'CLEARED' && (sf.remainingShortfallUnits ?? sf.shortfallUnits) > 0
+    );
+    if (openSfs.length > 0) return openSfs;
+  }
+
+  if ((entry.shortfallBatteries || 0) > 0) {
+    return [
+      {
+        id: `sf_synth_${entry.id}`,
+        mode: 'UNITS' as const,
+        palletNumber: '1',
+        billedUnits: entry.shortfallBatteries || 0,
+        shortfallUnits: entry.shortfallBatteries || 0,
+        remainingShortfallUnits: entry.shortfallBatteries || 0,
+        openedDate: entry.invoiceDate || '',
+        openedMonth: entry.month || '',
+        status: 'OPEN' as const,
+        linkedShortFills: []
+      }
+    ];
+  }
+
+  return [];
+}
+
+function buildInitialModalValues(
+  editingEntry: CFSLedgerEntry | null | undefined,
+  initialShortfallInvoiceNo: string | undefined,
+  priorInvoices: CFSLedgerEntry[]
+) {
+  if (editingEntry) {
+    const srcPltMap = new Map<string, { grossWeightKg: number; netWeightKg: number }>();
+    (editingEntry.sourceShipmentJson?.pallets || []).forEach((sp) => {
+      const k = cleanPalletNumber(sp.palletNumber).toUpperCase();
+      if (k && (sp.grossWeightKg || 0) > 0) {
+        const prev = srcPltMap.get(k);
+        if (prev) {
+          prev.grossWeightKg = toExactWeight(prev.grossWeightKg + (sp.grossWeightKg || 0));
+          prev.netWeightKg = toExactWeight(prev.netWeightKg + (sp.netWeightKg || 0));
+        } else {
+          srcPltMap.set(k, {
+            grossWeightKg: toExactWeight(sp.grossWeightKg || 0),
+            netWeightKg: toExactWeight(sp.netWeightKg || 0)
+          });
+        }
+      }
+    });
+
+    const rows: InwardPalletRow[] = (editingEntry.pallets || []).map((p, idx) => {
+      const sf = editingEntry.shortfalls?.find(
+        (s) => String(s.palletNumber).trim() === String(p.palletNumber).trim()
+      );
+      const sfi = editingEntry.shortFillLinks?.find(
+        (s) => String(s.palletNumber).trim() === String(p.palletNumber).trim() ||
+               String(s.arrivedPalletNumber).trim() === String(p.palletNumber).trim()
+      );
+
+      let receiptStatus: PalletRowReceiptStatus = 'RECEIVED';
+      let isFullMissing = false;
+      let shortfallUnits: number | '' = '';
+      let priorInvoiceNo = '';
+      let priorShortfallPalletNumber = '';
+      let shortfillUnits: number | '' = '';
+      let regularUnits = 0;
+
+      const bUnits = p.invoicedBatteries || p.receivedBatteries || 0;
+      const recBat = p.receivedBatteries || 0;
+      const srcPlt = srcPltMap.get(cleanPalletNumber(p.palletNumber).toUpperCase());
+      let fullGross = (p.invoicedGrossWeightKg || 0) > 0
+        ? p.invoicedGrossWeightKg
+        : (p.grossWeightKg || 0) > 0
+        ? p.grossWeightKg
+        : (srcPlt?.grossWeightKg ?? p.grossWeightKg);
+      let fullNet = (p.invoicedNetWeightKg || 0) > 0
+        ? p.invoicedNetWeightKg
+        : (p.netWeightKg || 0) > 0
+        ? p.netWeightKg
+        : (srcPlt?.netWeightKg ?? p.netWeightKg);
+      if (sf && recBat > 0 && recBat < bUnits && !(p.invoicedGrossWeightKg && p.invoicedGrossWeightKg > 0) && (p.grossWeightKg || 0) > 0) {
+        const restored = scalePalletWeightsKeepingTare(p.grossWeightKg, p.netWeightKg, recBat, bUnits);
+        fullGross = restored.grossWeightKg;
+        fullNet = restored.netWeightKg;
+      }
+
+      if (p.receiptStatus === 'NOT_RECEIVED' || (p.status === 'PENDING_GATE_IN' && !sf)) {
+        receiptStatus = 'NOT_RECEIVED';
+      } else if (p.receiptStatus === 'PARTIALLY_RECEIVED' || ((p.pendingUnits || 0) > 0 && !sf)) {
+        receiptStatus = 'PARTIALLY_RECEIVED';
+      } else if (sf) {
+        receiptStatus = 'SHORTFALL';
+        isFullMissing = sf.mode === 'PALLET';
+        shortfallUnits = sf.shortfallUnits;
+      } else if (sfi) {
+        receiptStatus = 'SHORTFILL';
+        priorInvoiceNo = sfi.priorShortfallInvoiceNo;
+        priorShortfallPalletNumber = String(sfi.palletNumber);
+        shortfillUnits = sfi.unitsFilled;
+        regularUnits = Math.max(0, bUnits - sfi.unitsFilled);
+      }
+
+      return {
+        id: p.id || `${generateRuntimeToken('plt_row')}_${idx}`,
+        palletNumber: String(p.palletNumber),
+        model: p.model || 'STANDARD',
+        billedUnits: bUnits,
+        grossWeightKg: fullGross,
+        netWeightKg: fullNet,
+        baseBilledUnits: bUnits || undefined,
+        baseGrossWeightKg: fullGross,
+        baseNetWeightKg: fullNet,
+        receiptStatus,
+        partialReceipts: p.partialReceipts || [],
+        currentReceivedUnits: (p.partialReceipts && p.partialReceipts.length > 0) ? '' : (p.receivedBatteries || ''),
+        currentArrivalDate: editingEntry.cartingInDate || '',
+        isFullMissing,
+        shortfallUnits,
+        priorInvoiceNo,
+        priorShortfallPalletNumber,
+        shortfillEntirePallet: isFullMissing || (typeof shortfillUnits === 'number' && shortfillUnits === bUnits),
+        shortfillUnits,
+        regularUnits,
+        palletNumberChanged: Boolean(sfi?.arrivedPalletNumber && String(sfi.arrivedPalletNumber) !== String(sfi.palletNumber)),
+        arrivedPalletNumber: sfi?.arrivedPalletNumber ? String(sfi.arrivedPalletNumber) : '',
+        isSaved: true
+      };
+    });
+
+    return {
+      inwardBatchId: editingEntry.inwardBatchId || `inw_batch_${editingEntry.id}`,
+      inwardRefNo: editingEntry.inwardRefNo || '',
+      customInvoiceNo: editingEntry.customInvoiceNo || '',
+      invoiceDate: editingEntry.invoiceDate || editingEntry.cartingInDate || '',
+      customer: editingEntry.customer || '',
+      consigneeAddress: editingEntry.consigneeAddress || editingEntry.sourceShipmentJson?.consigneeAddress || '',
+      exporterShipper: editingEntry.exporterShipper || '',
+      pod: editingEntry.pod || '',
+      invoicedPalletsStr: String(editingEntry.invoicedPallets || ''),
+      invoicedBatteriesStr: String(editingEntry.invoicedBatteries || ''),
+      manualGrossWeightKgStr: String(editingEntry.invoicedGrossWeightKg || editingEntry.actualGrossWeightKg || ''),
+      manualNetWeightKgStr:
+        editingEntry.invoicedNetWeightKg !== undefined
+          ? String(editingEntry.invoicedNetWeightKg)
+          : editingEntry.actualNetWeightKg !== undefined
+          ? String(editingEntry.actualNetWeightKg)
+          : '',
+      truckReportingDate: editingEntry.truckReportingDate || editingEntry.cartingInDate || '',
+      cartingInDate: editingEntry.cartingInDate || '',
+      vehicleNo: editingEntry.vehicleNo || '',
+      cartingSlipNo: editingEntry.shippingBillNo || '',
+      remarks: editingEntry.remarks || '',
+      palletRows: rows,
+      activeSourceShipmentJson: editingEntry.sourceShipmentJson,
+      finalInvoiceData: editingEntry.finalInvoice || null,
+      hasClosedComparison: Boolean(editingEntry.finalInvoiceUploaded)
+    };
+  }
+
+  let preCustomer = '';
+  let preConsigneeAddress = '';
+  let preExporterShipper = '';
+  let prePod = '';
+  let preRows: InwardPalletRow[] = [];
+
+  if (initialShortfallInvoiceNo) {
+    const cleanTarget = cleanInvoiceNumber(initialShortfallInvoiceNo);
+    const targetEntry = priorInvoices.find((e) => cleanInvoiceNumber(e.customInvoiceNo) === cleanTarget);
+    if (targetEntry) {
+      const openPlts = computeOpenPalletsForInvoice(priorInvoices, targetEntry.customInvoiceNo);
+      const firstPlt = openPlts[0];
+      const remUnits = firstPlt
+        ? (firstPlt.remainingShortfallUnits ?? firstPlt.shortfallUnits)
+        : (targetEntry.shortfallBatteries || 0);
+      preCustomer = targetEntry.customer || '';
+      preConsigneeAddress = targetEntry.consigneeAddress || '';
+      preExporterShipper = targetEntry.exporterShipper || '';
+      prePod = targetEntry.pod || '';
+      preRows = [
+        {
+          id: `${generateRuntimeToken('plt_row')}_shortfill_0`,
+          palletNumber: firstPlt ? String(firstPlt.palletNumber) : '1',
+          model: 'STANDARD',
+          billedUnits: remUnits,
+          receiptStatus: 'SHORTFILL',
+          isFullMissing: false,
+          shortfallUnits: '',
+          priorInvoiceNo: targetEntry.customInvoiceNo,
+          priorShortfallPalletNumber: firstPlt ? String(firstPlt.palletNumber) : '1',
+          shortfillEntirePallet: true,
+          shortfillUnits: remUnits,
+          regularUnits: 0,
+          palletNumberChanged: false,
+          arrivedPalletNumber: '',
+          isSaved: true
+        }
+      ];
+    }
+  }
+
+  return {
+    inwardBatchId: generateRuntimeToken('inw_batch'),
+    inwardRefNo: getNextInwardRefNo(),
+    customInvoiceNo: '',
+    invoiceDate: '',
+    customer: preCustomer,
+    consigneeAddress: preConsigneeAddress,
+    exporterShipper: preExporterShipper,
+    pod: prePod,
+    invoicedPalletsStr: '',
+    invoicedBatteriesStr: '',
+    manualGrossWeightKgStr: '',
+    manualNetWeightKgStr: '',
+    truckReportingDate: '',
+    cartingInDate: '',
+    vehicleNo: '',
+    cartingSlipNo: '',
+    remarks: '',
+    palletRows: preRows,
+    activeSourceShipmentJson: undefined as ExtractedShipmentJSON | undefined,
+    finalInvoiceData: null as FinalInvoiceSnapshot | null,
+    hasClosedComparison: false
+  };
+}
+
 export function ManualInwardModal({
   isOpen,
   onClose,
@@ -492,13 +755,15 @@ export function ManualInwardModal({
   editingEntry,
   initialShortfallInvoiceNo
 }: ManualInwardModalProps): React.JSX.Element | null {
-  // Fresh entries fetched whenever modal opens or when updated
-  const [existingEntries, setExistingEntries] = useState<CFSLedgerEntry[]>([]);
-  useEffect(() => {
-    if (isOpen) {
-      setExistingEntries(getCFSLedgerEntries());
-    }
-  }, [isOpen]);
+  // Fresh entries fetched once on mount
+  const [existingEntries, setExistingEntries] = useState<CFSLedgerEntry[]>(() => (isOpen ? getCFSLedgerEntries() : []));
+  const [initialSnap] = useState(() =>
+    buildInitialModalValues(
+      editingEntry,
+      initialShortfallInvoiceNo,
+      sortPriorInvoicesByOpenShortfall(existingEntries)
+    )
+  );
 
   const reloadModalEntries = () => {
     setExistingEntries(getCFSLedgerEntries());
@@ -522,36 +787,17 @@ export function ManualInwardModal({
   }, [existingEntries]);
 
   // Helper to compute remaining shortfall units for any ledger entry
-  const getEntryRemainingShortfallUnits = (e: CFSLedgerEntry): number => {
-    if (e.shortfalls && e.shortfalls.length > 0) {
-      return e.shortfalls.reduce(
-        (sum, sf) =>
-          sum +
-          (sf.status !== 'CLEARED' && (sf.remainingShortfallUnits ?? sf.shortfallUnits) > 0
-            ? sf.remainingShortfallUnits ?? sf.shortfallUnits
-            : 0),
-        0
-      );
-    }
-    return e.shortfallBatteries || 0;
-  };
+  const getEntryRemainingShortfallUnits = (e: CFSLedgerEntry): number => getPriorRemainingShortfallUnits(e);
 
   // All prior invoices (both dispatched and in CFS) available for selection, prioritizing open shortfalls
-  const allPriorInvoices = useMemo(() => {
-    return existingEntries
-      .filter((e) => e.customInvoiceNo && e.customInvoiceNo.trim())
-      .sort((a, b) => {
-        const remA = getEntryRemainingShortfallUnits(a);
-        const remB = getEntryRemainingShortfallUnits(b);
-        if (remA > 0 && remB === 0) return -1;
-        if (remB > 0 && remA === 0) return 1;
-        return a.customInvoiceNo.localeCompare(b.customInvoiceNo);
-      });
-  }, [existingEntries]);
+  const allPriorInvoices = useMemo(
+    () => sortPriorInvoicesByOpenShortfall(existingEntries),
+    [existingEntries]
+  );
 
   // Invoices with open shortfalls (for shortfill dropdown)
   const openShortfallInvoices = useMemo(() => {
-    return allPriorInvoices.filter((e) => getEntryRemainingShortfallUnits(e) > 0);
+    return allPriorInvoices.filter((e) => getPriorRemainingShortfallUnits(e) > 0);
   }, [allPriorInvoices]);
 
   // Document Upload & SmartFill State
@@ -568,40 +814,40 @@ export function ManualInwardModal({
   const [showSmartFillPrompt, setShowSmartFillPrompt] = useState(false);
 
   // Final Invoice & Comparison State (Available once inward is created / editingEntry exists)
-  const [finalInvoiceData, setFinalInvoiceData] = useState<FinalInvoiceSnapshot | null>(null);
+  const [finalInvoiceData, setFinalInvoiceData] = useState<FinalInvoiceSnapshot | null>(() => initialSnap.finalInvoiceData);
   const [showComparisonModal, setShowComparisonModal] = useState(false);
-  const [hasClosedComparison, setHasClosedComparison] = useState(false);
+  const [hasClosedComparison, setHasClosedComparison] = useState(() => initialSnap.hasClosedComparison);
 
   // Inward Batch & Multi-Invoice Tabs Queue
-  const [inwardBatchId, setInwardBatchId] = useState<string>('');
-  const [inwardRefNo, setInwardRefNo] = useState<string>('');
+  const [inwardBatchId, setInwardBatchId] = useState<string>(() => initialSnap.inwardBatchId);
+  const [inwardRefNo, setInwardRefNo] = useState<string>(() => initialSnap.inwardRefNo);
   const [invoiceTabs, setInvoiceTabs] = useState<InwardInvoiceTabDraft[]>(() => [createEmptyTabDraft()]);
   const [activeTabIndex, setActiveTabIndex] = useState<number>(0);
 
   // Form State: Commercial Identity & Consignee
-  const [customInvoiceNo, setCustomInvoiceNo] = useState('');
-  const [invoiceDate, setInvoiceDate] = useState('');
-  const [customer, setCustomer] = useState('');
-  const [consigneeAddress, setConsigneeAddress] = useState('');
-  const [exporterShipper, setExporterShipper] = useState('');
-  const [pod, setPod] = useState('');
+  const [customInvoiceNo, setCustomInvoiceNo] = useState(() => initialSnap.customInvoiceNo);
+  const [invoiceDate, setInvoiceDate] = useState(() => initialSnap.invoiceDate);
+  const [customer, setCustomer] = useState(() => initialSnap.customer);
+  const [consigneeAddress, setConsigneeAddress] = useState(() => initialSnap.consigneeAddress);
+  const [exporterShipper, setExporterShipper] = useState(() => initialSnap.exporterShipper);
+  const [pod, setPod] = useState(() => initialSnap.pod);
 
   // Form State: Invoiced Quantities & Exact Weights
-  const [invoicedPalletsStr, setInvoicedPalletsStr] = useState('');
-  const [invoicedBatteriesStr, setInvoicedBatteriesStr] = useState('');
-  const [manualGrossWeightKgStr, setManualGrossWeightKgStr] = useState('');
-  const [manualNetWeightKgStr, setManualNetWeightKgStr] = useState('');
+  const [invoicedPalletsStr, setInvoicedPalletsStr] = useState(() => initialSnap.invoicedPalletsStr);
+  const [invoicedBatteriesStr, setInvoicedBatteriesStr] = useState(() => initialSnap.invoicedBatteriesStr);
+  const [manualGrossWeightKgStr, setManualGrossWeightKgStr] = useState(() => initialSnap.manualGrossWeightKgStr);
+  const [manualNetWeightKgStr, setManualNetWeightKgStr] = useState(() => initialSnap.manualNetWeightKgStr);
 
   // Form State: Gate-In & Haulier Logistics
-  const [truckReportingDate, setTruckReportingDate] = useState('');
-  const [cartingInDate, setCartingInDate] = useState('');
-  const [vehicleNo, setVehicleNo] = useState('');
-  const [cartingSlipNo, setCartingSlipNo] = useState('');
-  const [remarks, setRemarks] = useState('');
+  const [truckReportingDate, setTruckReportingDate] = useState(() => initialSnap.truckReportingDate);
+  const [cartingInDate, setCartingInDate] = useState(() => initialSnap.cartingInDate);
+  const [vehicleNo, setVehicleNo] = useState(() => initialSnap.vehicleNo);
+  const [cartingSlipNo, setCartingSlipNo] = useState(() => initialSnap.cartingSlipNo);
+  const [remarks, setRemarks] = useState(() => initialSnap.remarks);
 
   // Form State: Pallet Rows Breakdown
-  const [palletRows, setPalletRows] = useState<InwardPalletRow[]>([]);
-  const [activeSourceShipmentJson, setActiveSourceShipmentJson] = useState<ExtractedShipmentJSON | undefined>(undefined);
+  const [palletRows, setPalletRows] = useState<InwardPalletRow[]>(() => initialSnap.palletRows);
+  const [activeSourceShipmentJson, setActiveSourceShipmentJson] = useState<ExtractedShipmentJSON | undefined>(() => initialSnap.activeSourceShipmentJson);
   const [activePackingListFound, setActivePackingListFound] = useState<boolean | undefined>(undefined);
 
   // Validation & Submission State
@@ -677,27 +923,33 @@ export function ManualInwardModal({
     editingEntry && (finalInvoiceData || editingEntry.finalInvoiceUploaded)
   );
 
-  const captureCurrentFormIntoDraft = (existingTabId?: string): InwardInvoiceTabDraft => ({
-    tabId: existingTabId || invoiceTabs[activeTabIndex]?.tabId || `tab_${Date.now()}`,
-    customInvoiceNo,
-    invoiceDate,
-    customer,
-    consigneeAddress,
-    exporterShipper,
-    pod,
-    invoicedPalletsStr,
-    invoicedBatteriesStr,
-    manualGrossWeightKgStr,
-    manualNetWeightKgStr,
-    truckReportingDate,
-    cartingInDate,
-    vehicleNo,
-    cartingSlipNo,
-    remarks,
-    palletRows,
-    sourceShipmentJson: activeSourceShipmentJson,
-    packingListFound: activePackingListFound
-  });
+  const captureCurrentFormIntoDraft = (existingTabId?: string): InwardInvoiceTabDraft => {
+    const derivedNetStr =
+      palletRows.length > 0 && summaryMetrics.totalNetWeightSum > 0
+        ? String(summaryMetrics.totalNetWeightSum)
+        : manualNetWeightKgStr;
+    return {
+      tabId: existingTabId || invoiceTabs[activeTabIndex]?.tabId || generateRuntimeToken('tab'),
+      customInvoiceNo,
+      invoiceDate,
+      customer,
+      consigneeAddress,
+      exporterShipper,
+      pod,
+      invoicedPalletsStr,
+      invoicedBatteriesStr,
+      manualGrossWeightKgStr,
+      manualNetWeightKgStr: derivedNetStr,
+      truckReportingDate,
+      cartingInDate,
+      vehicleNo,
+      cartingSlipNo,
+      remarks,
+      palletRows,
+      sourceShipmentJson: activeSourceShipmentJson,
+      packingListFound: activePackingListFound
+    };
+  };
 
   const loadDraftIntoForm = (draft: InwardInvoiceTabDraft) => {
     setCustomInvoiceNo(draft.customInvoiceNo);
@@ -821,194 +1073,6 @@ export function ManualInwardModal({
     uploadedCartingFilesRef.current = [];
     uploadedFinalFilesRef.current = [];
   };
-
-  // Prepopulate form or initialize batch ref when modal opens
-  useEffect(() => {
-    if (!isOpen) return;
-    if (editingEntry) {
-      setInwardBatchId(editingEntry.inwardBatchId || `inw_batch_${editingEntry.id}`);
-      setInwardRefNo(editingEntry.inwardRefNo || '');
-      setActiveSourceShipmentJson(editingEntry.sourceShipmentJson);
-      setFinalInvoiceData(editingEntry.finalInvoice || null);
-      setHasClosedComparison(Boolean(editingEntry.finalInvoiceUploaded));
-      setShowComparisonModal(false);
-    } else {
-      setInwardBatchId(`inw_batch_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`);
-      setInwardRefNo(getNextInwardRefNo());
-      setInvoiceTabs([createEmptyTabDraft()]);
-      setActiveTabIndex(0);
-      setFinalInvoiceData(null);
-      setHasClosedComparison(false);
-      setShowComparisonModal(false);
-    }
-  }, [isOpen, editingEntry]);
-
-  // Prepopulate form when editing an existing inward
-  useEffect(() => {
-    if (!isOpen) return;
-    if (editingEntry) {
-      setCustomInvoiceNo(editingEntry.customInvoiceNo || '');
-      setInvoiceDate(editingEntry.invoiceDate || editingEntry.cartingInDate || '');
-      setCustomer(editingEntry.customer || '');
-      setConsigneeAddress(editingEntry.consigneeAddress || editingEntry.sourceShipmentJson?.consigneeAddress || '');
-      setExporterShipper(editingEntry.exporterShipper || '');
-      setPod(editingEntry.pod || '');
-      setInvoicedPalletsStr(String(editingEntry.invoicedPallets || ''));
-      setInvoicedBatteriesStr(String(editingEntry.invoicedBatteries || ''));
-      setManualGrossWeightKgStr(String(editingEntry.invoicedGrossWeightKg || editingEntry.actualGrossWeightKg || ''));
-      setManualNetWeightKgStr(
-        editingEntry.invoicedNetWeightKg !== undefined
-          ? String(editingEntry.invoicedNetWeightKg)
-          : editingEntry.actualNetWeightKg !== undefined
-          ? String(editingEntry.actualNetWeightKg)
-          : ''
-      );
-      setTruckReportingDate(editingEntry.truckReportingDate || editingEntry.cartingInDate || '');
-      setCartingInDate(editingEntry.cartingInDate || '');
-      setVehicleNo(editingEntry.vehicleNo || '');
-      setCartingSlipNo(editingEntry.shippingBillNo || '');
-      setRemarks(editingEntry.remarks || '');
-
-      if (editingEntry.pallets && editingEntry.pallets.length > 0) {
-        const srcPltMap = new Map<string, { grossWeightKg: number; netWeightKg: number }>();
-        (editingEntry.sourceShipmentJson?.pallets || []).forEach((sp) => {
-          const k = cleanPalletNumber(sp.palletNumber).toUpperCase();
-          if (k && (sp.grossWeightKg || 0) > 0) {
-            const prev = srcPltMap.get(k);
-            if (prev) {
-              prev.grossWeightKg = toExactWeight(prev.grossWeightKg + (sp.grossWeightKg || 0));
-              prev.netWeightKg = toExactWeight(prev.netWeightKg + (sp.netWeightKg || 0));
-            } else {
-              srcPltMap.set(k, {
-                grossWeightKg: toExactWeight(sp.grossWeightKg || 0),
-                netWeightKg: toExactWeight(sp.netWeightKg || 0)
-              });
-            }
-          }
-        });
-        const rows: InwardPalletRow[] = editingEntry.pallets.map((p, idx) => {
-          const sf = editingEntry.shortfalls?.find(
-            (s) => String(s.palletNumber).trim() === String(p.palletNumber).trim()
-          );
-          const sfi = editingEntry.shortFillLinks?.find(
-            (s) => String(s.palletNumber).trim() === String(p.palletNumber).trim() ||
-                   String(s.arrivedPalletNumber).trim() === String(p.palletNumber).trim()
-          );
-
-          let receiptStatus: PalletRowReceiptStatus = 'RECEIVED';
-          let isFullMissing = false;
-          let shortfallUnits: number | '' = '';
-          let priorInvoiceNo = '';
-          let priorShortfallPalletNumber = '';
-          let shortfillUnits: number | '' = '';
-          let regularUnits = 0;
-
-          const bUnits = p.invoicedBatteries || p.receivedBatteries || 0;
-          const recBat = p.receivedBatteries || 0;
-          const srcPlt = srcPltMap.get(cleanPalletNumber(p.palletNumber).toUpperCase());
-          let fullGross = (p.invoicedGrossWeightKg || 0) > 0
-            ? p.invoicedGrossWeightKg
-            : (p.grossWeightKg || 0) > 0
-            ? p.grossWeightKg
-            : (srcPlt?.grossWeightKg ?? p.grossWeightKg);
-          let fullNet = (p.invoicedNetWeightKg || 0) > 0
-            ? p.invoicedNetWeightKg
-            : (p.netWeightKg || 0) > 0
-            ? p.netWeightKg
-            : (srcPlt?.netWeightKg ?? p.netWeightKg);
-          if (sf && recBat > 0 && recBat < bUnits && !(p.invoicedGrossWeightKg && p.invoicedGrossWeightKg > 0) && (p.grossWeightKg || 0) > 0) {
-            const restored = scalePalletWeightsKeepingTare(p.grossWeightKg, p.netWeightKg, recBat, bUnits);
-            fullGross = restored.grossWeightKg;
-            fullNet = restored.netWeightKg;
-          }
-
-          if (p.receiptStatus === 'NOT_RECEIVED' || (p.status === 'PENDING_GATE_IN' && !sf)) {
-            receiptStatus = 'NOT_RECEIVED';
-          } else if (p.receiptStatus === 'PARTIALLY_RECEIVED' || ((p.pendingUnits || 0) > 0 && !sf)) {
-            receiptStatus = 'PARTIALLY_RECEIVED';
-          } else if (sf) {
-            receiptStatus = 'SHORTFALL';
-            isFullMissing = sf.mode === 'PALLET';
-            shortfallUnits = sf.shortfallUnits;
-          } else if (sfi) {
-            receiptStatus = 'SHORTFILL';
-            priorInvoiceNo = sfi.priorShortfallInvoiceNo;
-            priorShortfallPalletNumber = String(sfi.palletNumber);
-            shortfillUnits = sfi.unitsFilled;
-            regularUnits = Math.max(0, bUnits - sfi.unitsFilled);
-          }
-
-          return {
-            id: p.id || `plt_row_${Date.now()}_${idx}`,
-            palletNumber: String(p.palletNumber),
-            model: p.model || 'STANDARD',
-            billedUnits: bUnits,
-            grossWeightKg: fullGross,
-            netWeightKg: fullNet,
-            baseBilledUnits: bUnits || undefined,
-            baseGrossWeightKg: fullGross,
-            baseNetWeightKg: fullNet,
-            receiptStatus,
-            partialReceipts: p.partialReceipts || [],
-            currentReceivedUnits: (p.partialReceipts && p.partialReceipts.length > 0) ? '' : (p.receivedBatteries || ''),
-            currentArrivalDate: editingEntry.cartingInDate || '',
-            isFullMissing,
-            shortfallUnits,
-            priorInvoiceNo,
-            priorShortfallPalletNumber,
-            shortfillEntirePallet: isFullMissing || (typeof shortfillUnits === 'number' && shortfillUnits === bUnits),
-            shortfillUnits,
-            regularUnits,
-            palletNumberChanged: Boolean(sfi?.arrivedPalletNumber && String(sfi.arrivedPalletNumber) !== String(sfi.palletNumber)),
-            arrivedPalletNumber: sfi?.arrivedPalletNumber ? String(sfi.arrivedPalletNumber) : '',
-            isSaved: true
-          };
-        });
-        setPalletRows(rows);
-      }
-    }
-  }, [isOpen, editingEntry]);
-
-  // Pre-configure shortfill row when launched specifically to record a shortfill for a prior invoice
-  useEffect(() => {
-    if (!isOpen || editingEntry || !initialShortfallInvoiceNo) return;
-    const cleanTarget = cleanInvoiceNumber(initialShortfallInvoiceNo);
-    const targetEntry = allPriorInvoices.find(
-      (e) => cleanInvoiceNumber(e.customInvoiceNo) === cleanTarget
-    );
-    if (!targetEntry) return;
-
-    const openPlts = getOpenPalletsForInvoice(targetEntry.customInvoiceNo);
-    const firstPlt = openPlts[0];
-    const remUnits = firstPlt
-      ? (firstPlt.remainingShortfallUnits ?? firstPlt.shortfallUnits)
-      : (targetEntry.shortfallBatteries || 0);
-
-    setCustomer(targetEntry.customer || '');
-    setConsigneeAddress(targetEntry.consigneeAddress || '');
-    setExporterShipper(targetEntry.exporterShipper || '');
-    setPod(targetEntry.pod || '');
-
-    setPalletRows([
-      {
-        id: `plt_row_${Date.now()}_shortfill_0`,
-        palletNumber: firstPlt ? String(firstPlt.palletNumber) : '1',
-        model: 'STANDARD',
-        billedUnits: remUnits,
-        receiptStatus: 'SHORTFILL',
-        isFullMissing: false,
-        shortfallUnits: '',
-        priorInvoiceNo: targetEntry.customInvoiceNo,
-        priorShortfallPalletNumber: firstPlt ? String(firstPlt.palletNumber) : '1',
-        shortfillEntirePallet: true,
-        shortfillUnits: remUnits,
-        regularUnits: 0,
-        palletNumberChanged: false,
-        arrivedPalletNumber: '',
-        isSaved: true
-      }
-    ]);
-  }, [isOpen, editingEntry, initialShortfallInvoiceNo, allPriorInvoices]);
 
   const handleClose = () => {
     resetForm();
@@ -1623,55 +1687,24 @@ export function ManualInwardModal({
   };
 
   // Helper to get open shortfall pallets for a specific prior invoice
-  const getOpenPalletsForInvoice = (invNo?: string) => {
-    if (!invNo) return [];
-    const targetClean = cleanInvoiceNumber(invNo);
-    const entry = allPriorInvoices.find(
-      (e) => cleanInvoiceNumber(e.customInvoiceNo) === targetClean
-    );
-    if (!entry) return [];
-
-    if (entry.shortfalls && entry.shortfalls.length > 0) {
-      const openSfs = entry.shortfalls.filter(
-        (sf) => sf.status !== 'CLEARED' && (sf.remainingShortfallUnits ?? sf.shortfallUnits) > 0
-      );
-      if (openSfs.length > 0) return openSfs;
-    }
-
-    if ((entry.shortfallBatteries || 0) > 0) {
-      return [
-        {
-          id: `sf_synth_${entry.id}`,
-          mode: 'UNITS' as const,
-          palletNumber: '1',
-          billedUnits: entry.shortfallBatteries || 0,
-          shortfallUnits: entry.shortfallBatteries || 0,
-          remainingShortfallUnits: entry.shortfallBatteries || 0,
-          openedDate: entry.invoiceDate || '',
-          openedMonth: entry.month || '',
-          status: 'OPEN' as const,
-          linkedShortFills: []
-        }
-      ];
-    }
-
-    return [];
-  };
+  const getOpenPalletsForInvoice = (invNo?: string) => computeOpenPalletsForInvoice(allPriorInvoices, invNo);
 
   // -------------------------------------------------------------
   // LIVE SUMMARY FOOTER METRICS
   // -------------------------------------------------------------
-  const summaryMetrics = useMemo(
-    () =>
-      computeDraftMetrics(
-        palletRows,
-        invoicedPalletsStr,
-        invoicedBatteriesStr,
-        manualGrossWeightKgStr,
-        manualNetWeightKgStr
-      ),
-    [palletRows, invoicedPalletsStr, invoicedBatteriesStr, manualGrossWeightKgStr, manualNetWeightKgStr]
+  const summaryMetrics = computeDraftMetrics(
+    palletRows,
+    invoicedPalletsStr,
+    invoicedBatteriesStr,
+    manualGrossWeightKgStr,
+    manualNetWeightKgStr
   );
+
+  // Derived Net Wt string stays in sync with summed pallet net weights without an extra effect cycle
+  const effectiveNetWeightKgStr =
+    palletRows.length > 0 && summaryMetrics.totalNetWeightSum > 0
+      ? String(summaryMetrics.totalNetWeightSum)
+      : manualNetWeightKgStr;
 
   // Duplicate invoice check for active tab
   const duplicateWarning = useMemo(() => {
@@ -1695,16 +1728,6 @@ export function ManualInwardModal({
     }
     return null;
   }, [customInvoiceNo, existingEntries, editingEntry, invoiceTabs, activeTabIndex]);
-
-  // Auto-sync Net Wt input cell with the total breakdown net weight
-  useEffect(() => {
-    if (palletRows.length > 0 && summaryMetrics.totalNetWeightSum > 0) {
-      const currentNet = parseFloat(manualNetWeightKgStr) || 0;
-      if (Math.abs(summaryMetrics.totalNetWeightSum - currentNet) > 0.001) {
-        setManualNetWeightKgStr(String(summaryMetrics.totalNetWeightSum));
-      }
-    }
-  }, [summaryMetrics.totalNetWeightSum, palletRows.length, manualNetWeightKgStr]);
 
   // -------------------------------------------------------------
   // FORM SUBMISSION & MAPPING (Single Edit OR Multi-Invoice Batch)
@@ -2047,7 +2070,7 @@ export function ManualInwardModal({
 
     setIsSubmitting(true);
     try {
-      const resolvedBatchId = inwardBatchId || `inw_batch_${Date.now()}`;
+      const resolvedBatchId = inwardBatchId || generateRuntimeToken('inw_batch');
       const resolvedRefNo = inwardRefNo.trim() || getNextInwardRefNo();
       let lastSaved: CFSLedgerEntry | null = null;
       const cartingFilesSnapshot = [...uploadedCartingFilesRef.current];
@@ -2259,7 +2282,7 @@ export function ManualInwardModal({
         {/* MULTI-INVOICE TAB STRIP (Visible for new inward sessions) */}
         {!editingEntry && (
           <div className="px-5 py-2.5 border-b border-divider bg-surface-secondary flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+            <div role="tablist" aria-label="Inward batch invoices" className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
               <span className="text-[10px] font-bold uppercase tracking-wider text-content-secondary shrink-0 mr-0.5">
                 Invoices ({invoiceTabs.length}):
               </span>
@@ -2282,46 +2305,51 @@ export function ManualInwardModal({
                 return (
                   <div
                     key={tab.tabId}
-                    onClick={() => handleSwitchTab(idx)}
-                    className={`group flex items-center space-x-1.5 px-3 py-1.5 rounded-lg border text-xs font-mono cursor-pointer transition-all shrink-0 select-none ${
+                    className={`group flex items-center rounded-lg border text-xs font-mono transition-all shrink-0 select-none ${
                       isActive
                         ? 'bg-surface border-brand-primary text-brand-primary shadow-xs ring-1 ring-brand-primary/25 font-bold'
                         : 'bg-surface border-divider text-content-secondary hover:border-brand-primary/40 hover:bg-brand-primary-soft/40 hover:text-content-primary'
                     }`}
                   >
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        hasDup
-                          ? 'bg-rose-500'
-                          : isTabReady
-                          ? 'bg-emerald-500'
-                          : 'bg-amber-400'
-                      }`}
-                      title={
-                        hasDup
-                          ? 'Duplicate invoice detected'
-                          : isTabReady
-                          ? 'Invoice ready to save'
-                          : 'Needs invoice details / weights'
-                      }
-                    />
-                    <span className="text-[10px] text-content-muted font-semibold">{idx + 1}.</span>
-                    <span className="whitespace-nowrap">
-                      {displayInv.trim() ? `#${displayInv.trim()}` : `Invoice #${idx + 1}`}
-                    </span>
-                    {pltCount > 0 && (
-                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-surface-secondary border border-divider text-content-secondary font-semibold">
-                        {pltCount}p
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => handleSwitchTab(idx)}
+                      className={`flex items-center space-x-1.5 py-1.5 pl-3 ${invoiceTabs.length > 1 ? 'pr-1.5' : 'pr-3'} cursor-pointer rounded-l-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          hasDup
+                            ? 'bg-rose-500'
+                            : isTabReady
+                            ? 'bg-emerald-500'
+                            : 'bg-amber-400'
+                        }`}
+                        title={
+                          hasDup
+                            ? 'Duplicate invoice detected'
+                            : isTabReady
+                            ? 'Invoice ready to save'
+                            : 'Needs invoice details / weights'
+                        }
+                      />
+                      <span className="text-[10px] text-content-muted font-semibold">{idx + 1}.</span>
+                      <span className="whitespace-nowrap">
+                        {displayInv.trim() ? `#${displayInv.trim()}` : `Invoice #${idx + 1}`}
                       </span>
-                    )}
+                      {pltCount > 0 && (
+                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-surface-secondary border border-divider text-content-secondary font-semibold">
+                          {pltCount}p
+                        </span>
+                      )}
+                    </button>
                     {invoiceTabs.length > 1 && (
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleRemoveInvoiceTab(idx);
-                        }}
-                        className="p-0.5 rounded hover:bg-rose-50 text-content-muted hover:text-rose-600 transition-colors cursor-pointer"
+                        onClick={() => handleRemoveInvoiceTab(idx)}
+                        aria-label={`Remove ${displayInv.trim() ? `#${displayInv.trim()}` : `Invoice #${idx + 1}`} tab`}
+                        className="mr-1.5 p-0.5 rounded hover:bg-rose-50 text-content-muted hover:text-rose-600 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
                         title="Remove this invoice tab"
                       >
                         <X className="w-3 h-3" />
@@ -2791,7 +2819,7 @@ export function ManualInwardModal({
                   step="any"
                   min="0"
                   inputMode="decimal"
-                  value={manualNetWeightKgStr}
+                  value={effectiveNetWeightKgStr}
                   onChange={(e) => setManualNetWeightKgStr(e.target.value)}
                   onKeyDown={(e) => {
                     if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
