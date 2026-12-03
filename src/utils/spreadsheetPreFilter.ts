@@ -27,8 +27,17 @@ export interface PreFilterResult {
  */
 function extractFilenameTokens(fileName: string): string[] {
   const base = fileName.replace(/\.[^/.]+$/, '');
-  const tokens = base.match(/[A-Za-z0-9_-]{4,}/g) || [];
-  return tokens.map(t => t.toUpperCase()).filter(t => !/^(COPY|DRAFT|FINAL|FILE|DOC|XLSX?|CSV)$/i.test(t));
+  // Prioritize strict alphanumeric invoice/reference codes (must contain both letters and >=3 digits, e.g. CHW000165B, TAL000172A)
+  const codeMatches = (base.match(/[A-Za-z]{2,8}\d{3,}[A-Za-z0-9]*/g) || [])
+    .map((t) => t.toUpperCase());
+  if (codeMatches.length > 0) {
+    return Array.from(new Set(codeMatches));
+  }
+
+  const tokens = base.match(/[A-Za-z0-9]{4,}/g) || [];
+  return tokens
+    .map((t) => t.toUpperCase())
+    .filter((t) => !/^(COPY|DRAFT|FINAL|FILE|DOC|XLSX?|CSV)$/i.test(t));
 }
 
 /**

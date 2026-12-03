@@ -508,6 +508,11 @@ async function invokeGeminiJson(
 
       if (!res.ok) {
         const errorText = await res.text();
+        if (res.status === 401 || res.status === 403) {
+          throw new Error(
+            `Gemini API Authentication Failed (HTTP ${res.status} on ${model}): Please update VITE_GEMINI_API_KEY or enter an active Custom Key in the header. Details: ${errorText}`
+          );
+        }
         if ((res.status === 404 || res.status === 503 || res.status === 429) && models.indexOf(model) < models.length - 1) {
           console.warn(`Model ${model} returned HTTP ${res.status}, attempting next model candidate...`);
           lastError = new Error(`Gemini API Error (HTTP ${res.status} on ${model}): ${errorText}`);
@@ -548,6 +553,9 @@ async function invokeGeminiJson(
     } catch (fetchErr: any) {
       clearTimeout(timeoutId);
       lastError = fetchErr;
+      if (/Authentication Failed \(HTTP (?:401|403)/i.test(fetchErr?.message || '')) {
+        break;
+      }
       if (models.indexOf(model) < models.length - 1) {
         console.warn(`Model ${model} failed (${fetchErr?.name || fetchErr?.message}), attempting next model candidate...`);
         continue;

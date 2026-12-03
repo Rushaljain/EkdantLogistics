@@ -335,6 +335,18 @@ async function computeContentBlobId(buffer: ArrayBuffer, fallbackId: string): Pr
   return fallbackId;
 }
 
+// Serialize vault index + IndexedDB mutations so parallel saves (e.g., DG + BL on dispatch or multi-invoice batches) never overwrite each other.
+let vaultMutationTail: Promise<void> = Promise.resolve();
+
+function enqueueVaultMutation<T>(fn: () => Promise<T>): Promise<T> {
+  const next = vaultMutationTail.then(fn, fn);
+  vaultMutationTail = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
 export async function saveDocumentToVault(params: SaveVaultDocParams): Promise<VaultDocumentRecord> {
   const slotDef = VAULT_DOC_SLOTS.find((s) => s.slot === params.slot);
   const scope: VaultDocScope = slotDef?.scope || 'INVOICE';
@@ -360,82 +372,88 @@ export async function saveDocumentToVault(params: SaveVaultDocParams): Promise<V
 
   const nowIso = new Date().toISOString();
   const id = `vdoc_${params.slot.toLowerCase()}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const existing = getVaultIndex();
-
   const blobId = await computeContentBlobId(rawBuffer, id);
-  const blobAlreadyStored = existing.some((r) => (r.blobId || r.id) === blobId) && Boolean(await getVaultBlob(blobId).catch(() => null));
+  const storagePath = `blobs/${blobId}.bin`;
 
-  if (!blobAlreadyStored) {
-    await putVaultBlob({
-      id: blobId,
-      data: compressedBuffer,
-      compressionType,
-      mimeType,
-      fileName: params.fileName
-    });
-  }
+  const record: VaultDocumentRecord = await enqueueVaultMutation(async () => {
+    const existing = getVaultIndex();
+    const blobAlreadyStored =
+      existing.some((r) => (r.blobId || r.id) === blobId) &&
+      Boolean(await getVaultBlob(blobId).catch(() => null));
 
-  const candidateDeleteRecords: VaultDocumentRecord[] = [];
+    if (!blobAlreadyStored) {
+      await putVaultBlob({
+        id: blobId,
+        data: compressedBuffer,
+        compressionType,
+        mimeType,
+        fileName: params.fileName
+      });
+    }
 
-  const filtered = existing.filter((rec) => {
-    if (rec.slot !== params.slot) return true;
-    if (scope === 'INVOICE') {
-      const recKey = cleanCode(rec.invoiceNo);
-      const matches = Boolean(cleanPrimaryInv && recKey === cleanPrimaryInv);
-      if (matches) {
+    const latestExisting = getVaultIndex();
+    const candidateDeleteRecords: VaultDocumentRecord[] = [];
+
+    const filtered = latestExisting.filter((rec) => {
+      if (rec.slot !== params.slot) return true;
+      if (scope === 'INVOICE') {
+        const recKey = cleanCode(rec.invoiceNo);
+        const matches = Boolean(cleanPrimaryInv && recKey === cleanPrimaryInv);
+        if (matches) {
+          candidateDeleteRecords.push(rec);
+          return false;
+        }
+        return true;
+      }
+      // CONTAINER scope: replace if same container OR exact same invoice target
+      const recContainer = cleanCode(rec.containerNo);
+      const sameContainer = Boolean(cleanContainer && recContainer && recContainer === cleanContainer);
+      const sameSingleInvoice =
+        !cleanContainer &&
+        !recContainer &&
+        Boolean(cleanPrimaryInv && cleanCode(rec.invoiceNo) === cleanPrimaryInv);
+      if (sameContainer || sameSingleInvoice) {
         candidateDeleteRecords.push(rec);
         return false;
       }
       return true;
-    }
-    // CONTAINER scope: replace if same container OR exact same invoice target
-    const recContainer = cleanCode(rec.containerNo);
-    const sameContainer = Boolean(cleanContainer && recContainer && recContainer === cleanContainer);
-    const sameSingleInvoice =
-      !cleanContainer &&
-      !recContainer &&
-      Boolean(cleanPrimaryInv && cleanCode(rec.invoiceNo) === cleanPrimaryInv);
-    if (sameContainer || sameSingleInvoice) {
-      candidateDeleteRecords.push(rec);
-      return false;
-    }
-    return true;
+    });
+
+    const newRecord: VaultDocumentRecord = {
+      id,
+      blobId,
+      slot: params.slot,
+      scope,
+      invoiceNo: params.invoiceNo.trim(),
+      linkedInvoiceNos,
+      containerNo: params.containerNo?.trim() || undefined,
+      customer: params.customer?.trim() || undefined,
+      fileName: params.fileName,
+      mimeType,
+      originalSize,
+      compressedSize,
+      compressionType,
+      source: params.source || 'UPLOADED',
+      storagePath,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const nextIndex = [newRecord, ...filtered];
+    const activeBlobKeys = new Set(nextIndex.map((r) => r.blobId || r.id));
+
+    // Reference-counted local & cloud cleanup for replaced slot entries
+    candidateDeleteRecords.forEach((oldRec) => {
+      const oldKey = oldRec.blobId || oldRec.id;
+      if (!activeBlobKeys.has(oldKey)) {
+        void deleteVaultBlob(oldKey);
+      }
+      void deleteVaultRecordFromCloud(oldRec, nextIndex);
+    });
+
+    saveVaultIndex(nextIndex);
+    return newRecord;
   });
-
-  const storagePath = `blobs/${blobId}.bin`;
-  const record: VaultDocumentRecord = {
-    id,
-    blobId,
-    slot: params.slot,
-    scope,
-    invoiceNo: params.invoiceNo.trim(),
-    linkedInvoiceNos,
-    containerNo: params.containerNo?.trim() || undefined,
-    customer: params.customer?.trim() || undefined,
-    fileName: params.fileName,
-    mimeType,
-    originalSize,
-    compressedSize,
-    compressionType,
-    source: params.source || 'UPLOADED',
-    storagePath,
-    createdAt: nowIso,
-    updatedAt: nowIso
-  };
-
-  const nextIndex = [record, ...filtered];
-  const activeBlobKeys = new Set(nextIndex.map((r) => r.blobId || r.id));
-
-  // Reference-counted local & cloud cleanup for replaced slot entries
-  candidateDeleteRecords.forEach((oldRec) => {
-    const oldKey = oldRec.blobId || oldRec.id;
-    if (!activeBlobKeys.has(oldKey)) {
-      void deleteVaultBlob(oldKey);
-    }
-    void deleteVaultRecordFromCloud(oldRec, nextIndex);
-  });
-
-  saveVaultIndex(nextIndex);
 
   // Fire-and-forget cloud sync so UI responds immediately while multi-PC sync completes in background
   void syncVaultRecordToCloud(record, compressedBuffer);
@@ -679,16 +697,22 @@ export function resolveVaultSlotsForInvoice(
 }
 
 export async function deleteVaultDocument(id: string): Promise<void> {
-  const existing = getVaultIndex();
-  const target = existing.find((r) => r.id === id);
-  const nextIndex = existing.filter((r) => r.id !== id);
-  saveVaultIndex(nextIndex);
-  if (target) {
-    const targetBlobKey = target.blobId || target.id;
-    const stillReferenced = nextIndex.some((r) => (r.blobId || r.id) === targetBlobKey);
-    if (!stillReferenced) {
-      await deleteVaultBlob(targetBlobKey);
+  const { target, nextIndex } = await enqueueVaultMutation(async () => {
+    const existing = getVaultIndex();
+    const deleted = existing.find((r) => r.id === id);
+    const updated = existing.filter((r) => r.id !== id);
+    saveVaultIndex(updated);
+    if (deleted) {
+      const targetBlobKey = deleted.blobId || deleted.id;
+      const stillReferenced = updated.some((r) => (r.blobId || r.id) === targetBlobKey);
+      if (!stillReferenced) {
+        await deleteVaultBlob(targetBlobKey);
+      }
     }
+    return { target: deleted, nextIndex: updated };
+  });
+
+  if (target) {
     await deleteVaultRecordFromCloud(target, nextIndex);
   }
 }
@@ -751,22 +775,32 @@ export async function downloadVaultDocument(id: string): Promise<void> {
 
 export function buildSpreadsheetHtmlDocument(buffer: ArrayBuffer, title: string): string {
   const wb = XLSX.read(buffer, { type: 'array' });
+  const escapeHtml = (val: string): string =>
+    val.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
   const sections = wb.SheetNames.map((name) => {
     const ws = wb.Sheets[name];
+    if (!ws || !ws['!ref']) {
+      return '';
+    }
     const htmlTable = XLSX.utils.sheet_to_html(ws, { editable: false });
     return `
       <section class="sheet-section">
-        <h3 class="sheet-title">${name}</h3>
+        <h3 class="sheet-title">${escapeHtml(name)}</h3>
         <div class="table-wrap">${htmlTable}</div>
       </section>
     `;
-  }).join('');
+  })
+    .filter(Boolean)
+    .join('');
+
+  const bodyContent = sections || '<p style="color:#64748b;">No cell data found in this workbook.</p>';
 
   return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>${title}</title>
+  <title>${escapeHtml(title)}</title>
   <style>
     body { font-family: Arial, sans-serif; color: #111; margin: 16px; font-size: 11px; }
     .sheet-section { margin-bottom: 24px; page-break-after: auto; }
@@ -776,7 +810,7 @@ export function buildSpreadsheetHtmlDocument(buffer: ArrayBuffer, title: string)
     @media print { body { margin: 8mm; } }
   </style>
 </head>
-<body>${sections}</body>
+<body>${bodyContent}</body>
 </html>`;
 }
 
