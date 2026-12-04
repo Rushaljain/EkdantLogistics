@@ -13,6 +13,7 @@ import {
   Layers
 } from 'lucide-react';
 import type { ArchivedShipment } from '../utils/storageReset.ts';
+import { AccountMenuButton } from './AccountMenuButton.tsx';
 
 interface FilesPageProps {
   uploadedFiles: File[];
@@ -110,6 +111,8 @@ export function FilesPage({
               <span>Clear All</span>
             </button>
           )}
+
+          <AccountMenuButton />
         </div>
       </header>
 

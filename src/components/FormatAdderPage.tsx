@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { FormatDocumentType, FormatSchemaJSON } from '../types/index.ts';
 import type { ParseFormatProgress } from '../utils/formatParser.ts';
+import { AccountMenuButton } from './AccountMenuButton.tsx';
 
 interface FormatAdderPageProps {
   formats: FormatSchemaJSON[];
@@ -77,6 +78,7 @@ export function FormatAdderPage({
             Train, add, and manage carrier-specific DG and BL document format schemas ({formats.length} formats available)
           </p>
         </div>
+        <AccountMenuButton />
       </header>
 
       {/* Main Body */}

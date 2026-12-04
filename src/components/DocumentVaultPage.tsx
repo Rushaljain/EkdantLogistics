@@ -32,6 +32,7 @@ import type {
   VaultDocumentRecord
 } from '../types/index.ts';
 import type { PageId } from './NavigationSidebar.tsx';
+import { AccountMenuButton } from './AccountMenuButton.tsx';
 import { getCFSLedgerEntries, getInvoiceCartingStatus } from '../utils/inventoryStore.ts';
 import {
   VAULT_DOC_SLOTS,
@@ -769,6 +770,8 @@ export function DocumentVaultPage({
                 )}
               </span>
             </div>
+
+            <AccountMenuButton />
           </div>
         </div>
 

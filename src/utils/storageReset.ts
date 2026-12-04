@@ -120,6 +120,8 @@ export async function purgeAllWorkspaceStorage(): Promise<void> {
       const preservedMovementLogs = window.localStorage.getItem('ekdant_cha_movement_logs_v1');
       const preservedDeletedLogs = window.localStorage.getItem('ekdant_cfs_deleted_logs_v1');
       const preservedVaultIndex = window.localStorage.getItem('ekdant_document_vault_index_v1');
+      const preservedUserAccounts = window.localStorage.getItem('ekdant_user_accounts_v1');
+      const preservedAuthSession = window.localStorage.getItem('ekdant_auth_session_v1');
 
       window.localStorage.clear();
 
@@ -146,6 +148,12 @@ export async function purgeAllWorkspaceStorage(): Promise<void> {
       }
       if (preservedVaultIndex) {
         window.localStorage.setItem('ekdant_document_vault_index_v1', preservedVaultIndex);
+      }
+      if (preservedUserAccounts) {
+        window.localStorage.setItem('ekdant_user_accounts_v1', preservedUserAccounts);
+      }
+      if (preservedAuthSession) {
+        window.localStorage.setItem('ekdant_auth_session_v1', preservedAuthSession);
       }
     } catch (e) {
       console.warn('[StorageReset] localStorage clear failed:', e);

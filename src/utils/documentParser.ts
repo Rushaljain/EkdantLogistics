@@ -114,18 +114,64 @@ export async function fileToBase64(file: File): Promise<string> {
   throw new Error('Base64 encoding not supported in current environment');
 }
 
-function resolveGeminiApiKey(apiKeyOverride?: string): string {
+const CUSTOM_GEMINI_KEY_STORAGE = 'ekdant_custom_gemini_key';
+
+export function sanitizeGeminiKey(raw?: string | null): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^["']+|["']+$/g, '').trim();
+}
+
+export function getConfiguredEnvGeminiKey(): string {
   const globalProc = (globalThis as unknown as { process?: { env?: Record<string, string> } }).process;
-  const envKey = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY) ||
-                 globalProc?.env?.VITE_GEMINI_API_KEY ||
-                 '';
-  const apiKey = (apiKeyOverride || envKey).trim();
-  if (!apiKey) {
+  const raw =
+    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY) ||
+    globalProc?.env?.VITE_GEMINI_API_KEY ||
+    '';
+  return sanitizeGeminiKey(raw);
+}
+
+export function clearStaleCustomGeminiKey(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(CUSTOM_GEMINI_KEY_STORAGE);
+    window.dispatchEvent(new CustomEvent('ekdant-custom-key-cleared'));
+  } catch {
+    // non-fatal
+  }
+}
+
+export function resolveGeminiKeyCandidates(apiKeyOverride?: string): {
+  primaryKey: string;
+  fallbackEnvKey: string | null;
+} {
+  const customKey = sanitizeGeminiKey(apiKeyOverride);
+  const envKey = getConfiguredEnvGeminiKey();
+  const primaryKey = customKey || envKey;
+  if (!primaryKey) {
     throw new Error(
       'Missing Gemini API Key. Please configure VITE_GEMINI_API_KEY in your environment or enter a Custom API Key using the "Custom Key" button in the header.'
     );
   }
-  return apiKey;
+  const fallbackEnvKey = customKey && envKey && customKey !== envKey ? envKey : null;
+  return { primaryKey, fallbackEnvKey };
+}
+
+export function buildGeminiRequestConfig(
+  apiKey: string,
+  model: string
+): { endpoint: string; headers: Record<string, string> } {
+  const cleanKey = sanitizeGeminiKey(apiKey);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-goog-api-key': cleanKey
+  };
+  if (cleanKey.startsWith('ya29.')) {
+    headers['Authorization'] = `Bearer ${cleanKey}`;
+  }
+  const endpoint = cleanKey.startsWith('AIza')
+    ? `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${cleanKey}`
+    : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  return { endpoint, headers };
 }
 
 async function prepareMultimodalPayload(
@@ -481,18 +527,8 @@ async function invokeGeminiJson(
   let bestFallbackMissingCount = Number.POSITIVE_INFINITY;
   let bestFallbackModel = '';
 
-  const requestHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'x-goog-api-key': apiKey
-  };
-  if (apiKey.startsWith('ya29.')) {
-    requestHeaders['Authorization'] = `Bearer ${apiKey}`;
-  }
-
   for (const model of models) {
-    const endpoint = apiKey.startsWith('AIza')
-      ? `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
-      : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const { endpoint, headers: modelHeaders } = buildGeminiRequestConfig(apiKey, model);
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -500,7 +536,7 @@ async function invokeGeminiJson(
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: requestHeaders,
+        headers: modelHeaders,
         body: JSON.stringify(requestBody),
         signal: controller.signal
       });
@@ -576,6 +612,27 @@ async function invokeGeminiJson(
   return parsedRawJson;
 }
 
+async function invokeGeminiJsonWithFallback(
+  apiKeyOverride: string | undefined,
+  multimodalParts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }>,
+  userPrompt: string,
+  logs: string[],
+  timeoutMs = 45000
+): Promise<any> {
+  const { primaryKey, fallbackEnvKey } = resolveGeminiKeyCandidates(apiKeyOverride);
+  try {
+    return await invokeGeminiJson(primaryKey, multimodalParts, userPrompt, logs, timeoutMs);
+  } catch (err: any) {
+    const isAuthErr = /Authentication Failed \(HTTP (?:401|403)/i.test(err?.message || '');
+    if (isAuthErr && fallbackEnvKey) {
+      clearStaleCustomGeminiKey();
+      logs.push('Custom browser API key returned 401/403; cleared stale key and retrying with Vercel environment key.');
+      return invokeGeminiJson(fallbackEnvKey, multimodalParts, userPrompt, logs, timeoutMs);
+    }
+    throw err;
+  }
+}
+
 /**
  * Executes pure AI multimodal extraction via Gemini API.
  * Never silently fails: throws explicit errors on missing key, non-200 HTTP responses, or invalid JSON.
@@ -590,7 +647,7 @@ export async function parseDocumentsToJSON(
   const filterResults: PreFilterResult[] = [];
   const warnings: string[] = [];
 
-  const apiKey = resolveGeminiApiKey(apiKeyOverride);
+  resolveGeminiKeyCandidates(apiKeyOverride);
   const { multimodalParts, refInjectionBlock } = await prepareMultimodalPayload(files, logs, filterResults, onProgress);
 
   onProgress?.({
@@ -608,7 +665,7 @@ export async function parseDocumentsToJSON(
 
   const userPrompt = `${modeInstruction}${refInjectionBlock}\n\nReturn strict JSON adhering to the ExtractedShipmentJSON schema with all fields populated strictly as stated in the documents. If a field is not found in the documents, return "" for string or 0 for number.`;
 
-  const parsedRawJson = await invokeGeminiJson(apiKey, multimodalParts, userPrompt, logs, 45000);
+  const parsedRawJson = await invokeGeminiJsonWithFallback(apiKeyOverride, multimodalParts, userPrompt, logs, 45000);
 
   // Step 3: Normalize and validate JSON against universal truth schema
   const cleanShipment = normalizeExtractedJSON(parsedRawJson, mode, files.map(f => f.name));
@@ -672,7 +729,7 @@ export async function parseMultiInvoiceDocuments(
   const filterResults: PreFilterResult[] = [];
   const warnings: string[] = [];
 
-  const apiKey = resolveGeminiApiKey(apiKeyOverride);
+  resolveGeminiKeyCandidates(apiKeyOverride);
   const { multimodalParts, refInjectionBlock } = await prepareMultimodalPayload(files, logs, filterResults, onProgress);
   const detectedSpreadsheetInvoices = scanSpreadsheetInvoices(filterResults);
 
@@ -716,7 +773,7 @@ CRITICAL ISOLATION RULES:
 Return strict JSON matching { "invoices": ExtractedShipmentJSON[] }.
 `;
 
-  const parsedRaw = await invokeGeminiJson(apiKey, multimodalParts, multiInvoicePrompt, logs, 60000);
+  const parsedRaw = await invokeGeminiJsonWithFallback(apiKeyOverride, multimodalParts, multiInvoicePrompt, logs, 60000);
 
   onProgress?.({
     stage: 'consolidating',

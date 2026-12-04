@@ -22,6 +22,7 @@ import {
   Info,
   FolderOpen
 } from 'lucide-react';
+import { AccountMenuButton } from './AccountMenuButton.tsx';
 import type {
   CFSLedgerEntry,
   ExtractedShipmentJSON,
@@ -1530,6 +1531,8 @@ export function WarehouseInventoryHub({
               <Plus className="w-3.5 h-3.5" />
               <span>Inward</span>
             </button>
+
+            <AccountMenuButton />
           </div>
         </div>
 

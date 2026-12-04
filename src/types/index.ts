@@ -995,6 +995,7 @@ export interface VaultDocumentRecord {
   compressedSize: number;
   compressionType: 'gzip' | 'none';
   source: 'UPLOADED' | 'GENERATED';
+  uploadedBy?: string;
   storagePath?: string;
   cloudSyncedAt?: string;
   createdAt: string;

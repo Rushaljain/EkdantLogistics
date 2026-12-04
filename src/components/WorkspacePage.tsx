@@ -30,6 +30,7 @@ import { DgDocumentCanvas } from './DgDocumentCanvas.tsx';
 import { BlDocumentCanvas } from './BlDocumentCanvas.tsx';
 import { ContainerBayWorkspace } from './ContainerBayWorkspace.tsx';
 import { DateInput } from './DateInput.tsx';
+import { AccountMenuButton } from './AccountMenuButton.tsx';
 import { normalizeShippingMarksWithPalletRanges } from '../utils/manifestKeywordReference.ts';
 import {
   syncStage2FieldsToLedger,
@@ -654,6 +655,8 @@ export function WorkspacePage({
           >
             <RotateCcw className={`w-3.5 h-3.5 ${isPurging ? 'animate-spin' : ''}`} />
           </button>
+
+          <AccountMenuButton />
         </div>
       </header>
 

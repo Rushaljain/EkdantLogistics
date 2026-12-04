@@ -33,6 +33,7 @@ import {
   cleanTechnicalName
 } from './manifestKeywordReference.ts';
 import { supabase, isSupabaseConfigured } from './supabaseClient.ts';
+import { getCurrentOperatorName, recordUserActivity } from './authStore.ts';
 
 /**
  * Preserves exact decimal weight precision with 0.00 kg drift
@@ -1213,6 +1214,7 @@ export function deleteCFSEntry(id: string, reason?: string): void {
   // 3. Save active ledger
   saveCFSLedgerEntries(updatedRemaining);
   deleteEntryFromCloud(id);
+  recordUserActivity('Deleted Inward', `${entryToDelete.customInvoiceNo || id}`);
 }
 
 /**
@@ -3194,13 +3196,17 @@ export function savePersistedMovementLogs(records: InventoryMovementRecord[]): v
 export function recordMovementLog(record: Omit<InventoryMovementRecord, 'id' | 'createdAt'>): InventoryMovementRecord {
   const newRecord: InventoryMovementRecord = {
     ...record,
-    operator: record.operator || 'Logistics Operator',
+    operator: record.operator || getCurrentOperatorName(),
     id: `mov_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     createdAt: new Date().toISOString()
   };
   const existing = getPersistedMovementLogs();
   savePersistedMovementLogs([newRecord, ...existing]);
   syncMovementLogToCloud(newRecord);
+  recordUserActivity(
+    newRecord.direction === 'STOCK_OUT' ? 'Dispatch' : 'Stock-In',
+    `${newRecord.customInvoiceNo || 'Entry'} • ${newRecord.pallets || 0} Plts / ${newRecord.batteries || 0}u`
+  );
   return newRecord;
 }
 

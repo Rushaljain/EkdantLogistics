@@ -4,7 +4,12 @@
 
 import JSZip from 'jszip';
 import type { FormatDocumentType, FormatFieldDefinition, FormatSchemaJSON } from '../types/index.ts';
-import { fileToBase64 } from './documentParser.ts';
+import {
+  buildGeminiRequestConfig,
+  clearStaleCustomGeminiKey,
+  fileToBase64,
+  resolveGeminiKeyCandidates
+} from './documentParser.ts';
 import { preFilterWorkbook } from './spreadsheetPreFilter.ts';
 import { getStandardDgFormats } from './dgTemplates.ts';
 
@@ -241,15 +246,7 @@ export async function parseTargetFormat(
   apiKeyOverride?: string,
   onProgress?: (progress: ParseFormatProgress) => void
 ): Promise<FormatSchemaJSON> {
-  const globalProc = (globalThis as unknown as { process?: { env?: Record<string, string> } }).process;
-  const envKey = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY) ||
-                 globalProc?.env?.VITE_GEMINI_API_KEY ||
-                 '';
-  const apiKey = (apiKeyOverride || envKey).trim();
-
-  if (!apiKey) {
-    throw new Error('Missing Gemini API Key. Please configure VITE_GEMINI_API_KEY or enter your key in the header.');
-  }
+  const { primaryKey, fallbackEnvKey } = resolveGeminiKeyCandidates(apiKeyOverride);
 
   onProgress?.({
     stage: 'reading',
@@ -320,51 +317,62 @@ Strictly ensure NO sample or draft shipment values are stored in the schema.
   let lastError: Error | null = null;
   let rawJson: any = null;
 
-  const requestHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'x-goog-api-key': apiKey
-  };
-  if (apiKey.startsWith('ya29.')) {
-    requestHeaders['Authorization'] = `Bearer ${apiKey}`;
-  }
+  const tryParseFormatWithKey = async (keyToUse: string): Promise<{ json: any; authFailed: boolean; error: Error | null }> => {
+    let attemptError: Error | null = null;
+    for (const model of models) {
+      const { endpoint, headers } = buildGeminiRequestConfig(keyToUse, model);
 
-  for (const model of models) {
-    const endpoint = apiKey.startsWith('AIza')
-      ? `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
-      : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(requestBody)
+        });
 
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: requestHeaders,
-        body: JSON.stringify(requestBody)
-      });
-
-      if (!res.ok) {
-        const errText = await res.text();
-        if ((res.status === 404 || res.status === 503) && models.indexOf(model) < models.length - 1) {
-          console.warn(`Format parser: model ${model} returned HTTP ${res.status}, retrying next candidate...`);
-          lastError = new Error(`Format extraction failed on ${model}: ${errText}`);
-          continue;
+        if (!res.ok) {
+          const errText = await res.text();
+          if (res.status === 401 || res.status === 403) {
+            return {
+              json: null,
+              authFailed: true,
+              error: new Error(`Gemini Format Parser Authentication Failed (HTTP ${res.status} on ${model}): ${errText}`)
+            };
+          }
+          if ((res.status === 404 || res.status === 503) && models.indexOf(model) < models.length - 1) {
+            console.warn(`Format parser: model ${model} returned HTTP ${res.status}, retrying next candidate...`);
+            attemptError = new Error(`Format extraction failed on ${model}: ${errText}`);
+            continue;
+          }
+          throw new Error(`Gemini Format Parser Error (HTTP ${res.status} on ${model}): ${errText}`);
         }
-        throw new Error(`Gemini Format Parser Error (HTTP ${res.status} on ${model}): ${errText}`);
-      }
 
-      const data = await res.json();
-      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!rawText) {
-        throw new Error(`Gemini format extraction returned empty parts (model: ${model}).`);
-      }
+        const data = await res.json();
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!rawText) {
+          throw new Error(`Gemini format extraction returned empty parts (model: ${model}).`);
+        }
 
-      rawJson = JSON.parse(rawText);
-      lastError = null;
-      break;
-    } catch (err: any) {
-      lastError = err;
-      if (models.indexOf(model) === models.length - 1) {
-        break;
+        return { json: JSON.parse(rawText), authFailed: false, error: null };
+      } catch (err: any) {
+        attemptError = err;
+        if (models.indexOf(model) === models.length - 1) {
+          break;
+        }
       }
     }
+    return { json: null, authFailed: false, error: attemptError };
+  };
+
+  const firstAttempt = await tryParseFormatWithKey(primaryKey);
+  if (firstAttempt.json) {
+    rawJson = firstAttempt.json;
+  } else if (firstAttempt.authFailed && fallbackEnvKey) {
+    clearStaleCustomGeminiKey();
+    const fallbackAttempt = await tryParseFormatWithKey(fallbackEnvKey);
+    rawJson = fallbackAttempt.json;
+    lastError = fallbackAttempt.error;
+  } else {
+    lastError = firstAttempt.error;
   }
 
   if (!rawJson) {

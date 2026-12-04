@@ -10,6 +10,7 @@ import type {
   VaultDocumentRecord
 } from '../types/index.ts';
 import { isSupabaseConfigured, supabase } from './supabaseClient.ts';
+import { getCurrentOperatorName, recordUserActivity } from './authStore.ts';
 
 export const VAULT_INDEX_STORAGE_KEY = 'ekdant_document_vault_index_v1';
 const VAULT_DB_NAME = 'ekdant_document_vault_db_v1';
@@ -434,6 +435,7 @@ export async function saveDocumentToVault(params: SaveVaultDocParams): Promise<V
       compressedSize,
       compressionType,
       source: params.source || 'UPLOADED',
+      uploadedBy: getCurrentOperatorName(),
       storagePath,
       createdAt: nowIso,
       updatedAt: nowIso
@@ -458,6 +460,7 @@ export async function saveDocumentToVault(params: SaveVaultDocParams): Promise<V
 
   // Fire-and-forget cloud sync so UI responds immediately while multi-PC sync completes in background
   void syncVaultRecordToCloud(record, compressedBuffer);
+  recordUserActivity('Vault Doc Saved', `${record.invoiceNo || record.containerNo || 'Doc'} • ${record.fileName}`);
   return record;
 }
 
@@ -950,6 +953,7 @@ export async function deleteVaultDocument(id: string): Promise<void> {
   });
 
   if (target) {
+    recordUserActivity('Vault Doc Removed', `${target.invoiceNo || target.containerNo || 'Doc'} • ${target.fileName}`);
     await deleteVaultRecordFromCloud(target, nextIndex);
   }
 }

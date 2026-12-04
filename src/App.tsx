@@ -54,6 +54,13 @@ import { WarehouseInventoryHub } from './components/WarehouseInventoryHub.tsx';
 import { DocumentVaultPage } from './components/DocumentVaultPage.tsx';
 import { syncStage2FieldsToLedger, subscribeInventoryRealtime } from './utils/inventoryStore.ts';
 import { subscribeVaultRealtime } from './utils/documentVault.ts';
+import { sanitizeGeminiKey } from './utils/documentParser.ts';
+import {
+  getActiveAuthSession,
+  subscribeAccountsRealtime,
+  type AuthSession
+} from './utils/authStore.ts';
+import { LoginScreen } from './components/LoginScreen.tsx';
 
 interface ActiveWorkspaceDraft {
   shipmentJson: ExtractedShipmentJSON;
@@ -96,6 +103,7 @@ function loadInitialActivePage(hasDraft: boolean): PageId {
 }
 
 export function App(): React.JSX.Element {
+  const [authSession, setAuthSession] = useState<AuthSession | null>(() => getActiveAuthSession());
   const [initialDraft] = useState<ActiveWorkspaceDraft | null>(() => loadActiveWorkspaceDraft());
 
   // Navigation & Shell State - Default to Warehouse as primary page (restores active tab across refresh)
@@ -112,7 +120,7 @@ export function App(): React.JSX.Element {
   // API Key management
   const [showKeyModal, setShowKeyModal] = useState(false);
   const [customApiKey, setCustomApiKey] = useState<string>(() => {
-    return localStorage.getItem('ekdant_custom_gemini_key') || '';
+    return sanitizeGeminiKey(localStorage.getItem('ekdant_custom_gemini_key'));
   });
 
   // Core Shipment & Manifest State
@@ -167,13 +175,21 @@ export function App(): React.JSX.Element {
     }
   }, [activePage]);
 
-  // Keep Warehouse Inventory & Document Vault live-synced across concurrent PCs
+  // Keep Warehouse Inventory, Document Vault & User Accounts live-synced across concurrent PCs
   useEffect(() => {
     const stopInventoryRealtime = subscribeInventoryRealtime();
     const stopVaultRealtime = subscribeVaultRealtime();
+    const stopAccountsRealtime = subscribeAccountsRealtime();
+    const handleCustomKeyCleared = () => setCustomApiKey('');
+    const handleAuthUpdated = () => setAuthSession(getActiveAuthSession());
+    window.addEventListener('ekdant-custom-key-cleared', handleCustomKeyCleared);
+    window.addEventListener('ekdant-auth-updated', handleAuthUpdated);
     return () => {
+      window.removeEventListener('ekdant-custom-key-cleared', handleCustomKeyCleared);
+      window.removeEventListener('ekdant-auth-updated', handleAuthUpdated);
       stopInventoryRealtime();
       stopVaultRealtime();
+      stopAccountsRealtime();
     };
   }, []);
 
@@ -307,7 +323,8 @@ export function App(): React.JSX.Element {
   };
 
   const handleSaveApiKey = () => {
-    const trimmed = customApiKey.trim();
+    const trimmed = sanitizeGeminiKey(customApiKey);
+    setCustomApiKey(trimmed);
     if (trimmed) {
       localStorage.setItem('ekdant_custom_gemini_key', trimmed);
     } else {
@@ -526,6 +543,16 @@ export function App(): React.JSX.Element {
     setActivePage('formats');
   };
 
+  if (!authSession) {
+    return (
+      <LoginScreen
+        onAuthenticated={() => {
+          setAuthSession(getActiveAuthSession());
+        }}
+      />
+    );
+  }
+
   return (
     <div className="h-screen max-h-screen bg-app text-content-primary flex flex-col font-sans selection:bg-brand-primary selection:text-white overflow-hidden">
       {/* Primary Page Canvas (All pages keep state alive) */}
@@ -644,6 +671,12 @@ export function App(): React.JSX.Element {
             <p className="text-xs text-content-secondary leading-relaxed">
               Enter your Google AI Studio API key. If left blank, the application uses the environment API key configured in Vercel.
             </p>
+
+            {sanitizeGeminiKey(customApiKey) && (
+              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] leading-snug">
+                A custom browser key is currently overriding the Vercel key. Click <strong>Clear Custom Key</strong> below if your Vercel key was updated.
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <label className="block text-[11px] font-mono text-content-secondary">API Key</label>
