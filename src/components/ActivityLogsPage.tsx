@@ -59,6 +59,15 @@ function escapeCsvCell(val: unknown): string {
   return s;
 }
 
+const ROLE_BY_USERNAME = new Map<string, string>(
+  DEFAULT_USER_ACCOUNTS.map((u) => [u.displayName.toLowerCase(), u.role])
+);
+
+function getUserRoleTag(username?: string): string {
+  if (!username) return 'User';
+  return ROLE_BY_USERNAME.get(username.trim().toLowerCase()) || 'User';
+}
+
 export function ActivityLogsPage({ onNavigatePage }: ActivityLogsPageProps): React.JSX.Element {
   const [logs, setLogs] = useState<AppActivityLogRecord[]>(() => getAppActivityLogs());
   const [vaultDocCount, setVaultDocCount] = useState<number>(() => getVaultStorageStats().count);
@@ -329,7 +338,7 @@ export function ActivityLogsPage({ onNavigatePage }: ActivityLogsPageProps): Rea
             <option value="ALL">All Users</option>
             {userOptions.map((u) => (
               <option key={u} value={u}>
-                {u}
+                {u} ({getUserRoleTag(u)})
               </option>
             ))}
           </select>
@@ -397,13 +406,12 @@ export function ActivityLogsPage({ onNavigatePage }: ActivityLogsPageProps): Rea
                   <th className="py-2.5 px-3.5 text-left whitespace-nowrap">Category</th>
                   <th className="py-2.5 px-3.5 text-left whitespace-nowrap">Action &amp; Summary</th>
                   <th className="py-2.5 px-3.5 text-left whitespace-nowrap">Invoice / Container / Customer</th>
-                  <th className="py-2.5 px-3.5 text-left">Recorded Items &amp; Details</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-divider/70">
                 {filteredLogs.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-12 px-4 text-center text-content-muted">
+                    <td colSpan={5} className="py-12 px-4 text-center text-content-muted">
                       No activity logs match the active filters.
                     </td>
                   </tr>
@@ -411,7 +419,6 @@ export function ActivityLogsPage({ onNavigatePage }: ActivityLogsPageProps): Rea
                   filteredLogs.map((log) => {
                     const ts = formatFullTimestamp(log.timestamp);
                     const badge = CATEGORY_BADGE_MAP[log.category] || CATEGORY_BADGE_MAP.SYSTEM;
-                    const detailEntries = log.details ? Object.entries(log.details) : [];
                     return (
                       <tr key={log.id} className="hover:bg-surface-secondary/50 transition-colors align-top">
                         <td className="py-2.5 px-3.5 whitespace-nowrap font-mono text-[11px]">
@@ -424,6 +431,9 @@ export function ActivityLogsPage({ onNavigatePage }: ActivityLogsPageProps): Rea
                               {log.username.slice(0, 1).toUpperCase()}
                             </span>
                             <span>{log.username}</span>
+                            <span className="text-[9px] font-mono uppercase px-1.5 py-0.2 rounded bg-surface border border-divider text-content-secondary">
+                              {getUserRoleTag(log.username)}
+                            </span>
                           </span>
                         </td>
                         <td className="py-2.5 px-3.5 whitespace-nowrap">
@@ -454,22 +464,6 @@ export function ActivityLogsPage({ onNavigatePage }: ActivityLogsPageProps): Rea
                             </div>
                           )}
                           {!log.invoiceNo && !log.containerNo && !log.customer && (
-                            <span className="text-content-muted">—</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3.5">
-                          {detailEntries.length > 0 ? (
-                            <div className="flex flex-wrap gap-1 max-w-sm">
-                              {detailEntries.map(([k, v]) => (
-                                <span
-                                  key={k}
-                                  className="px-1.5 py-0.5 rounded bg-surface-secondary border border-divider/80 text-[10px] font-mono text-content-secondary"
-                                >
-                                  <strong className="text-content-primary">{k}:</strong> {String(v)}
-                                </span>
-                              ))}
-                            </div>
-                          ) : (
                             <span className="text-content-muted">—</span>
                           )}
                         </td>

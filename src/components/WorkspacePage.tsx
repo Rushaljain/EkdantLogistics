@@ -206,7 +206,8 @@ export function WorkspacePage({
         fileOrBlob: blob,
         fileName: `${docType}_Manifest_${safeInv}.html`,
         mimeType: 'text/html',
-        source: 'GENERATED'
+        source: 'GENERATED',
+        suppressActivityLog: true
       });
     } catch (err) {
       console.warn('[WorkspacePage] Failed to archive doc to Vault:', err);

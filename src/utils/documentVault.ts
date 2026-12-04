@@ -320,6 +320,7 @@ export interface SaveVaultDocParams {
   fileName: string;
   mimeType?: string;
   source?: 'UPLOADED' | 'GENERATED';
+  suppressActivityLog?: boolean;
 }
 
 async function computeContentBlobId(buffer: ArrayBuffer, fallbackId: string): Promise<string> {
@@ -461,22 +462,24 @@ export async function saveDocumentToVault(params: SaveVaultDocParams): Promise<V
 
   // Fire-and-forget cloud sync so UI responds immediately while multi-PC sync completes in background
   void syncVaultRecordToCloud(record, compressedBuffer);
-  recordUserActivity('Vault Doc Saved', `${record.invoiceNo || record.containerNo || 'Doc'} • ${record.fileName}`);
-  logAppActivity({
-    category: 'VAULT',
-    action: record.source === 'GENERATED' ? 'Vault Document Generated' : 'Vault Document Uploaded',
-    summary: `${record.source === 'GENERATED' ? 'Archived generated' : 'Uploaded'} ${record.slot} document "${record.fileName}"`,
-    invoiceNo: record.invoiceNo,
-    containerNo: record.containerNo,
-    customer: record.customer,
-    details: {
-      slot: record.slot,
-      scope: record.scope,
-      fileName: record.fileName,
-      originalSize: record.originalSize,
-      compressedSize: record.compressedSize
-    }
-  });
+  if (!params.suppressActivityLog) {
+    recordUserActivity('Vault Doc Saved', `${record.invoiceNo || record.containerNo || 'Doc'} • ${record.fileName}`);
+    logAppActivity({
+      category: 'VAULT',
+      action: record.source === 'GENERATED' ? 'Vault Document Generated' : 'Vault Document Uploaded',
+      summary: `${record.source === 'GENERATED' ? 'Archived generated' : 'Uploaded'} ${record.slot} document "${record.fileName}"`,
+      invoiceNo: record.invoiceNo,
+      containerNo: record.containerNo,
+      customer: record.customer,
+      details: {
+        slot: record.slot,
+        scope: record.scope,
+        fileName: record.fileName,
+        originalSize: record.originalSize,
+        compressedSize: record.compressedSize
+      }
+    });
+  }
   return record;
 }
 
@@ -1254,7 +1257,8 @@ export async function archiveInwardFilesToVault(
         fileOrBlob: invoiceFile,
         fileName: invoiceFile.name,
         mimeType: invoiceFile.type,
-        source: 'UPLOADED'
+        source: 'UPLOADED',
+        suppressActivityLog: true
       })
     );
   }
@@ -1269,7 +1273,8 @@ export async function archiveInwardFilesToVault(
         fileOrBlob: packingListFile,
         fileName: packingListFile.name,
         mimeType: packingListFile.type,
-        source: 'UPLOADED'
+        source: 'UPLOADED',
+        suppressActivityLog: true
       })
     );
   }

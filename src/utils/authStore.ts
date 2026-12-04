@@ -43,11 +43,11 @@ export const DEFAULT_USER_ACCOUNTS: ReadonlyArray<{
   role: string;
   defaultPassword: string;
 }> = [
-  { id: 'prashant', username: 'Prashant', displayName: 'Prashant', role: 'Operations', defaultPassword: 'password' },
-  { id: 'deepali', username: 'Deepali', displayName: 'Deepali', role: 'Operations', defaultPassword: 'password' },
-  { id: 'sanskruti', username: 'Sanskruti', displayName: 'Sanskruti', role: 'Operations', defaultPassword: 'password' },
-  { id: 'vinod', username: 'Vinod', displayName: 'Vinod', role: 'Operations', defaultPassword: 'password' },
-  { id: 'rushal', username: 'Rushal', displayName: 'Rushal', role: 'Admin', defaultPassword: 'Ekdant@123' }
+  { id: 'prashant', username: 'Prashant', displayName: 'Prashant', role: 'Admin', defaultPassword: 'password' },
+  { id: 'deepali', username: 'Deepali', displayName: 'Deepali', role: 'User', defaultPassword: 'password' },
+  { id: 'sanskruti', username: 'Sanskruti', displayName: 'Sanskruti', role: 'User', defaultPassword: 'password' },
+  { id: 'vinod', username: 'Vinod', displayName: 'Vinod', role: 'User', defaultPassword: 'password' },
+  { id: 'rushal', username: 'Rushal', displayName: 'Rushal', role: 'IT', defaultPassword: 'Ekdant@123' }
 ];
 
 function createDefaultAccountsList(): StoredUserAccount[] {

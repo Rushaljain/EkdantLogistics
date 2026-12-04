@@ -1781,6 +1781,9 @@ export function confirmStuffingDispatch(
   const selectedSet = new Set(selectedPalletIds);
   const affectedEntries: CFSLedgerEntry[] = [];
   let totalStuffedCount = 0;
+  let totalStuffedBatteriesCount = 0;
+  const dispatchedInvoicesList: string[] = [];
+  const dispatchedCustomersList: string[] = [];
 
   const today = formatToDDMMYYYY(new Date());
 
@@ -1873,6 +1876,14 @@ export function confirmStuffingDispatch(
     });
 
     if (newlyStuffedPallets > 0 || newlyStuffedBatteries > 0) {
+      totalStuffedBatteriesCount += newlyStuffedBatteries;
+      if (entry.customInvoiceNo && !dispatchedInvoicesList.includes(entry.customInvoiceNo)) {
+        dispatchedInvoicesList.push(entry.customInvoiceNo);
+      }
+      if (entry.customer && !dispatchedCustomersList.includes(entry.customer)) {
+        dispatchedCustomersList.push(entry.customer);
+      }
+
       const grossKg = toExactWeight(
         updatedPallets
           .filter((p) => p.status === 'STUFFED_DISPATCHED' && p.containerNo === dispatchDetails.containerNo)
@@ -1907,7 +1918,7 @@ export function confirmStuffingDispatch(
           }
           return updated.balancePallets === 0 ? 'Full Dispatch (Stock-Out)' : 'PARTIAL / BALANCE IN CFS';
         })()
-      });
+      }, { suppressAppActivity: true });
     }
 
     affectedEntries.push(updated);
@@ -1969,6 +1980,13 @@ export function confirmStuffingDispatch(
 
   saveCFSLedgerEntries(updatedEntries);
   affectedEntries.forEach((e) => syncEntryToCloud(e));
+  logConsolidatedDispatchActivity(
+    dispatchedInvoicesList,
+    dispatchedCustomersList,
+    totalStuffedCount,
+    totalStuffedBatteriesCount,
+    dispatchDetails
+  );
   return { updatedEntries: affectedEntries, stuffedCount: totalStuffedCount };
 }
 
@@ -2442,6 +2460,9 @@ export function executeWorkspaceDispatch(
 
   const affectedEntries: CFSLedgerEntry[] = [];
   let totalStuffedCount = 0;
+  let totalStuffedBatteriesCount = 0;
+  const dispatchedInvoicesList: string[] = [];
+  const dispatchedCustomersList: string[] = [];
 
   const updatedEntries = existing.map((entry) => {
     const isTargetLedger = targetLedgerIdSet.has(entry.id);
@@ -2584,7 +2605,14 @@ export function executeWorkspaceDispatch(
         remainingBalancePallets: updated.balancePallets,
         remainingBalanceBatteries: updated.balanceBatteries,
         remarks: dispatchRemarks
-      });
+      }, { suppressAppActivity: true });
+      totalStuffedBatteriesCount += newlyStuffedBatteries;
+      if (entry.customInvoiceNo && !dispatchedInvoicesList.includes(entry.customInvoiceNo)) {
+        dispatchedInvoicesList.push(entry.customInvoiceNo);
+      }
+      if (entry.customer && !dispatchedCustomersList.includes(entry.customer)) {
+        dispatchedCustomersList.push(entry.customer);
+      }
     }
 
     affectedEntries.push(updated);
@@ -2646,6 +2674,13 @@ export function executeWorkspaceDispatch(
 
   saveCFSLedgerEntries(updatedEntries);
   affectedEntries.forEach((e) => syncEntryToCloud(e));
+  logConsolidatedDispatchActivity(
+    dispatchedInvoicesList,
+    dispatchedCustomersList,
+    totalStuffedCount,
+    totalStuffedBatteriesCount,
+    dispatchDetails
+  );
   return { updatedEntries: affectedEntries, stuffedCount: totalStuffedCount };
 }
 
@@ -3262,7 +3297,37 @@ export function savePersistedMovementLogs(records: InventoryMovementRecord[]): v
   }
 }
 
-export function recordMovementLog(record: Omit<InventoryMovementRecord, 'id' | 'createdAt'>): InventoryMovementRecord {
+function logConsolidatedDispatchActivity(
+  dispatchedInvoices: string[],
+  dispatchedCustomers: string[],
+  stuffedPallets: number,
+  stuffedUnits: number,
+  dispatchDetails: { containerNo: string; sealNo: string; shippingBillNo?: string; vehicleNo?: string }
+): void {
+  if (stuffedPallets <= 0 && stuffedUnits <= 0) return;
+  const invText = dispatchedInvoices.join(', ') || 'Shipment';
+  const countLabel = dispatchedInvoices.length > 1 ? ` across ${dispatchedInvoices.length} invoices` : '';
+  logAppActivity({
+    category: 'DISPATCH',
+    action: 'Dispatch (Stock-Out)',
+    summary: `Dispatched ${stuffedPallets} Plts (${stuffedUnits} units)${countLabel} into Container ${dispatchDetails.containerNo}`,
+    invoiceNo: invText,
+    containerNo: dispatchDetails.containerNo,
+    customer: dispatchedCustomers.join(', ') || undefined,
+    details: {
+      pallets: stuffedPallets,
+      batteries: stuffedUnits,
+      sealNo: dispatchDetails.sealNo,
+      shippingBillNo: dispatchDetails.shippingBillNo,
+      vehicleNo: dispatchDetails.vehicleNo
+    }
+  });
+}
+
+export function recordMovementLog(
+  record: Omit<InventoryMovementRecord, 'id' | 'createdAt'>,
+  options?: { suppressAppActivity?: boolean; customAction?: string; customSummary?: string }
+): InventoryMovementRecord {
   const newRecord: InventoryMovementRecord = {
     ...record,
     operator: record.operator || getCurrentOperatorName(),
@@ -3276,26 +3341,32 @@ export function recordMovementLog(record: Omit<InventoryMovementRecord, 'id' | '
     newRecord.direction === 'STOCK_OUT' ? 'Dispatch' : 'Stock-In',
     `${newRecord.customInvoiceNo || 'Entry'} • ${newRecord.pallets || 0} Plts / ${newRecord.batteries || 0}u`
   );
-  logAppActivity({
-    category: newRecord.direction === 'STOCK_OUT' ? 'DISPATCH' : 'WAREHOUSE',
-    action: newRecord.direction === 'STOCK_OUT' ? 'Dispatch (Stock-Out)' : 'Stock-In Recorded',
-    summary: `${newRecord.direction === 'STOCK_OUT' ? 'Dispatched' : 'Received'} ${newRecord.pallets || 0} Plts (${newRecord.batteries || 0} units) for ${newRecord.customInvoiceNo || 'Entry'}`,
-    invoiceNo: newRecord.customInvoiceNo,
-    containerNo: newRecord.containerNo,
-    customer: newRecord.customer,
-    details: {
-      status: newRecord.status,
-      pallets: newRecord.pallets,
-      batteries: newRecord.batteries,
-      grossWeightKg: newRecord.grossWeightKg,
-      sealNo: newRecord.sealNo,
-      shippingBillNo: newRecord.shippingBillNo,
-      vehicleNo: newRecord.vehicleNo,
-      remainingPallets: newRecord.remainingBalancePallets,
-      remainingUnits: newRecord.remainingBalanceBatteries,
-      remarks: newRecord.remarks
-    }
-  });
+  if (!options?.suppressAppActivity) {
+    logAppActivity({
+      category: newRecord.direction === 'STOCK_OUT' ? 'DISPATCH' : 'WAREHOUSE',
+      action:
+        options?.customAction ||
+        (newRecord.direction === 'STOCK_OUT' ? 'Dispatch (Stock-Out)' : 'Stock-In Recorded'),
+      summary:
+        options?.customSummary ||
+        `${newRecord.direction === 'STOCK_OUT' ? 'Dispatched' : 'Received'} ${newRecord.pallets || 0} Plts (${newRecord.batteries || 0} units) for ${newRecord.customInvoiceNo || 'Entry'}`,
+      invoiceNo: newRecord.customInvoiceNo,
+      containerNo: newRecord.containerNo,
+      customer: newRecord.customer,
+      details: {
+        status: newRecord.status,
+        pallets: newRecord.pallets,
+        batteries: newRecord.batteries,
+        grossWeightKg: newRecord.grossWeightKg,
+        sealNo: newRecord.sealNo,
+        shippingBillNo: newRecord.shippingBillNo,
+        vehicleNo: newRecord.vehicleNo,
+        remainingPallets: newRecord.remainingBalancePallets,
+        remainingUnits: newRecord.remainingBalanceBatteries,
+        remarks: newRecord.remarks
+      }
+    });
+  }
   return newRecord;
 }
 
@@ -4170,6 +4241,7 @@ export interface RecordManualInwardParams {
   remarks?: string;
   finalInvoiceUploaded?: boolean;
   finalInvoice?: FinalInvoiceSnapshot;
+  suppressActivityLog?: boolean;
 }
 
 export function getNextInwardRefNo(): string {
@@ -4595,7 +4667,7 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
         remainingBalancePallets: updatedPriorEntry.balancePallets || 0,
         remainingBalanceBatteries: updatedPriorEntry.balanceBatteries || 0,
         remarks: `Shortfill Allocated: +${totalUnitsAllocated} units${totalGrossAllocated > 0 ? ` (${totalGrossAllocated} kg)` : ''} received under Inv #${params.customInvoiceNo} to fulfill prior Shortfall`
-      });
+      }, { suppressAppActivity: true });
     });
   }
 
@@ -4726,6 +4798,17 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
     ? newEntry.truckReportingDate
     : today;
 
+  const mainAction = isEdit
+    ? (params.finalInvoiceUploaded && !existingEntry?.finalInvoiceUploaded
+        ? 'Final Invoice Reconciled'
+        : 'Inward Edited')
+    : 'Stock-In Recorded';
+  const mainSummary = isInwardPending
+    ? `${isEdit ? 'Updated' : 'Split intake for'} ${newEntry.customInvoiceNo}: ${actualRecBatteries}/${computedInvoicedBatteries} units landed (${pendingInwardBatteries} pending arrival)`
+    : isEdit && params.finalInvoiceUploaded && !existingEntry?.finalInvoiceUploaded
+    ? `Linked & reconciled Final Invoice for ${newEntry.customInvoiceNo} (${actualRecPallets} Plts, ${actualRecBatteries} units${totalShortfallBatteries > 0 ? `, ${totalShortfallBatteries} shortfall` : ''})`
+    : `${isEdit ? 'Updated inward' : 'Received'} ${actualRecPallets} Plts (${actualRecBatteries} units) for ${newEntry.customInvoiceNo}`;
+
   recordMovementLog({
     sourceLedgerId: newEntry.id,
     receivedDate: validReceivedDate,
@@ -4753,6 +4836,10 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
       : isInwardPending
       ? `Split Intake Gate-In (${actualRecBatteries} units landed, ${pendingInwardBatteries} pending arrival) • Truck: ${newEntry.vehicleNo || '—'}`
       : `Carting Inward Gate-In (${actualRecPallets} Plt, ${actualRecBatteries} Units) • Truck: ${newEntry.vehicleNo || '—'}`
+  }, {
+    suppressAppActivity: params.suppressActivityLog,
+    customAction: mainAction,
+    customSummary: mainSummary
   });
 
   // Also record distinct partial arrival batch logs if present on pallets
@@ -4790,7 +4877,7 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
           remainingBalancePallets: newEntry.balancePallets,
           remainingBalanceBatteries: newEntry.balanceBatteries,
           remarks: `Partial Delivery Arrived: +${batch.units} units across ${batch.pallets} pallet(s) (PLT #${batch.pltNums.slice(0, 4).join(', #')}) on ${d}`
-        });
+        }, { suppressAppActivity: true });
       }
     });
   }
@@ -4811,7 +4898,7 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
       remainingBalancePallets: newEntry.balancePallets,
       remainingBalanceBatteries: newEntry.balanceBatteries,
       remarks: `Shortfill Supplied: Allocated ${targets} to fulfill prior shortfall`
-    });
+    }, { suppressAppActivity: true });
   }
 
   return newEntry;

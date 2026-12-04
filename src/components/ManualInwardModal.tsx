@@ -54,6 +54,7 @@ import {
   recordMovementLog
 } from '../utils/inventoryStore.ts';
 import { archiveInwardFilesToVault } from '../utils/documentVault.ts';
+import { logAppActivity } from '../utils/activityLogger.ts';
 import { parseDocumentsToJSON, parseMultiInvoiceDocuments } from '../utils/documentParser.ts';
 
 interface ManualInwardModalProps {
@@ -2073,15 +2074,48 @@ export function ManualInwardModal({
       const resolvedBatchId = inwardBatchId || generateRuntimeToken('inw_batch');
       const resolvedRefNo = inwardRefNo.trim() || getNextInwardRefNo();
       let lastSaved: CFSLedgerEntry | null = null;
+      const savedEntries: CFSLedgerEntry[] = [];
       const cartingFilesSnapshot = [...uploadedCartingFilesRef.current];
+      const isBatch = validatedParams.length > 1;
       validatedParams.forEach((p) => {
         lastSaved = recordManualInward({
           ...p,
           inwardBatchId: resolvedBatchId,
-          inwardRefNo: resolvedRefNo
+          inwardRefNo: resolvedRefNo,
+          suppressActivityLog: isBatch
         });
+        savedEntries.push(lastSaved);
         archiveUploadedFilesForEntry(lastSaved, cartingFilesSnapshot, false);
       });
+
+      if (isBatch && savedEntries.length > 1) {
+        const invList = savedEntries.map((e) => e.customInvoiceNo).filter(Boolean);
+        const custList = Array.from(new Set(savedEntries.map((e) => e.customer).filter(Boolean)));
+        const totalInvoicedUnits = savedEntries.reduce((s, e) => s + (e.invoicedBatteries || 0), 0);
+        const totalLandedUnits = savedEntries.reduce((s, e) => s + (e.actualReceivedBatteries || 0), 0);
+        const totalLandedPlts = savedEntries.reduce((s, e) => s + (e.actualReceivedPallets || 0), 0);
+        const totalPendingUnits = Math.max(0, totalInvoicedUnits - totalLandedUnits);
+        const vaultNote = cartingFilesSnapshot.length > 0 ? ` • ${cartingFilesSnapshot.length} file(s) archived to Vault` : '';
+        const truckNote = savedEntries[0]?.vehicleNo ? ` • Truck: ${savedEntries[0].vehicleNo}` : '';
+
+        logAppActivity({
+          category: 'WAREHOUSE',
+          action: 'Batch Stock-In Recorded',
+          summary:
+            totalPendingUnits > 0
+              ? `${resolvedRefNo}: ${savedEntries.length} invoices (${invList.join(', ')}) — ${totalLandedUnits}/${totalInvoicedUnits} units landed (${totalPendingUnits} pending)${truckNote}${vaultNote}`
+              : `${resolvedRefNo}: ${savedEntries.length} invoices (${invList.join(', ')}) — ${totalLandedPlts} Plts (${totalLandedUnits} units) received${truckNote}${vaultNote}`,
+          invoiceNo: invList.join(', '),
+          customer: custList.join(', '),
+          details: {
+            refNo: resolvedRefNo,
+            invoicesCount: savedEntries.length,
+            landedPallets: totalLandedPlts,
+            landedUnits: totalLandedUnits,
+            pendingUnits: totalPendingUnits
+          }
+        });
+      }
       resetForm();
       if (lastSaved) onSuccess(lastSaved);
       onClose();
