@@ -18,6 +18,7 @@ import {
 } from '../utils/authStore.ts';
 import { getPersistedMovementLogs } from '../utils/inventoryStore.ts';
 import { getVaultIndex } from '../utils/documentVault.ts';
+import { getAppActivityLogs } from '../utils/activityLogger.ts';
 
 interface CombinedActivityItem {
   id: string;
@@ -44,6 +45,7 @@ export function AccountMenuButton(): React.JSX.Element | null {
   const [isOpen, setIsOpen] = useState(false);
   const [movementsSnapshot, setMovementsSnapshot] = useState(() => getPersistedMovementLogs());
   const [vaultSnapshot, setVaultSnapshot] = useState(() => getVaultIndex());
+  const [globalLogsSnapshot, setGlobalLogsSnapshot] = useState(() => getAppActivityLogs());
 
   // Change Password inline section
   const [showChangePassword, setShowChangePassword] = useState(false);
@@ -62,14 +64,17 @@ export function AccountMenuButton(): React.JSX.Element | null {
       setAccount(getActiveUserAccount());
       setMovementsSnapshot(getPersistedMovementLogs());
       setVaultSnapshot(getVaultIndex());
+      setGlobalLogsSnapshot(getAppActivityLogs());
     };
     window.addEventListener('ekdant-auth-updated', syncState);
+    window.addEventListener('ekdant-activity-logs-updated', syncState);
     window.addEventListener('cfs_ledger_updated', syncState);
     window.addEventListener('ekdant-ledger-updated', syncState);
     window.addEventListener('ekdant-vault-updated', syncState);
     window.addEventListener('storage', syncState);
     return () => {
       window.removeEventListener('ekdant-auth-updated', syncState);
+      window.removeEventListener('ekdant-activity-logs-updated', syncState);
       window.removeEventListener('cfs_ledger_updated', syncState);
       window.removeEventListener('ekdant-ledger-updated', syncState);
       window.removeEventListener('ekdant-vault-updated', syncState);
@@ -117,9 +122,27 @@ export function AccountMenuButton(): React.JSX.Element | null {
     const dispatches = movements.filter((m) => m.direction === 'STOCK_OUT').length;
 
     const combined: CombinedActivityItem[] = [];
+    const seenKeys = new Set<string>();
+
+    globalLogsSnapshot
+      .filter((g) => g.userId === account.id || g.username.trim().toLowerCase() === opLower)
+      .slice(0, 12)
+      .forEach((g) => {
+        const ms = new Date(g.timestamp || 0).getTime();
+        seenKeys.add(`${g.action}|${g.timestamp.slice(0, 16)}`);
+        combined.push({
+          id: g.id,
+          timestampMs: Number.isNaN(ms) ? 0 : ms,
+          label: g.action,
+          detail: g.summary,
+          timeText: formatActivityTime(g.timestamp)
+        });
+      });
 
     (account.activities || []).forEach((act) => {
       const ms = new Date(act.timestamp || 0).getTime();
+      const key = `${act.action}|${(act.timestamp || '').slice(0, 16)}`;
+      if (seenKeys.has(key)) return;
       combined.push({
         id: act.id,
         timestampMs: Number.isNaN(ms) ? 0 : ms,
@@ -161,7 +184,7 @@ export function AccountMenuButton(): React.JSX.Element | null {
       },
       recentItems: combined.slice(0, 8)
     };
-  }, [account, movementsSnapshot, vaultSnapshot]);
+  }, [account, movementsSnapshot, vaultSnapshot, globalLogsSnapshot]);
 
   if (!account) return null;
 
@@ -249,11 +272,16 @@ export function AccountMenuButton(): React.JSX.Element | null {
                 <Activity className="w-3.5 h-3.5 text-brand-primary" />
                 <span>Account Activity</span>
               </span>
-              {account.lastLoginAt && (
-                <span className="text-[10px] text-content-muted font-mono">
-                  Login: {formatActivityTime(account.lastLoginAt)}
-                </span>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOpen(false);
+                  window.dispatchEvent(new CustomEvent('ekdant-navigate-page', { detail: 'activity' }));
+                }}
+                className="text-[10px] font-semibold text-brand-primary hover:underline cursor-pointer"
+              >
+                View All Logs →
+              </button>
             </div>
 
             <div className="grid grid-cols-3 gap-1.5 text-center">

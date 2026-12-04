@@ -33,6 +33,7 @@ import type {
 } from '../types/index.ts';
 import type { PageId } from './NavigationSidebar.tsx';
 import { AccountMenuButton } from './AccountMenuButton.tsx';
+import { logAppActivity } from '../utils/activityLogger.ts';
 import { getCFSLedgerEntries, getInvoiceCartingStatus } from '../utils/inventoryStore.ts';
 import {
   VAULT_DOC_SLOTS,
@@ -323,6 +324,15 @@ export function DocumentVaultPage({
     setErrorMsg(null);
     try {
       const { blob, fileName, mimeType } = await loadVaultDocumentBlob(rec.id);
+      logAppActivity({
+        category: 'VAULT',
+        action: autoPrint ? 'Vault Document Printed' : 'Vault Document Viewed',
+        summary: `${autoPrint ? 'Opened print preview for' : 'Viewed'} "${fileName}"`,
+        invoiceNo: rec.invoiceNo,
+        containerNo: rec.containerNo,
+        customer: rec.customer,
+        details: { slot: rec.slot, fileName }
+      });
       const lower = fileName.toLowerCase();
 
       if (mimeType.includes('pdf') || lower.endsWith('.pdf')) {
@@ -698,22 +708,10 @@ export function DocumentVaultPage({
                 <option value="inventory">Warehouse</option>
                 <option value="workspace">Dispatch Tool</option>
                 <option value="docs">Docs Vault</option>
+                <option value="activity">Activity Logs</option>
               </select>
               <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             </div>
-
-            <button
-              type="button"
-              onClick={() => onNavigatePage('docs')}
-              className="px-3 py-1.5 rounded-lg bg-brand-primary text-white text-xs font-semibold flex items-center space-x-1.5 shadow-2xs cursor-pointer"
-              title="8-Document Vault (All Invoices & Dispatch Docs)"
-            >
-              <FolderOpen className="w-3.5 h-3.5" />
-              <span>Docs</span>
-              <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-mono">
-                {storageStats.count}
-              </span>
-            </button>
           </div>
 
           <div className="flex items-center space-x-2 text-xs">

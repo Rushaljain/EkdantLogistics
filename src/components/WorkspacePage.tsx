@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   Boxes,
   FileText,
@@ -17,8 +17,7 @@ import {
   AlertTriangle,
   Save,
   Plus,
-  Trash2,
-  FolderOpen
+  Trash2
 } from 'lucide-react';
 import type {
   ExtractedShipmentJSON,
@@ -40,7 +39,7 @@ import {
   markLedgerDocumentCreated
 } from '../utils/inventoryStore.ts';
 import { generateManifestHtml } from '../utils/documentExporter.ts';
-import { getVaultStorageStats, saveDocumentToVault } from '../utils/documentVault.ts';
+import { saveDocumentToVault } from '../utils/documentVault.ts';
 import { InventoryStockSelector } from './InventoryStockSelector.tsx';
 
 export type WorkspaceTab = 'dg_manifest' | 'bl_manifest' | 'container_bay' | 'extracted_data' | 'export_center';
@@ -76,6 +75,7 @@ interface WorkspacePageProps {
   hasCustomKey: boolean;
   onOpenInventory?: () => void;
   onOpenDocs?: () => void;
+  onOpenActivityLogs?: () => void;
 
   // Export actions
   onPrintPdf: (docType: FormatDocumentType) => void;
@@ -114,6 +114,7 @@ export function WorkspacePage({
   hasCustomKey: _hasCustomKey,
   onOpenInventory,
   onOpenDocs,
+  onOpenActivityLogs,
   onPrintPdf,
   onDownloadDocx,
   onDownloadHtml,
@@ -182,14 +183,6 @@ export function WorkspacePage({
       vehicleNo: ''
     };
   });
-
-  const [vaultDocCount, setVaultDocCount] = useState<number>(() => getVaultStorageStats().count);
-
-  useEffect(() => {
-    const refreshVault = () => setVaultDocCount(getVaultStorageStats().count);
-    window.addEventListener('ekdant-vault-updated', refreshVault);
-    return () => window.removeEventListener('ekdant-vault-updated', refreshVault);
-  }, []);
 
   const archiveWorkspaceDoc = (docType: FormatDocumentType, targetShipment: ExtractedShipmentJSON = shipmentJson) => {
     try {
@@ -582,6 +575,8 @@ export function WorkspacePage({
                   onOpenInventory();
                 } else if (e.target.value === 'docs' && onOpenDocs) {
                   onOpenDocs();
+                } else if (e.target.value === 'activity' && onOpenActivityLogs) {
+                  onOpenActivityLogs();
                 }
               }}
               className="pl-3 pr-8 py-1.5 bg-surface border border-divider rounded-lg font-bold text-xs sm:text-sm text-content-primary focus:outline-none focus:border-brand-primary cursor-pointer appearance-none shadow-2xs hover:bg-surface-secondary transition-colors"
@@ -590,26 +585,10 @@ export function WorkspacePage({
               <option value="workspace">Dispatch Tool</option>
               <option value="inventory">Warehouse</option>
               <option value="docs">Docs Vault</option>
+              <option value="activity">Activity Logs</option>
             </select>
             <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
-
-          {onOpenDocs && (
-            <button
-              type="button"
-              onClick={onOpenDocs}
-              className="px-3 py-1.5 rounded-lg bg-surface border border-divider hover:border-brand-primary/50 hover:bg-surface-secondary text-content-primary text-xs font-semibold flex items-center space-x-1.5 shadow-2xs transition-colors cursor-pointer"
-              title="Open 8-Document Vault for all invoices & shipments"
-            >
-              <FolderOpen className="w-3.5 h-3.5 text-brand-primary" />
-              <span>Docs</span>
-              {vaultDocCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-brand-primary/10 text-brand-primary text-[10px] font-mono font-bold">
-                  {vaultDocCount}
-                </span>
-              )}
-            </button>
-          )}
         </div>
 
         {/* Right: Header Utilities */}

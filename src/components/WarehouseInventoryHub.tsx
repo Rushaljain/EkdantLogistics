@@ -19,8 +19,7 @@ import {
   Layers,
   FileSpreadsheet,
   Eye,
-  Info,
-  FolderOpen
+  Info
 } from 'lucide-react';
 import { AccountMenuButton } from './AccountMenuButton.tsx';
 import type {
@@ -67,13 +66,14 @@ import {
 } from '../utils/inventoryStore.ts';
 import { ManualInwardModal } from './ManualInwardModal.tsx';
 import { CompactInvoiceBlock } from './CompactInvoiceBlock.tsx';
-import { getVaultStorageStats, hydrateVaultFromSupabase } from '../utils/documentVault.ts';
+import { hydrateVaultFromSupabase } from '../utils/documentVault.ts';
 import { WAREHOUSE_UI_STATE_KEY } from '../utils/storageReset.ts';
 
 interface WarehouseInventoryHubProps {
   onLoadShipmentIntoWorkspace: (shipment: ExtractedShipmentJSON) => void;
   onNavigateToWorkspace: () => void;
   onOpenDocs?: () => void;
+  onOpenActivityLogs?: () => void;
   activeShipmentJson?: ExtractedShipmentJSON;
 }
 
@@ -216,12 +216,12 @@ export function WarehouseInventoryHub({
   onLoadShipmentIntoWorkspace,
   onNavigateToWorkspace,
   onOpenDocs,
+  onOpenActivityLogs,
   activeShipmentJson: _activeShipmentJson
 }: WarehouseInventoryHubProps): React.JSX.Element {
   const [entries, setEntries] = useState<CFSLedgerEntry[]>(() => getCFSLedgerEntries());
   const [initialUi] = useState<PersistedWarehouseUiState>(() => loadPersistedWarehouseUiState(entries));
   const [trashBinItems, setTrashBinItems] = useState<TrashBinItem[]>(() => getCFSTrashBinEntries());
-  const [vaultDocCount, setVaultDocCount] = useState<number>(() => getVaultStorageStats().count);
 
   const [activeSection, setActiveSection] = useState<HubSection>(() => initialUi.activeSection || 'inventory');
 
@@ -275,12 +275,6 @@ export function WarehouseInventoryHub({
     });
     if (emptied) setSelectedDispatchCustomer('');
   };
-
-  useEffect(() => {
-    const refreshVault = () => setVaultDocCount(getVaultStorageStats().count);
-    window.addEventListener('ekdant-vault-updated', refreshVault);
-    return () => window.removeEventListener('ekdant-vault-updated', refreshVault);
-  }, []);
 
   useEffect(() => {
     // Stale-While-Revalidate Cloud Hydration on mount
@@ -1479,6 +1473,8 @@ export function WarehouseInventoryHub({
                     onNavigateToWorkspace();
                   } else if (e.target.value === 'docs' && onOpenDocs) {
                     onOpenDocs();
+                  } else if (e.target.value === 'activity' && onOpenActivityLogs) {
+                    onOpenActivityLogs();
                   }
                 }}
                 className="pl-3 pr-8 py-1.5 bg-surface border border-divider rounded-lg font-bold text-xs sm:text-sm text-content-primary focus:outline-none focus:border-brand-primary cursor-pointer appearance-none shadow-2xs hover:bg-surface-secondary transition-colors"
@@ -1487,26 +1483,10 @@ export function WarehouseInventoryHub({
                 <option value="inventory">Warehouse</option>
                 <option value="workspace">Dispatch Tool</option>
                 <option value="docs">Docs Vault</option>
+                <option value="activity">Activity Logs</option>
               </select>
               <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             </div>
-
-            {onOpenDocs && (
-              <button
-                type="button"
-                onClick={onOpenDocs}
-                className="px-3 py-1.5 rounded-lg bg-surface border border-divider hover:border-brand-primary/50 hover:bg-surface-secondary text-content-primary text-xs font-semibold flex items-center space-x-1.5 shadow-2xs transition-colors cursor-pointer"
-                title="Open 8-Document Vault for all invoices & shipments"
-              >
-                <FolderOpen className="w-3.5 h-3.5 text-brand-primary" />
-                <span>Docs</span>
-                {vaultDocCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-brand-primary/10 text-brand-primary text-[10px] font-mono font-bold">
-                    {vaultDocCount}
-                  </span>
-                )}
-              </button>
-            )}
           </div>
 
           <div className="flex items-center space-x-2">

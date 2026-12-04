@@ -34,6 +34,7 @@ import {
 } from './manifestKeywordReference.ts';
 import { supabase, isSupabaseConfigured } from './supabaseClient.ts';
 import { getCurrentOperatorName, recordUserActivity } from './authStore.ts';
+import { logAppActivity } from './activityLogger.ts';
 
 /**
  * Preserves exact decimal weight precision with 0.00 kg drift
@@ -1215,6 +1216,18 @@ export function deleteCFSEntry(id: string, reason?: string): void {
   saveCFSLedgerEntries(updatedRemaining);
   deleteEntryFromCloud(id);
   recordUserActivity('Deleted Inward', `${entryToDelete.customInvoiceNo || id}`);
+  logAppActivity({
+    category: 'WAREHOUSE',
+    action: 'Deleted Inward (Recycle Bin)',
+    summary: `Moved invoice ${entryToDelete.customInvoiceNo || id} to Recycle Bin`,
+    invoiceNo: entryToDelete.customInvoiceNo,
+    customer: entryToDelete.customer,
+    details: {
+      pallets: entryToDelete.actualReceivedPallets || entryToDelete.invoicedPallets || 0,
+      units: entryToDelete.actualReceivedBatteries || entryToDelete.invoicedBatteries || 0,
+      reason: reason || 'Deleted from warehouse inventory'
+    }
+  });
 }
 
 /**
@@ -1244,6 +1257,13 @@ export function deleteCFSEntries(ids: string[], reason?: string): void {
   // 3. Save active ledger
   saveCFSLedgerEntries(updatedRemaining);
   ids.forEach((id) => deleteEntryFromCloud(id));
+  logAppActivity({
+    category: 'WAREHOUSE',
+    action: 'Batch Deleted Inwards',
+    summary: `Moved ${entriesToDelete.length} inward entry(ies) to Recycle Bin`,
+    invoiceNo: entriesToDelete.map((e) => e.customInvoiceNo).filter(Boolean).join(', '),
+    details: { count: entriesToDelete.length, reason: reason || 'Batch deleted from warehouse inventory' }
+  });
 }
 
 /**
@@ -1332,6 +1352,17 @@ export function restoreDeletedCFSEntry(id: string): CFSLedgerEntry | null {
   activeEntries.push(entryToRestore);
   saveCFSLedgerEntries(activeEntries);
   syncEntryToCloud(entryToRestore);
+  logAppActivity({
+    category: 'WAREHOUSE',
+    action: 'Restored From Recycle Bin',
+    summary: `Restored invoice ${entryToRestore.customInvoiceNo || id} back to active inventory`,
+    invoiceNo: entryToRestore.customInvoiceNo,
+    customer: entryToRestore.customer,
+    details: {
+      pallets: entryToRestore.actualReceivedPallets || entryToRestore.invoicedPallets || 0,
+      units: entryToRestore.actualReceivedBatteries || entryToRestore.invoicedBatteries || 0
+    }
+  });
 
   return entryToRestore;
 }
@@ -1341,14 +1372,29 @@ export function restoreDeletedCFSEntry(id: string): CFSLedgerEntry | null {
  */
 export function permanentlyDeleteCFSEntry(id: string): void {
   const trashItems = getCFSTrashBinEntries();
+  const target = trashItems.find((t) => t.id === id);
   saveCFSTrashBinEntries(trashItems.filter((t) => t.id !== id));
+  logAppActivity({
+    category: 'WAREHOUSE',
+    action: 'Permanently Deleted Inward',
+    summary: `Permanently removed ${target?.entry?.customInvoiceNo || id} from Recycle Bin`,
+    invoiceNo: target?.entry?.customInvoiceNo,
+    customer: target?.entry?.customer
+  });
 }
 
 /**
  * Clears all entries from the Recycle Bin
  */
 export function emptyCFSTrashBin(): void {
+  const count = getCFSTrashBinEntries().length;
   saveCFSTrashBinEntries([]);
+  logAppActivity({
+    category: 'WAREHOUSE',
+    action: 'Emptied Recycle Bin',
+    summary: `Permanently cleared ${count} item(s) from Recycle Bin`,
+    details: { clearedCount: count }
+  });
 }
 
 /**
@@ -1646,6 +1692,14 @@ export function confirmFullGateIn(entryId: string): CFSLedgerEntry | null {
   });
 
   addOrUpdateCFSEntry(updated);
+  logAppActivity({
+    category: 'WAREHOUSE',
+    action: 'Confirmed Full Gate-In',
+    summary: `Confirmed 100% gate-in for invoice ${updated.customInvoiceNo}`,
+    invoiceNo: updated.customInvoiceNo,
+    customer: updated.customer,
+    details: { pallets: updated.actualReceivedPallets, units: updated.actualReceivedBatteries }
+  });
   return updated;
 }
 
@@ -1691,6 +1745,14 @@ export function updatePalletReceivedQuantity(entryId: string, palletId: string, 
   });
 
   addOrUpdateCFSEntry(updated);
+  logAppActivity({
+    category: 'WAREHOUSE',
+    action: 'Updated Pallet Receipt Qty',
+    summary: `Updated received quantity for invoice ${updated.customInvoiceNo}`,
+    invoiceNo: updated.customInvoiceNo,
+    customer: updated.customer,
+    details: { pallets: updated.actualReceivedPallets, units: updated.actualReceivedBatteries }
+  });
   return updated;
 }
 
@@ -2743,7 +2805,14 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
   });
 
   const timestamp = formatToDDMMYYYY(new Date()).replace(/\./g, '-');
-  XLSX.writeFile(wb, `CFS_Unified_Master_Report_${targetMonth}_${timestamp}.xlsx`);
+  const fileName = `CFS_Unified_Master_Report_${targetMonth}_${timestamp}.xlsx`;
+  XLSX.writeFile(wb, fileName);
+  logAppActivity({
+    category: 'EXPORT',
+    action: 'Exported Master Report (.xlsx)',
+    summary: `Exported Unified Master CFS Report (${targetMonth})`,
+    details: { fileName, targetMonth, totalEntries: entries.length }
+  });
 }
 
 /**
@@ -3207,6 +3276,26 @@ export function recordMovementLog(record: Omit<InventoryMovementRecord, 'id' | '
     newRecord.direction === 'STOCK_OUT' ? 'Dispatch' : 'Stock-In',
     `${newRecord.customInvoiceNo || 'Entry'} • ${newRecord.pallets || 0} Plts / ${newRecord.batteries || 0}u`
   );
+  logAppActivity({
+    category: newRecord.direction === 'STOCK_OUT' ? 'DISPATCH' : 'WAREHOUSE',
+    action: newRecord.direction === 'STOCK_OUT' ? 'Dispatch (Stock-Out)' : 'Stock-In Recorded',
+    summary: `${newRecord.direction === 'STOCK_OUT' ? 'Dispatched' : 'Received'} ${newRecord.pallets || 0} Plts (${newRecord.batteries || 0} units) for ${newRecord.customInvoiceNo || 'Entry'}`,
+    invoiceNo: newRecord.customInvoiceNo,
+    containerNo: newRecord.containerNo,
+    customer: newRecord.customer,
+    details: {
+      status: newRecord.status,
+      pallets: newRecord.pallets,
+      batteries: newRecord.batteries,
+      grossWeightKg: newRecord.grossWeightKg,
+      sealNo: newRecord.sealNo,
+      shippingBillNo: newRecord.shippingBillNo,
+      vehicleNo: newRecord.vehicleNo,
+      remainingPallets: newRecord.remainingBalancePallets,
+      remainingUnits: newRecord.remainingBalanceBatteries,
+      remarks: newRecord.remarks
+    }
+  });
   return newRecord;
 }
 
@@ -3416,7 +3505,14 @@ export function exportCFSMovementLogsXlsx(records: InventoryMovementRecord[]): v
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Movement Logs');
   const today = formatToDDMMYYYY(new Date()).replace(/\./g, '-');
-  XLSX.writeFile(wb, `CFS_Inventory_Logs_${today}.xlsx`);
+  const fileName = `CFS_Inventory_Logs_${today}.xlsx`;
+  XLSX.writeFile(wb, fileName);
+  logAppActivity({
+    category: 'EXPORT',
+    action: 'Exported Inventory Logs (.xlsx)',
+    summary: `Downloaded CFS Inventory Movement Logs spreadsheet`,
+    details: { fileName, rows: records.length }
+  });
 }
 
 // =========================================================================
@@ -3953,6 +4049,15 @@ export function exportInventoryBackupJson(): void {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+  logAppActivity({
+    category: 'EXPORT',
+    action: 'Exported Backup JSON',
+    summary: 'Downloaded full Warehouse JSON backup',
+    details: {
+      ledgerEntries: data.ledgerEntries.length,
+      movementLogs: data.movementLogs.length
+    }
+  });
 }
 
 export async function importInventoryBackupJson(jsonString: string): Promise<{
@@ -3985,6 +4090,13 @@ export async function importInventoryBackupJson(jsonString: string): Promise<{
     if (Array.isArray(data.deletedLogIds)) {
       saveDeletedMovementLogIds(data.deletedLogIds);
     }
+
+    logAppActivity({
+      category: 'SYSTEM',
+      action: 'Imported Backup JSON',
+      summary: `Restored ${entriesCount} ledger entries and ${logsCount} movement logs from JSON backup`,
+      details: { entriesCount, logsCount }
+    });
 
     return { success: true, entriesCount, logsCount };
   } catch (err: any) {
@@ -6063,6 +6175,19 @@ export function restoreDispatchedRecord(
   if (remainingPersisted.length !== persistedLogs.length) {
     savePersistedMovementLogs(remainingPersisted);
   }
+
+  logAppActivity({
+    category: 'DISPATCH',
+    action: 'Undo Dispatch',
+    summary: `Restored ${effectiveRestoredPallets} Plts (${effectiveRestoredBatteries} units) for ${updatedEntry.customInvoiceNo} back to floor stock`,
+    invoiceNo: updatedEntry.customInvoiceNo,
+    customer: updatedEntry.customer,
+    details: {
+      restoredPallets: effectiveRestoredPallets,
+      restoredUnits: effectiveRestoredBatteries,
+      recombinedFloorUnits
+    }
+  });
 
   return {
     success: true,

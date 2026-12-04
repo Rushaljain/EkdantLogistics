@@ -3,6 +3,7 @@
 // optionally synchronized across PCs via Supabase (`cfs_user_accounts`).
 
 import { isSupabaseConfigured, supabase } from './supabaseClient.ts';
+import { logAppActivity } from './activityLogger.ts';
 
 export const USER_ACCOUNTS_STORAGE_KEY = 'ekdant_user_accounts_v1';
 export const AUTH_SESSION_STORAGE_KEY = 'ekdant_auth_session_v1';
@@ -45,7 +46,8 @@ export const DEFAULT_USER_ACCOUNTS: ReadonlyArray<{
   { id: 'prashant', username: 'Prashant', displayName: 'Prashant', role: 'Operations', defaultPassword: 'password' },
   { id: 'deepali', username: 'Deepali', displayName: 'Deepali', role: 'Operations', defaultPassword: 'password' },
   { id: 'sanskruti', username: 'Sanskruti', displayName: 'Sanskruti', role: 'Operations', defaultPassword: 'password' },
-  { id: 'vinod', username: 'Vinod', displayName: 'Vinod', role: 'Operations', defaultPassword: 'password' }
+  { id: 'vinod', username: 'Vinod', displayName: 'Vinod', role: 'Operations', defaultPassword: 'password' },
+  { id: 'rushal', username: 'Rushal', displayName: 'Rushal', role: 'Admin', defaultPassword: 'Ekdant@123' }
 ];
 
 function createDefaultAccountsList(): StoredUserAccount[] {
@@ -349,6 +351,14 @@ export async function authenticateUser(
   if (updated) {
     void syncAccountToCloud(updated);
   }
+  logAppActivity({
+    category: 'AUTH',
+    action: 'Signed In',
+    summary: `${matched.displayName} signed into workspace`,
+    userId: matched.id,
+    username: matched.displayName,
+    details: { role: matched.role }
+  });
   dispatchAuthUpdatedEvent();
   return { ok: true, session };
 }
@@ -388,6 +398,14 @@ export async function changeUserPassword(
   });
 
   const cloudSynced = updated ? await syncAccountToCloud(updated) : false;
+  logAppActivity({
+    category: 'AUTH',
+    action: 'Password Changed',
+    summary: `${target.displayName} updated account password`,
+    userId: target.id,
+    username: target.displayName,
+    details: { cloudSynced }
+  });
   return { ok: true, cloudSynced };
 }
 
@@ -398,6 +416,13 @@ export function signOutUser(): void {
     if (updated) {
       void syncAccountToCloud(updated);
     }
+    logAppActivity({
+      category: 'AUTH',
+      action: 'Signed Out',
+      summary: `${session.displayName} signed out`,
+      userId: session.userId,
+      username: session.displayName
+    });
   }
   if (typeof window !== 'undefined') {
     window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);

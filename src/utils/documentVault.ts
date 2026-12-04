@@ -11,6 +11,7 @@ import type {
 } from '../types/index.ts';
 import { isSupabaseConfigured, supabase } from './supabaseClient.ts';
 import { getCurrentOperatorName, recordUserActivity } from './authStore.ts';
+import { logAppActivity } from './activityLogger.ts';
 
 export const VAULT_INDEX_STORAGE_KEY = 'ekdant_document_vault_index_v1';
 const VAULT_DB_NAME = 'ekdant_document_vault_db_v1';
@@ -461,6 +462,21 @@ export async function saveDocumentToVault(params: SaveVaultDocParams): Promise<V
   // Fire-and-forget cloud sync so UI responds immediately while multi-PC sync completes in background
   void syncVaultRecordToCloud(record, compressedBuffer);
   recordUserActivity('Vault Doc Saved', `${record.invoiceNo || record.containerNo || 'Doc'} • ${record.fileName}`);
+  logAppActivity({
+    category: 'VAULT',
+    action: record.source === 'GENERATED' ? 'Vault Document Generated' : 'Vault Document Uploaded',
+    summary: `${record.source === 'GENERATED' ? 'Archived generated' : 'Uploaded'} ${record.slot} document "${record.fileName}"`,
+    invoiceNo: record.invoiceNo,
+    containerNo: record.containerNo,
+    customer: record.customer,
+    details: {
+      slot: record.slot,
+      scope: record.scope,
+      fileName: record.fileName,
+      originalSize: record.originalSize,
+      compressedSize: record.compressedSize
+    }
+  });
   return record;
 }
 
@@ -954,6 +970,15 @@ export async function deleteVaultDocument(id: string): Promise<void> {
 
   if (target) {
     recordUserActivity('Vault Doc Removed', `${target.invoiceNo || target.containerNo || 'Doc'} • ${target.fileName}`);
+    logAppActivity({
+      category: 'VAULT',
+      action: 'Vault Document Deleted',
+      summary: `Removed ${target.slot} document "${target.fileName}" from Vault`,
+      invoiceNo: target.invoiceNo,
+      containerNo: target.containerNo,
+      customer: target.customer,
+      details: { slot: target.slot, fileName: target.fileName }
+    });
     await deleteVaultRecordFromCloud(target, nextIndex);
   }
 }
@@ -1003,7 +1028,7 @@ export async function loadVaultDocumentBlob(id: string): Promise<{
 }
 
 export async function downloadVaultDocument(id: string): Promise<void> {
-  const { blob, fileName } = await loadVaultDocumentBlob(id);
+  const { blob, fileName, record } = await loadVaultDocumentBlob(id);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -1012,6 +1037,15 @@ export async function downloadVaultDocument(id: string): Promise<void> {
   a.click();
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  logAppActivity({
+    category: 'VAULT',
+    action: 'Vault Document Downloaded',
+    summary: `Downloaded "${fileName}" from Docs Vault`,
+    invoiceNo: record?.invoiceNo,
+    containerNo: record?.containerNo,
+    customer: record?.customer,
+    details: { slot: record?.slot, fileName }
+  });
 }
 
 export function buildSpreadsheetHtmlDocument(buffer: ArrayBuffer, title: string): string {

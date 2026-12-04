@@ -52,8 +52,10 @@ import { FilesPage } from './components/FilesPage.tsx';
 import { FormatAdderPage } from './components/FormatAdderPage.tsx';
 import { WarehouseInventoryHub } from './components/WarehouseInventoryHub.tsx';
 import { DocumentVaultPage } from './components/DocumentVaultPage.tsx';
+import { ActivityLogsPage } from './components/ActivityLogsPage.tsx';
 import { syncStage2FieldsToLedger, subscribeInventoryRealtime } from './utils/inventoryStore.ts';
 import { subscribeVaultRealtime } from './utils/documentVault.ts';
+import { logAppActivity, subscribeActivityLogsRealtime } from './utils/activityLogger.ts';
 import { sanitizeGeminiKey } from './utils/documentParser.ts';
 import {
   getActiveAuthSession,
@@ -93,7 +95,7 @@ function loadInitialActivePage(hasDraft: boolean): PageId {
     if (raw === 'workspace') {
       return hasDraft ? 'workspace' : 'inventory';
     }
-    if (raw === 'inventory' || raw === 'docs' || raw === 'files' || raw === 'formats') {
+    if (raw === 'inventory' || raw === 'docs' || raw === 'activity' || raw === 'files' || raw === 'formats') {
       return raw;
     }
   } catch {
@@ -175,21 +177,29 @@ export function App(): React.JSX.Element {
     }
   }, [activePage]);
 
-  // Keep Warehouse Inventory, Document Vault & User Accounts live-synced across concurrent PCs
+  // Keep Warehouse Inventory, Document Vault, Activity Logs & User Accounts live-synced across concurrent PCs
   useEffect(() => {
     const stopInventoryRealtime = subscribeInventoryRealtime();
     const stopVaultRealtime = subscribeVaultRealtime();
     const stopAccountsRealtime = subscribeAccountsRealtime();
+    const stopActivityRealtime = subscribeActivityLogsRealtime();
     const handleCustomKeyCleared = () => setCustomApiKey('');
     const handleAuthUpdated = () => setAuthSession(getActiveAuthSession());
+    const handleNavigateEvent = (ev: Event) => {
+      const target = (ev as CustomEvent<PageId>).detail;
+      if (target) setActivePage(target);
+    };
     window.addEventListener('ekdant-custom-key-cleared', handleCustomKeyCleared);
     window.addEventListener('ekdant-auth-updated', handleAuthUpdated);
+    window.addEventListener('ekdant-navigate-page', handleNavigateEvent);
     return () => {
       window.removeEventListener('ekdant-custom-key-cleared', handleCustomKeyCleared);
       window.removeEventListener('ekdant-auth-updated', handleAuthUpdated);
+      window.removeEventListener('ekdant-navigate-page', handleNavigateEvent);
       stopInventoryRealtime();
       stopVaultRealtime();
       stopAccountsRealtime();
+      stopActivityRealtime();
     };
   }, []);
 
@@ -234,6 +244,11 @@ export function App(): React.JSX.Element {
     try {
       await purgeAllWorkspaceStorage();
       resetSessionState('');
+      logAppActivity({
+        category: 'SYSTEM',
+        action: 'Workspace Reset',
+        summary: 'Purged browser workspace draft & session storage cleanly'
+      });
     } finally {
       setIsPurging(false);
     }
@@ -248,6 +263,15 @@ export function App(): React.JSX.Element {
       blCustomOverrides
     );
     setSavedWorkSessions(getSavedWorkSessions());
+    logAppActivity({
+      category: 'DISPATCH',
+      action: 'Saved Work Session',
+      summary: `Saved dispatch work session "${record.title}"`,
+      invoiceNo: shipmentJson.invoiceNumbers?.join(', '),
+      containerNo: shipmentJson.containerNumber,
+      customer: shipmentJson.consigneeName,
+      details: { pallets: shipmentJson.pallets?.length || 0, boxes: shipmentJson.totalBoxes || 0 }
+    });
     setSaveToastMessage(`Saved "${record.title}" to Files repository!`);
     setTimeout(() => {
       setSaveToastMessage(null);
@@ -327,8 +351,18 @@ export function App(): React.JSX.Element {
     setCustomApiKey(trimmed);
     if (trimmed) {
       localStorage.setItem('ekdant_custom_gemini_key', trimmed);
+      logAppActivity({
+        category: 'SYSTEM',
+        action: 'Custom API Key Updated',
+        summary: 'Updated browser custom Gemini API key'
+      });
     } else {
       localStorage.removeItem('ekdant_custom_gemini_key');
+      logAppActivity({
+        category: 'SYSTEM',
+        action: 'Custom API Key Cleared',
+        summary: 'Cleared browser custom Gemini API key (using Vercel env key)'
+      });
     }
     setShowKeyModal(false);
   };
@@ -349,6 +383,19 @@ export function App(): React.JSX.Element {
     setSelectedBlFormatId(DEFAULT_BL_FORMAT.formatId);
     setHasParsed(true);
     setActivePage('workspace');
+    logAppActivity({
+      category: 'DISPATCH',
+      action: 'Staged Stock to Dispatch Tool',
+      summary: `Loaded ${shipment.pallets?.length || 0} pallet(s) (${shipment.totalBoxes || 0} units) into Dispatch Tool`,
+      invoiceNo: shipment.invoiceNumbers?.join(', '),
+      containerNo: shipment.containerNumber,
+      customer: shipment.consigneeName,
+      details: {
+        pallets: shipment.pallets?.length || 0,
+        units: shipment.totalBoxes || 0,
+        grossWeightKg: shipment.grossWeightKg || 0
+      }
+    });
     setSaveToastMessage(`Loaded ${shipment.pallets?.length || 0} pallets from Warehouse into Dispatch Tool!`);
     setTimeout(() => {
       setSaveToastMessage(null);
@@ -492,18 +539,46 @@ export function App(): React.JSX.Element {
     const fields = docType === 'DG' ? mappedDgFields : mappedBlFields;
     const format = docType === 'DG' ? activeDgFormat : activeBlFormat;
     printManifestToPdf(shipmentJson, format, fields);
+    logAppActivity({
+      category: 'EXPORT',
+      action: `Printed ${docType} Manifest PDF`,
+      summary: `Opened PDF print view for ${docType} manifest`,
+      invoiceNo: shipmentJson.invoiceNumbers?.join(', '),
+      containerNo: shipmentJson.containerNumber,
+      customer: shipmentJson.consigneeName,
+      details: { docType, formatName: format.formatName }
+    });
   };
 
   const handleDownloadDocx = (docType: FormatDocumentType, overrideShipment?: ExtractedShipmentJSON) => {
+    const target = overrideShipment || shipmentJson;
     const fields = docType === 'DG' ? mappedDgFields : mappedBlFields;
     const format = docType === 'DG' ? activeDgFormat : activeBlFormat;
-    downloadManifestDocx(overrideShipment || shipmentJson, format, fields);
+    downloadManifestDocx(target, format, fields);
+    logAppActivity({
+      category: 'EXPORT',
+      action: `Downloaded ${docType} DOCX`,
+      summary: `Exported ${docType} manifest Word document`,
+      invoiceNo: target.invoiceNumbers?.join(', '),
+      containerNo: target.containerNumber,
+      customer: target.consigneeName,
+      details: { docType, formatName: format.formatName }
+    });
   };
 
   const handleDownloadHtml = (docType: FormatDocumentType) => {
     const fields = docType === 'DG' ? mappedDgFields : mappedBlFields;
     const format = docType === 'DG' ? activeDgFormat : activeBlFormat;
     downloadManifestHtml(shipmentJson, format, fields);
+    logAppActivity({
+      category: 'EXPORT',
+      action: `Downloaded ${docType} HTML`,
+      summary: `Exported ${docType} manifest HTML document`,
+      invoiceNo: shipmentJson.invoiceNumbers?.join(', '),
+      containerNo: shipmentJson.containerNumber,
+      customer: shipmentJson.consigneeName,
+      details: { docType, formatName: format.formatName }
+    });
   };
 
   const handleDownloadJson = (data: any, filename: string) => {
@@ -516,6 +591,14 @@ export function App(): React.JSX.Element {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+    logAppActivity({
+      category: 'EXPORT',
+      action: 'Downloaded JSON Data',
+      summary: `Exported shipment JSON "${filename}"`,
+      invoiceNo: shipmentJson.invoiceNumbers?.join(', '),
+      containerNo: shipmentJson.containerNumber,
+      details: { filename }
+    });
   };
 
   const handleDownloadZip = async () => {
@@ -529,6 +612,14 @@ export function App(): React.JSX.Element {
         mappedBlFields,
         { includePalletAnnex: true }
       );
+      logAppActivity({
+        category: 'EXPORT',
+        action: 'Downloaded Shipment ZIP',
+        summary: `Exported complete shipment ZIP package (DG + BL + Annex)`,
+        invoiceNo: shipmentJson.invoiceNumbers?.join(', '),
+        containerNo: shipmentJson.containerNumber,
+        customer: shipmentJson.consigneeName
+      });
     } catch (err) {
       console.error('ZIP package generation failed:', err);
     } finally {
@@ -587,6 +678,7 @@ export function App(): React.JSX.Element {
                 hasCustomKey={Boolean(customApiKey.trim())}
                 onOpenInventory={() => setActivePage('inventory')}
                 onOpenDocs={() => setActivePage('docs')}
+                onOpenActivityLogs={() => setActivePage('activity')}
                 onPrintPdf={handlePrintPdf}
                 onDownloadDocx={handleDownloadDocx}
                 onDownloadHtml={handleDownloadHtml}
@@ -602,12 +694,19 @@ export function App(): React.JSX.Element {
             onLoadShipmentIntoWorkspace={handleLoadShipmentFromWarehouse}
             onNavigateToWorkspace={() => setActivePage('workspace')}
             onOpenDocs={() => setActivePage('docs')}
+            onOpenActivityLogs={() => setActivePage('activity')}
             activeShipmentJson={shipmentJson}
           />
         )}
 
         {activePage === 'docs' && (
           <DocumentVaultPage
+            onNavigatePage={setActivePage}
+          />
+        )}
+
+        {activePage === 'activity' && (
+          <ActivityLogsPage
             onNavigatePage={setActivePage}
           />
         )}
