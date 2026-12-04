@@ -52,7 +52,8 @@ import { FilesPage } from './components/FilesPage.tsx';
 import { FormatAdderPage } from './components/FormatAdderPage.tsx';
 import { WarehouseInventoryHub } from './components/WarehouseInventoryHub.tsx';
 import { DocumentVaultPage } from './components/DocumentVaultPage.tsx';
-import { syncStage2FieldsToLedger } from './utils/inventoryStore.ts';
+import { syncStage2FieldsToLedger, subscribeInventoryRealtime } from './utils/inventoryStore.ts';
+import { subscribeVaultRealtime } from './utils/documentVault.ts';
 
 interface ActiveWorkspaceDraft {
   shipmentJson: ExtractedShipmentJSON;
@@ -165,6 +166,16 @@ export function App(): React.JSX.Element {
       // non-fatal
     }
   }, [activePage]);
+
+  // Keep Warehouse Inventory & Document Vault live-synced across concurrent PCs
+  useEffect(() => {
+    const stopInventoryRealtime = subscribeInventoryRealtime();
+    const stopVaultRealtime = subscribeVaultRealtime();
+    return () => {
+      stopInventoryRealtime();
+      stopVaultRealtime();
+    };
+  }, []);
 
   // Persist active in-progress Dispatch draft across page refreshes; clear once dispatched or empty
   useEffect(() => {

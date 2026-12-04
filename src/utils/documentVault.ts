@@ -452,6 +452,7 @@ export async function saveDocumentToVault(params: SaveVaultDocParams): Promise<V
     });
 
     saveVaultIndex(nextIndex);
+    inFlightUpsertVaultIds.add(newRecord.id);
     return newRecord;
   });
 
@@ -460,14 +461,39 @@ export async function saveDocumentToVault(params: SaveVaultDocParams): Promise<V
   return record;
 }
 
+const inFlightUpsertVaultIds = new Set<string>();
+const inFlightDeleteVaultIds = new Set<string>();
+let activeVaultHydrationPromise: Promise<VaultDocumentRecord[]> | null = null;
+
+function markVaultRecordCloudSyncedQuietly(id: string, expectedUpdatedAt: string, syncedRecord: VaultDocumentRecord): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const current = getVaultIndex();
+    let touched = false;
+    const updatedIdx = current.map((r) => {
+      if (r.id !== id) return r;
+      if (expectedUpdatedAt && r.updatedAt !== expectedUpdatedAt) return r;
+      touched = true;
+      return syncedRecord;
+    });
+    if (touched) {
+      window.localStorage.setItem(VAULT_INDEX_STORAGE_KEY, JSON.stringify(updatedIdx));
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
 export async function syncVaultRecordToCloud(
   record: VaultDocumentRecord,
   precompressedBuffer?: ArrayBuffer
 ): Promise<boolean> {
   if (!supabase || !isSupabaseConfigured()) {
+    inFlightUpsertVaultIds.delete(record.id);
     setVaultCloudStatus('local');
     return false;
   }
+  inFlightUpsertVaultIds.add(record.id);
   try {
     setVaultCloudStatus('syncing');
     const blobKey = record.blobId || record.id;
@@ -544,16 +570,18 @@ export async function syncVaultRecordToCloud(
       return false;
     }
 
-    // Update local record with cloudSyncedAt timestamp
-    const current = getVaultIndex();
-    const updatedIdx = current.map((r) => (r.id === record.id ? syncedRecord : r));
-    saveVaultIndex(updatedIdx);
+    // Stamp local record with cloudSyncedAt cleanly inside serialized queue
+    await enqueueVaultMutation(async () => {
+      markVaultRecordCloudSyncedQuietly(record.id, record.updatedAt, syncedRecord);
+    });
     setVaultCloudStatus('synced');
     return true;
   } catch (err: any) {
     console.warn('[DocumentVault] Cloud sync exception:', err);
     setVaultCloudStatus('error', err?.message || 'Cloud sync failed');
     return false;
+  } finally {
+    inFlightUpsertVaultIds.delete(record.id);
   }
 }
 
@@ -562,6 +590,7 @@ async function deleteVaultRecordFromCloud(
   remainingLocalIndex?: VaultDocumentRecord[]
 ): Promise<void> {
   if (!supabase || !isSupabaseConfigured()) return;
+  inFlightDeleteVaultIds.add(target.id);
   try {
     await supabase.from(VAULT_TABLE).delete().eq('id', target.id);
     const storagePath = target.storagePath || `blobs/${target.blobId || target.id}.bin`;
@@ -581,68 +610,276 @@ async function deleteVaultRecordFromCloud(
     }
   } catch {
     // non-fatal cloud cleanup
+  } finally {
+    inFlightDeleteVaultIds.delete(target.id);
   }
 }
 
 export async function hydrateVaultFromSupabase(): Promise<VaultDocumentRecord[]> {
-  const localRecords = getVaultIndex();
   if (!supabase || !isSupabaseConfigured()) {
     setVaultCloudStatus('local');
-    return localRecords;
+    return getVaultIndex();
   }
 
-  try {
-    setVaultCloudStatus('syncing');
-    const { data, error } = await supabase
-      .from(VAULT_TABLE)
-      .select('*')
-      .order('updated_at', { ascending: false });
+  if (activeVaultHydrationPromise) {
+    return activeVaultHydrationPromise;
+  }
 
-    if (error) {
-      if (isMissingCloudSchemaError(error)) {
-        setVaultCloudStatus('setup_needed', 'Run supabase/migrations/002_document_vault.sql for multi-PC sync');
-        return localRecords;
+  activeVaultHydrationPromise = (async () => {
+    try {
+      setVaultCloudStatus('syncing');
+      const { data, error } = await supabase
+        .from(VAULT_TABLE)
+        .select('*')
+        .order('updated_at', { ascending: false });
+
+      if (error) {
+        if (isMissingCloudSchemaError(error)) {
+          setVaultCloudStatus('setup_needed', 'Run supabase/migrations/002_document_vault.sql for multi-PC sync');
+          return getVaultIndex();
+        }
+        setVaultCloudStatus('error', error.message);
+        return getVaultIndex();
       }
-      setVaultCloudStatus('error', error.message);
-      return localRecords;
+
+      const { merged, prunedRecords } = await enqueueVaultMutation(async () => {
+        const localRecords = getVaultIndex();
+        const cloudById = new Map<string, VaultDocumentRecord>();
+        const nowIso = new Date().toISOString();
+
+        if (Array.isArray(data)) {
+          data.forEach((row: any) => {
+            const cloudRec = (row?.payload || null) as VaultDocumentRecord | null;
+            if (!cloudRec || !cloudRec.id) return;
+            cloudById.set(cloudRec.id, {
+              ...cloudRec,
+              storagePath: cloudRec.storagePath || row.storage_path,
+              cloudSyncedAt: cloudRec.cloudSyncedAt || row.updated_at || nowIso
+            });
+          });
+        }
+
+        const mergedMap = new Map<string, VaultDocumentRecord>();
+        const deletedFromOtherPc: VaultDocumentRecord[] = [];
+        let changed = false;
+
+        localRecords.forEach((localRec) => {
+          if (inFlightDeleteVaultIds.has(localRec.id)) {
+            changed = true;
+            return;
+          }
+
+          const cloudRec = cloudById.get(localRec.id);
+          if (cloudRec) {
+            cloudById.delete(localRec.id);
+            if ((cloudRec.updatedAt || '') > (localRec.updatedAt || '')) {
+              mergedMap.set(localRec.id, cloudRec);
+              changed = true;
+            } else if ((localRec.updatedAt || '') > (cloudRec.updatedAt || '')) {
+              mergedMap.set(localRec.id, localRec);
+            } else {
+              // Same version: ensure cloudSyncedAt is populated without UI flash
+              const nextRec =
+                localRec.cloudSyncedAt === cloudRec.cloudSyncedAt
+                  ? localRec
+                  : { ...localRec, cloudSyncedAt: cloudRec.cloudSyncedAt, storagePath: localRec.storagePath || cloudRec.storagePath };
+              mergedMap.set(localRec.id, nextRec);
+            }
+            return;
+          }
+
+          // Absent in cloud response: prune if already synced earlier and not mid-upload
+          if (localRec.cloudSyncedAt && !inFlightUpsertVaultIds.has(localRec.id)) {
+            deletedFromOtherPc.push(localRec);
+            changed = true;
+            return;
+          }
+
+          // Unsynced local upload / offline creation -> preserve and push
+          mergedMap.set(localRec.id, localRec);
+        });
+
+        // Add records uploaded by other PCs
+        if (cloudById.size > 0) {
+          changed = true;
+          cloudById.forEach((cloudRec, id) => {
+            mergedMap.set(id, cloudRec);
+          });
+        }
+
+        const sorted = Array.from(mergedMap.values()).sort((a, b) =>
+          (b.updatedAt || '').localeCompare(a.updatedAt || '')
+        );
+
+        if (changed) {
+          saveVaultIndex(sorted);
+        } else if (typeof window !== 'undefined') {
+          window.localStorage.setItem(VAULT_INDEX_STORAGE_KEY, JSON.stringify(sorted));
+        }
+
+        // Remove unreferenced local IndexedDB blobs for records deleted by other PCs
+        if (deletedFromOtherPc.length > 0) {
+          const activeBlobKeys = new Set(sorted.map((r) => r.blobId || r.id));
+          for (const removed of deletedFromOtherPc) {
+            const key = removed.blobId || removed.id;
+            if (!activeBlobKeys.has(key)) {
+              await deleteVaultBlob(key);
+            }
+          }
+        }
+
+        return { merged: sorted, prunedRecords: deletedFromOtherPc };
+      });
+
+      // Push any local-only records that haven't been synced to cloud yet
+      const unsynced = merged.filter((r) => !r.cloudSyncedAt && !inFlightUpsertVaultIds.has(r.id));
+      for (const rec of unsynced) {
+        await syncVaultRecordToCloud(rec);
+      }
+
+      if (prunedRecords.length > 0 && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('ekdant-vault-updated'));
+      }
+
+      setVaultCloudStatus('synced');
+      return getVaultIndex();
+    } catch (err: any) {
+      setVaultCloudStatus('error', err?.message || 'Cloud hydration failed');
+      return getVaultIndex();
+    } finally {
+      activeVaultHydrationPromise = null;
     }
+  })();
 
-    const mergedMap = new Map<string, VaultDocumentRecord>();
-    localRecords.forEach((r) => mergedMap.set(r.id, r));
+  return activeVaultHydrationPromise;
+}
 
-    if (Array.isArray(data)) {
-      data.forEach((row: any) => {
-        const cloudRec = (row?.payload || null) as VaultDocumentRecord | null;
-        if (!cloudRec || !cloudRec.id) return;
-        const enriched: VaultDocumentRecord = {
-          ...cloudRec,
-          storagePath: cloudRec.storagePath || row.storage_path,
-          cloudSyncedAt: cloudRec.cloudSyncedAt || row.updated_at || new Date().toISOString()
-        };
-        const existingLocal = mergedMap.get(enriched.id);
-        if (!existingLocal || (enriched.updatedAt || '') >= (existingLocal.updatedAt || '')) {
-          mergedMap.set(enriched.id, enriched);
+function handleVaultRealtimePayload(payload: any): void {
+  const eventType = String(payload?.eventType || '').toUpperCase();
+  if (eventType === 'DELETE') {
+    const deletedId = payload?.old?.id as string | undefined;
+    if (!deletedId) return;
+    void enqueueVaultMutation(async () => {
+      const existing = getVaultIndex();
+      const target = existing.find((r) => r.id === deletedId);
+      if (!target) return;
+      const updated = existing.filter((r) => r.id !== deletedId);
+      saveVaultIndex(updated);
+      const blobKey = target.blobId || target.id;
+      if (!updated.some((r) => (r.blobId || r.id) === blobKey)) {
+        await deleteVaultBlob(blobKey);
+      }
+    });
+    return;
+  }
+
+  if (eventType === 'INSERT' || eventType === 'UPDATE') {
+    const row = payload?.new as any;
+    const cloudRec = row?.payload as VaultDocumentRecord | undefined;
+    if (!cloudRec?.id || inFlightDeleteVaultIds.has(cloudRec.id)) return;
+
+    const enriched: VaultDocumentRecord = {
+      ...cloudRec,
+      storagePath: cloudRec.storagePath || row?.storage_path,
+      cloudSyncedAt: cloudRec.cloudSyncedAt || row?.updated_at || new Date().toISOString()
+    };
+
+    void enqueueVaultMutation(async () => {
+      const existing = getVaultIndex();
+      const idx = existing.findIndex((r) => r.id === enriched.id);
+      if (idx === -1) {
+        const next = [enriched, ...existing].sort((a, b) =>
+          (b.updatedAt || '').localeCompare(a.updatedAt || '')
+        );
+        saveVaultIndex(next);
+        return;
+      }
+
+      const localRec = existing[idx];
+      if ((enriched.updatedAt || '') < (localRec.updatedAt || '')) return;
+      if (
+        localRec.updatedAt === enriched.updatedAt &&
+        localRec.cloudSyncedAt === enriched.cloudSyncedAt
+      ) {
+        return;
+      }
+
+      const next = [...existing];
+      next[idx] = enriched;
+      next.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      saveVaultIndex(next);
+    });
+  }
+}
+
+let activeVaultRealtimeRefs = 0;
+let vaultRealtimeChannel: any = null;
+let removeVaultWindowListeners: (() => void) | null = null;
+let lastVaultCatchUpAtMs = 0;
+
+/**
+ * Subscribes to live Supabase Realtime postgres_changes on cfs_document_vault
+ * and triggers throttled focus/visibility/online catch-up hydration across PCs.
+ */
+export function subscribeVaultRealtime(): () => void {
+  if (typeof window === 'undefined') return () => {};
+  activeVaultRealtimeRefs += 1;
+
+  if (activeVaultRealtimeRefs === 1 && supabase && isSupabaseConfigured()) {
+    const client = supabase;
+    vaultRealtimeChannel = client
+      .channel('ekdant-vault-live-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: VAULT_TABLE },
+        (payload) => handleVaultRealtimePayload(payload)
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          setVaultCloudStatus('synced');
         }
       });
-    }
 
-    const merged = Array.from(mergedMap.values()).sort((a, b) =>
-      (b.updatedAt || '').localeCompare(a.updatedAt || '')
-    );
-    saveVaultIndex(merged);
+    const triggerCatchUpHydration = () => {
+      const now = Date.now();
+      if (now - lastVaultCatchUpAtMs < 3000) return;
+      lastVaultCatchUpAtMs = now;
+      void hydrateVaultFromSupabase();
+    };
 
-    // Push any local-only records that haven't been synced to cloud yet
-    const unsynced = merged.filter((r) => !r.cloudSyncedAt);
-    for (const rec of unsynced) {
-      await syncVaultRecordToCloud(rec);
-    }
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerCatchUpHydration();
+      }
+    };
 
-    setVaultCloudStatus('synced');
-    return getVaultIndex();
-  } catch (err: any) {
-    setVaultCloudStatus('error', err?.message || 'Cloud hydration failed');
-    return localRecords;
+    window.addEventListener('focus', triggerCatchUpHydration);
+    window.addEventListener('online', triggerCatchUpHydration);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    removeVaultWindowListeners = () => {
+      window.removeEventListener('focus', triggerCatchUpHydration);
+      window.removeEventListener('online', triggerCatchUpHydration);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+
+    lastVaultCatchUpAtMs = Date.now();
+    void hydrateVaultFromSupabase();
   }
+
+  return () => {
+    activeVaultRealtimeRefs = Math.max(0, activeVaultRealtimeRefs - 1);
+    if (activeVaultRealtimeRefs === 0) {
+      if (vaultRealtimeChannel && supabase) {
+        void supabase.removeChannel(vaultRealtimeChannel);
+        vaultRealtimeChannel = null;
+      }
+      if (removeVaultWindowListeners) {
+        removeVaultWindowListeners();
+        removeVaultWindowListeners = null;
+      }
+    }
+  };
 }
 
 export interface ResolvedInvoiceVaultSlot {

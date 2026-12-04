@@ -31,7 +31,13 @@ import { BlDocumentCanvas } from './BlDocumentCanvas.tsx';
 import { ContainerBayWorkspace } from './ContainerBayWorkspace.tsx';
 import { DateInput } from './DateInput.tsx';
 import { normalizeShippingMarksWithPalletRanges } from '../utils/manifestKeywordReference.ts';
-import { syncStage2FieldsToLedger, executeWorkspaceDispatch, formatToDDMMYYYY, markLedgerDocumentCreated } from '../utils/inventoryStore.ts';
+import {
+  syncStage2FieldsToLedger,
+  executeWorkspaceDispatch,
+  verifyPalletsAvailableForDispatch,
+  formatToDDMMYYYY,
+  markLedgerDocumentCreated
+} from '../utils/inventoryStore.ts';
 import { generateManifestHtml } from '../utils/documentExporter.ts';
 import { getVaultStorageStats, saveDocumentToVault } from '../utils/documentVault.ts';
 import { InventoryStockSelector } from './InventoryStockSelector.tsx';
@@ -147,6 +153,8 @@ export function WorkspacePage({
   const [showInvoiceSelectorModal, setShowInvoiceSelectorModal] = useState(false);
   const [showDispatchConfirmModal, setShowDispatchConfirmModal] = useState(false);
   const [dispatchToast, setDispatchToast] = useState<string | null>(null);
+  const [isVerifyingDispatch, setIsVerifyingDispatch] = useState(false);
+  const [dispatchConflictError, setDispatchConflictError] = useState<string | null>(null);
 
   // Pending export action to resume immediately once container specifications are confirmed
   const [pendingExport, setPendingExport] = useState<{
@@ -313,7 +321,10 @@ export function WorkspacePage({
     executeExportDirectly(actionType, docType, overrideShipment);
   };
 
-  const handleExecuteWorkspaceDispatch = () => {
+  const handleExecuteWorkspaceDispatch = async () => {
+    if (isVerifyingDispatch) return;
+    setDispatchConflictError(null);
+
     if (!dispatchDetails.containerNo.trim() || !dispatchDetails.sealNo.trim()) {
       alert('Please enter Container Number and Seal Number before proceeding.');
       return;
@@ -334,44 +345,55 @@ export function WorkspacePage({
     const vName = dispatchDetails.vesselName.trim();
     const vVoy = dispatchDetails.voyageNumber.trim();
 
-    const { stuffedCount } = executeWorkspaceDispatch(shipmentJson, dispatchDetails);
-    const updatedContainers = (shipmentJson.containers && shipmentJson.containers.length > 0)
-      ? shipmentJson.containers.map((c, i) => i === 0 ? { ...c, containerNumber: dispatchDetails.containerNo, sealNumber: dispatchDetails.sealNo } : c)
-      : shipmentJson.containers;
+    setIsVerifyingDispatch(true);
+    try {
+      const guard = await verifyPalletsAvailableForDispatch(shipmentJson);
+      if (!guard.ok) {
+        setDispatchConflictError(guard.conflictMessage);
+        return;
+      }
 
-    const updated: ExtractedShipmentJSON = {
-      ...shipmentJson,
-      containerNumber: dispatchDetails.containerNo,
-      sealNumber: dispatchDetails.sealNo,
-      bookingNumber: dispatchDetails.bookingNumber,
-      carrierName: dispatchDetails.carrierName,
-      vesselName: vName,
-      voyageNumber: vVoy,
-      shippingBillNumbers: dispatchDetails.shippingBillNo || shipmentJson.shippingBillNumbers,
-      containers: updatedContainers,
-      isDispatched: true,
-      dispatchedAt: new Date().toISOString()
-    };
-    onUpdateShipment(updated);
-    syncStage2FieldsToLedger(updated);
-    archiveWorkspaceDoc('DG', updated);
-    archiveWorkspaceDoc('BL', updated);
-    setShowDispatchConfirmModal(false);
+      const { stuffedCount } = executeWorkspaceDispatch(shipmentJson, dispatchDetails);
+      const updatedContainers = (shipmentJson.containers && shipmentJson.containers.length > 0)
+        ? shipmentJson.containers.map((c, i) => i === 0 ? { ...c, containerNumber: dispatchDetails.containerNo, sealNumber: dispatchDetails.sealNo } : c)
+        : shipmentJson.containers;
 
-    const totalUnits = shipmentJson.totalBoxes || 0;
-    setDispatchToast(`Specifications saved (${dispatchDetails.containerNo}) & ${totalUnits} units (${stuffedCount} pallets) dispatched!`);
-    setTimeout(() => setDispatchToast(null), 4000);
+      const updated: ExtractedShipmentJSON = {
+        ...shipmentJson,
+        containerNumber: dispatchDetails.containerNo,
+        sealNumber: dispatchDetails.sealNo,
+        bookingNumber: dispatchDetails.bookingNumber,
+        carrierName: dispatchDetails.carrierName,
+        vesselName: vName,
+        voyageNumber: vVoy,
+        shippingBillNumbers: dispatchDetails.shippingBillNo || shipmentJson.shippingBillNumbers,
+        containers: updatedContainers,
+        isDispatched: true,
+        dispatchedAt: new Date().toISOString()
+      };
+      onUpdateShipment(updated);
+      syncStage2FieldsToLedger(updated);
+      archiveWorkspaceDoc('DG', updated);
+      archiveWorkspaceDoc('BL', updated);
+      setShowDispatchConfirmModal(false);
 
-    // If an export was waiting on specifications, trigger it immediately
-    if (pendingExport) {
-      const pending = pendingExport;
-      setPendingExport(null);
-      setTimeout(() => {
-        const shipmentForExport = (pending.docType === 'DG')
-          ? { ...updated, containerNumber: dispatchDetails.containerNo, sealNumber: dispatchDetails.sealNo }
-          : updated;
-        executeExportDirectly(pending.actionType, pending.docType, shipmentForExport);
-      }, 150);
+      const totalUnits = shipmentJson.totalBoxes || 0;
+      setDispatchToast(`Specifications saved (${dispatchDetails.containerNo}) & ${totalUnits} units (${stuffedCount} pallets) dispatched!`);
+      setTimeout(() => setDispatchToast(null), 4000);
+
+      // If an export was waiting on specifications, trigger it immediately
+      if (pendingExport) {
+        const pending = pendingExport;
+        setPendingExport(null);
+        setTimeout(() => {
+          const shipmentForExport = (pending.docType === 'DG')
+            ? { ...updated, containerNumber: dispatchDetails.containerNo, sealNumber: dispatchDetails.sealNo }
+            : updated;
+          executeExportDirectly(pending.actionType, pending.docType, shipmentForExport);
+        }, 150);
+      }
+    } finally {
+      setIsVerifyingDispatch(false);
     }
   };
 
@@ -1374,6 +1396,7 @@ export function WorkspacePage({
                 onClick={() => {
                   setShowDispatchConfirmModal(false);
                   setPendingExport(null);
+                  setDispatchConflictError(null);
                 }}
                 className="text-content-muted hover:text-content-primary cursor-pointer text-sm"
               >
@@ -1584,21 +1607,43 @@ export function WorkspacePage({
               </div>
             </div>
 
+            {dispatchConflictError && (
+              <div
+                data-testid="dispatch-conflict-banner"
+                className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-start space-x-2 shrink-0"
+              >
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold block mb-0.5">Live Multi-PC Dispatch Conflict Detected</span>
+                  <span>{dispatchConflictError}</span>
+                </div>
+              </div>
+            )}
+
             <div className="flex justify-end space-x-2 pt-3 border-t border-divider shrink-0">
               <button
+                disabled={isVerifyingDispatch}
                 onClick={() => {
                   setShowDispatchConfirmModal(false);
                   setPendingExport(null);
+                  setDispatchConflictError(null);
                 }}
-                className="px-3.5 py-1.5 rounded-lg bg-surface hover:bg-surface-secondary text-content-primary border border-divider text-xs transition-colors cursor-pointer"
+                className="px-3.5 py-1.5 rounded-lg bg-surface hover:bg-surface-secondary text-content-primary border border-divider text-xs transition-colors cursor-pointer disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
-                onClick={handleExecuteWorkspaceDispatch}
-                className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                disabled={isVerifyingDispatch}
+                onClick={() => {
+                  void handleExecuteWorkspaceDispatch();
+                }}
+                className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer disabled:opacity-60"
               >
-                {pendingExport ? `Save Specs & Download ${pendingExport.docType || 'Manifest'}` : 'Confirm & Save Specifications'}
+                {isVerifyingDispatch
+                  ? 'Verifying live stock...'
+                  : pendingExport
+                    ? `Save Specs & Download ${pendingExport.docType || 'Manifest'}`
+                    : 'Confirm & Save Specifications'}
               </button>
             </div>
           </div>

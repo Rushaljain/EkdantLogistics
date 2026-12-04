@@ -768,6 +768,7 @@ export interface CFSLedgerEntry {
   createdAt: string;
   updatedAt?: string;
   dispatchedAt?: string;
+  cloudSyncedAt?: string;
   month: string; // 'APR' | 'MAY' | 'JUNE' | 'JULY' | 'AUG' | 'SEP' | 'OCT' | 'NOV' | 'DEC' | 'JAN' | 'FEB' | 'MAR'
   customer: string;
   consigneeAddress?: string;
@@ -925,6 +926,7 @@ export interface InventoryMovementRecord {
   createdAt: string;
   remarks?: string;
   operator?: string;
+  cloudSyncedAt?: string;
 }
 
 // =========================================================================

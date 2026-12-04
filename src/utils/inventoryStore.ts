@@ -110,33 +110,94 @@ function updateSyncStatus(status: CloudSyncStatus): void {
   });
 }
 
+// Track in-flight cloud mutations so Realtime / hydration never resurrects or prunes active local ops
+const inFlightUpsertLedgerIds = new Set<string>();
+const inFlightDeleteLedgerIds = new Set<string>();
+const inFlightUpsertLogIds = new Set<string>();
+const inFlightDeleteLogIds = new Set<string>();
+
+function markLedgerEntryCloudSyncedQuietly(id: string, expectedVersion: string | undefined, syncedIso: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(CFS_LEDGER_STORAGE_KEY);
+    if (!raw) return;
+    const list = JSON.parse(raw) as CFSLedgerEntry[];
+    if (!Array.isArray(list)) return;
+    let touched = false;
+    const next = list.map((e) => {
+      if (e.id !== id) return e;
+      const currentVersion = e.updatedAt || e.createdAt || '';
+      if (expectedVersion && currentVersion && currentVersion !== expectedVersion) {
+        return e;
+      }
+      touched = true;
+      return { ...e, cloudSyncedAt: syncedIso };
+    });
+    if (touched) {
+      window.localStorage.setItem(CFS_LEDGER_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // non-fatal cache stamp
+  }
+}
+
+function markMovementLogCloudSyncedQuietly(logId: string, syncedIso: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(CFS_MOVEMENT_LOGS_STORAGE_KEY) || window.localStorage.getItem(LEGACY_CFS_MOVEMENT_LOGS_KEY);
+    if (!raw) return;
+    const list = JSON.parse(raw) as InventoryMovementRecord[];
+    if (!Array.isArray(list)) return;
+    let touched = false;
+    const next = list.map((l) => {
+      if (l.id !== logId) return l;
+      touched = true;
+      return { ...l, cloudSyncedAt: syncedIso };
+    });
+    if (touched) {
+      const json = JSON.stringify(next);
+      window.localStorage.setItem(CFS_MOVEMENT_LOGS_STORAGE_KEY, json);
+      window.localStorage.setItem(LEGACY_CFS_MOVEMENT_LOGS_KEY, json);
+    }
+  } catch {
+    // non-fatal cache stamp
+  }
+}
+
 // Cloud write-through mutation helpers
 export async function syncEntryToCloud(entry: CFSLedgerEntry): Promise<void> {
   if (!supabase || !isSupabaseConfigured()) return;
+  inFlightUpsertLedgerIds.add(entry.id);
   try {
     updateSyncStatus('syncing');
+    const syncedIso = new Date().toISOString();
+    const payloadWithSync: CFSLedgerEntry = { ...entry, cloudSyncedAt: syncedIso };
     const { error } = await supabase.from('cfs_inventory_ledger').upsert({
       id: entry.id,
       custom_invoice_no: entry.customInvoiceNo || '',
       consignee_name: entry.customer || '',
       status: entry.remarks || 'IN_WAREHOUSE',
-      payload: entry,
-      updated_at: new Date().toISOString()
+      payload: payloadWithSync,
+      updated_at: syncedIso
     });
     if (error) {
       console.warn('[Supabase] Failed to upsert ledger entry:', error.message);
       updateSyncStatus('error');
     } else {
+      markLedgerEntryCloudSyncedQuietly(entry.id, entry.updatedAt || entry.createdAt, syncedIso);
       updateSyncStatus('synced');
     }
   } catch (err) {
     console.warn('[Supabase] Error syncing ledger entry:', err);
     updateSyncStatus('error');
+  } finally {
+    inFlightUpsertLedgerIds.delete(entry.id);
   }
 }
 
 export async function deleteEntryFromCloud(id: string): Promise<void> {
   if (!supabase || !isSupabaseConfigured()) return;
+  inFlightDeleteLedgerIds.add(id);
   try {
     updateSyncStatus('syncing');
     const { error } = await supabase.from('cfs_inventory_ledger').delete().eq('id', id);
@@ -149,35 +210,44 @@ export async function deleteEntryFromCloud(id: string): Promise<void> {
   } catch (err) {
     console.warn('[Supabase] Error deleting ledger entry:', err);
     updateSyncStatus('error');
+  } finally {
+    inFlightDeleteLedgerIds.delete(id);
   }
 }
 
 export async function syncMovementLogToCloud(log: InventoryMovementRecord): Promise<void> {
   if (!supabase || !isSupabaseConfigured()) return;
+  inFlightUpsertLogIds.add(log.id);
   try {
     updateSyncStatus('syncing');
+    const syncedIso = new Date().toISOString();
+    const payloadWithSync: InventoryMovementRecord = { ...log, cloudSyncedAt: syncedIso };
     const { error } = await supabase.from('cfs_movement_logs').upsert({
       id: log.id,
       ledger_id: log.sourceLedgerId || null,
       direction: log.direction || 'STOCK_IN',
       customer_name: log.customer || '',
-      payload: log,
-      created_at: log.createdAt || new Date().toISOString()
+      payload: payloadWithSync,
+      created_at: log.createdAt || syncedIso
     });
     if (error) {
       console.warn('[Supabase] Failed to upsert movement log:', error.message);
       updateSyncStatus('error');
     } else {
+      markMovementLogCloudSyncedQuietly(log.id, syncedIso);
       updateSyncStatus('synced');
     }
   } catch (err) {
     console.warn('[Supabase] Error syncing movement log:', err);
     updateSyncStatus('error');
+  } finally {
+    inFlightUpsertLogIds.delete(log.id);
   }
 }
 
 export async function deleteMovementLogFromCloud(logId: string): Promise<void> {
   if (!supabase || !isSupabaseConfigured()) return;
+  inFlightDeleteLogIds.add(logId);
   try {
     updateSyncStatus('syncing');
     const { error } = await supabase.from('cfs_movement_logs').delete().eq('id', logId);
@@ -190,6 +260,8 @@ export async function deleteMovementLogFromCloud(logId: string): Promise<void> {
   } catch (err) {
     console.warn('[Supabase] Error deleting movement log:', err);
     updateSyncStatus('error');
+  } finally {
+    inFlightDeleteLogIds.delete(logId);
   }
 }
 
@@ -3342,12 +3414,25 @@ export function exportCFSMovementLogsXlsx(records: InventoryMovementRecord[]): v
 }
 
 // =========================================================================
-// Sprint 7: Stale-While-Revalidate Cloud Hydration & Backup / Restore Engine
+// Sprint 7: Stale-While-Revalidate Cloud Hydration, Live Realtime & Guards
 // =========================================================================
+
+let activeInventoryHydrationPromise: Promise<{
+  entries: CFSLedgerEntry[];
+  logs: InventoryMovementRecord[];
+  error?: string;
+}> | null = null;
+
+function dispatchLedgerSyncEvents(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('cfs_ledger_updated'));
+  window.dispatchEvent(new CustomEvent('ekdant-ledger-updated'));
+}
 
 export async function hydrateInventoryFromSupabase(): Promise<{
   entries: CFSLedgerEntry[];
   logs: InventoryMovementRecord[];
+  error?: string;
 }> {
   if (!supabase || !isSupabaseConfigured()) {
     updateSyncStatus('local');
@@ -3357,80 +3442,490 @@ export async function hydrateInventoryFromSupabase(): Promise<{
     };
   }
 
-  try {
-    updateSyncStatus('syncing');
+  if (activeInventoryHydrationPromise) {
+    return activeInventoryHydrationPromise;
+  }
 
-    // 1. Fetch cloud ledger entries & movement logs concurrently
-    const [ledgerRes, logsRes] = await Promise.all([
-      supabase.from('cfs_inventory_ledger').select('*'),
-      supabase.from('cfs_movement_logs').select('*')
-    ]);
+  activeInventoryHydrationPromise = (async () => {
+    try {
+      updateSyncStatus('syncing');
 
-    if (ledgerRes.error || logsRes.error) {
-      console.warn('[Supabase] Hydration fetch error:', ledgerRes.error || logsRes.error);
-      updateSyncStatus('error');
+      // 1. Fetch cloud ledger entries & movement logs concurrently
+      const [ledgerRes, logsRes] = await Promise.all([
+        supabase.from('cfs_inventory_ledger').select('*'),
+        supabase.from('cfs_movement_logs').select('*')
+      ]);
+
+      if (ledgerRes.error || logsRes.error) {
+        const errMsg = (ledgerRes.error || logsRes.error)?.message || 'Cloud hydration failed';
+        console.warn('[Supabase] Hydration fetch error:', errMsg);
+        updateSyncStatus('error');
+        return {
+          entries: getCFSLedgerEntries(),
+          logs: getPersistedMovementLogs(),
+          error: errMsg
+        };
+      }
+
+      const cloudNowIso = new Date().toISOString();
+
+      // --- Reconcile Ledger Entries (with Cross-PC Delete Pruning) ---
+      const cloudEntryMap = new Map<
+        string,
+        { cloudEntry: CFSLedgerEntry; cloudUpdatedMs: number; syncedIso: string }
+      >();
+      if (Array.isArray(ledgerRes.data)) {
+        ledgerRes.data.forEach((row: any) => {
+          if (!row?.id || !row?.payload) return;
+          const rawEntry = row.payload as CFSLedgerEntry;
+          const syncedIso = rawEntry.cloudSyncedAt || row.updated_at || cloudNowIso;
+          const cloudUpdatedMs = new Date(
+            rawEntry.updatedAt || row.updated_at || rawEntry.createdAt || 0
+          ).getTime();
+          cloudEntryMap.set(row.id, {
+            cloudEntry: recomputeCFSDerivedFields({ ...rawEntry, cloudSyncedAt: syncedIso }),
+            cloudUpdatedMs,
+            syncedIso
+          });
+        });
+      }
+
+      const localEntries = getCFSLedgerEntries();
+      const nextEntries: CFSLedgerEntry[] = [];
+      const prunedEntries: CFSLedgerEntry[] = [];
+      const unsyncedEntriesToPush: CFSLedgerEntry[] = [];
+      let entriesChanged = false;
+      let quietSyncStampNeeded = false;
+
+      localEntries.forEach((local) => {
+        if (inFlightDeleteLedgerIds.has(local.id)) {
+          entriesChanged = true;
+          return;
+        }
+
+        const cloudRec = cloudEntryMap.get(local.id);
+        if (cloudRec) {
+          cloudEntryMap.delete(local.id);
+          const localUpdatedMs = new Date(local.updatedAt || local.createdAt || 0).getTime();
+          if (localUpdatedMs > cloudRec.cloudUpdatedMs) {
+            nextEntries.push(local);
+            if (!inFlightUpsertLedgerIds.has(local.id)) {
+              unsyncedEntriesToPush.push(local);
+            }
+          } else {
+            const mergedEntry = recomputeCFSDerivedFields({
+              ...local,
+              ...cloudRec.cloudEntry,
+              cloudSyncedAt: cloudRec.syncedIso
+            });
+            const localComparable = JSON.stringify({ ...local, cloudSyncedAt: undefined });
+            const cloudComparable = JSON.stringify({ ...mergedEntry, cloudSyncedAt: undefined });
+            if (cloudRec.cloudUpdatedMs > localUpdatedMs || localComparable !== cloudComparable) {
+              entriesChanged = true;
+            } else if (local.cloudSyncedAt !== cloudRec.syncedIso) {
+              quietSyncStampNeeded = true;
+            }
+            nextEntries.push(mergedEntry);
+          }
+          return;
+        }
+
+        // Absent in Supabase response:
+        // If previously cloud-synced & not currently uploading, another PC deleted it -> prune cleanly.
+        if (local.cloudSyncedAt && !inFlightUpsertLedgerIds.has(local.id)) {
+          prunedEntries.push(local);
+          entriesChanged = true;
+          return;
+        }
+
+        // Unsynced offline/in-flight creation -> keep locally and push to cloud
+        nextEntries.push(local);
+        if (!inFlightUpsertLedgerIds.has(local.id)) {
+          unsyncedEntriesToPush.push(local);
+        }
+      });
+
+      // Add entries newly created on other PCs
+      if (cloudEntryMap.size > 0) {
+        entriesChanged = true;
+        cloudEntryMap.forEach(({ cloudEntry }) => {
+          nextEntries.unshift(cloudEntry);
+        });
+      }
+
+      let finalEntries = nextEntries;
+      if (prunedEntries.length > 0) {
+        finalEntries = rollbackShortfillsFromDeletedEntries(prunedEntries, nextEntries);
+      }
+
+      if (entriesChanged) {
+        saveCFSLedgerEntries(finalEntries);
+        dispatchLedgerSyncEvents();
+      } else if (quietSyncStampNeeded && typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(CFS_LEDGER_STORAGE_KEY, JSON.stringify(finalEntries));
+        } catch {
+          // non-fatal
+        }
+      }
+
+      // --- Reconcile Movement Logs (with Cross-PC Delete Pruning) ---
+      const cloudLogMap = new Map<string, InventoryMovementRecord>();
+      if (Array.isArray(logsRes.data)) {
+        logsRes.data.forEach((row: any) => {
+          if (!row?.id || !row?.payload) return;
+          const rawLog = row.payload as InventoryMovementRecord;
+          const syncedIso = rawLog.cloudSyncedAt || row.created_at || cloudNowIso;
+          cloudLogMap.set(row.id, { ...rawLog, cloudSyncedAt: syncedIso });
+        });
+      }
+
+      const localLogs = getPersistedMovementLogs();
+      const nextLogs: InventoryMovementRecord[] = [];
+      const unsyncedLogsToPush: InventoryMovementRecord[] = [];
+      let logsChanged = false;
+      let quietLogStampNeeded = false;
+
+      localLogs.forEach((localLog) => {
+        if (inFlightDeleteLogIds.has(localLog.id)) {
+          logsChanged = true;
+          return;
+        }
+
+        const cloudLog = cloudLogMap.get(localLog.id);
+        if (cloudLog) {
+          cloudLogMap.delete(localLog.id);
+          if (localLog.cloudSyncedAt !== cloudLog.cloudSyncedAt) {
+            quietLogStampNeeded = true;
+          }
+          nextLogs.push({ ...localLog, ...cloudLog });
+          return;
+        }
+
+        if (localLog.cloudSyncedAt && !inFlightUpsertLogIds.has(localLog.id)) {
+          logsChanged = true;
+          return;
+        }
+
+        nextLogs.push(localLog);
+        if (!inFlightUpsertLogIds.has(localLog.id)) {
+          unsyncedLogsToPush.push(localLog);
+        }
+      });
+
+      if (cloudLogMap.size > 0) {
+        logsChanged = true;
+        cloudLogMap.forEach((cloudLog) => {
+          nextLogs.unshift(cloudLog);
+        });
+      }
+
+      if (logsChanged) {
+        savePersistedMovementLogs(nextLogs);
+        dispatchLedgerSyncEvents();
+      } else if (quietLogStampNeeded) {
+        savePersistedMovementLogs(nextLogs);
+      }
+
+      // Push any offline/unsynced local creations/updates up to Supabase
+      if (unsyncedEntriesToPush.length > 0 || unsyncedLogsToPush.length > 0) {
+        await Promise.allSettled([
+          ...unsyncedEntriesToPush.map((e) => syncEntryToCloud(e)),
+          ...unsyncedLogsToPush.map((l) => syncMovementLogToCloud(l))
+        ]);
+      }
+
+      updateSyncStatus('synced');
       return {
         entries: getCFSLedgerEntries(),
         logs: getPersistedMovementLogs()
       };
+    } catch (err: any) {
+      console.warn('[Supabase] Hydration caught error:', err);
+      updateSyncStatus('error');
+      return {
+        entries: getCFSLedgerEntries(),
+        logs: getPersistedMovementLogs(),
+        error: err?.message || 'Hydration exception'
+      };
+    } finally {
+      activeInventoryHydrationPromise = null;
+    }
+  })();
+
+  return activeInventoryHydrationPromise;
+}
+
+function handleLedgerRealtimePayload(payload: any): void {
+  const eventType = String(payload?.eventType || '').toUpperCase();
+  if (eventType === 'DELETE') {
+    const deletedId = payload?.old?.id as string | undefined;
+    if (!deletedId) return;
+    const existing = getCFSLedgerEntries();
+    const target = existing.find((e) => e.id === deletedId);
+    if (!target) return;
+    const remaining = existing.filter((e) => e.id !== deletedId);
+    const updatedRemaining = rollbackShortfillsFromDeletedEntries([target], remaining);
+    saveCFSLedgerEntries(updatedRemaining);
+    dispatchLedgerSyncEvents();
+    return;
+  }
+
+  if (eventType === 'INSERT' || eventType === 'UPDATE') {
+    const row = payload?.new as any;
+    const rawEntry = row?.payload as CFSLedgerEntry | undefined;
+    if (!rawEntry?.id || inFlightDeleteLedgerIds.has(rawEntry.id)) return;
+
+    const syncedIso = rawEntry.cloudSyncedAt || row?.updated_at || new Date().toISOString();
+    const incoming = recomputeCFSDerivedFields({ ...rawEntry, cloudSyncedAt: syncedIso });
+    const incomingMs = new Date(rawEntry.updatedAt || row?.updated_at || rawEntry.createdAt || 0).getTime();
+
+    const existing = getCFSLedgerEntries();
+    const idx = existing.findIndex((e) => e.id === incoming.id);
+    if (idx === -1) {
+      saveCFSLedgerEntries([incoming, ...existing]);
+      dispatchLedgerSyncEvents();
+      return;
     }
 
-    const localEntries = getCFSLedgerEntries();
-    const localMap = new Map<string, CFSLedgerEntry>();
-    localEntries.forEach((e) => localMap.set(e.id, e));
+    const current = existing[idx];
+    const currentMs = new Date(current.updatedAt || current.createdAt || 0).getTime();
+    if (incomingMs < currentMs) return;
 
-    // Merge cloud entries: if present in cloud, merge with payload
-    if (Array.isArray(ledgerRes.data)) {
-      ledgerRes.data.forEach((row: any) => {
-        if (!row.id || !row.payload) return;
-        const cloudEntry = row.payload as CFSLedgerEntry;
-        const local = localMap.get(row.id);
-        if (!local) {
-          localMap.set(row.id, recomputeCFSDerivedFields(cloudEntry));
-        } else {
-          const cloudTime = new Date(row.updated_at || cloudEntry.updatedAt || cloudEntry.createdAt || 0).getTime();
-          const localTime = new Date(local.updatedAt || local.createdAt || 0).getTime();
-          if (cloudTime > localTime) {
-            localMap.set(row.id, recomputeCFSDerivedFields({ ...local, ...cloudEntry }));
-          }
+    const currentComparable = JSON.stringify({ ...current, cloudSyncedAt: undefined });
+    const incomingComparable = JSON.stringify({ ...incoming, cloudSyncedAt: undefined });
+    if (currentComparable === incomingComparable) {
+      if (current.cloudSyncedAt !== syncedIso) {
+        markLedgerEntryCloudSyncedQuietly(current.id, current.updatedAt || current.createdAt, syncedIso);
+      }
+      return;
+    }
+
+    const updated = [...existing];
+    updated[idx] = recomputeCFSDerivedFields({ ...current, ...incoming });
+    saveCFSLedgerEntries(updated);
+    dispatchLedgerSyncEvents();
+  }
+}
+
+function handleMovementLogRealtimePayload(payload: any): void {
+  const eventType = String(payload?.eventType || '').toUpperCase();
+  if (eventType === 'DELETE') {
+    const deletedId = payload?.old?.id as string | undefined;
+    if (!deletedId) return;
+    const existing = getPersistedMovementLogs();
+    if (!existing.some((l) => l.id === deletedId)) return;
+    savePersistedMovementLogs(existing.filter((l) => l.id !== deletedId));
+    dispatchLedgerSyncEvents();
+    return;
+  }
+
+  if (eventType === 'INSERT' || eventType === 'UPDATE') {
+    const row = payload?.new as any;
+    const rawLog = row?.payload as InventoryMovementRecord | undefined;
+    if (!rawLog?.id || inFlightDeleteLogIds.has(rawLog.id)) return;
+
+    const syncedIso = rawLog.cloudSyncedAt || row?.created_at || new Date().toISOString();
+    const incoming: InventoryMovementRecord = { ...rawLog, cloudSyncedAt: syncedIso };
+    const existing = getPersistedMovementLogs();
+    const idx = existing.findIndex((l) => l.id === incoming.id);
+    if (idx === -1) {
+      savePersistedMovementLogs([incoming, ...existing]);
+      dispatchLedgerSyncEvents();
+      return;
+    }
+
+    const currentComparable = JSON.stringify({ ...existing[idx], cloudSyncedAt: undefined });
+    const incomingComparable = JSON.stringify({ ...incoming, cloudSyncedAt: undefined });
+    if (currentComparable === incomingComparable) return;
+
+    const updated = [...existing];
+    updated[idx] = { ...existing[idx], ...incoming };
+    savePersistedMovementLogs(updated);
+    dispatchLedgerSyncEvents();
+  }
+}
+
+let activeInventoryRealtimeRefs = 0;
+let inventoryRealtimeChannel: any = null;
+let removeInventoryWindowListeners: (() => void) | null = null;
+let lastInventoryCatchUpAtMs = 0;
+
+/**
+ * Subscribes to live Supabase Realtime postgres_changes on cfs_inventory_ledger and
+ * cfs_movement_logs, plus focus/visibility/online catch-up hydration across PCs.
+ */
+export function subscribeInventoryRealtime(): () => void {
+  if (typeof window === 'undefined') return () => {};
+  activeInventoryRealtimeRefs += 1;
+
+  if (activeInventoryRealtimeRefs === 1 && supabase && isSupabaseConfigured()) {
+    const client = supabase;
+    inventoryRealtimeChannel = client
+      .channel('ekdant-cfs-live-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'cfs_inventory_ledger' },
+        (payload) => handleLedgerRealtimePayload(payload)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'cfs_movement_logs' },
+        (payload) => handleMovementLogRealtimePayload(payload)
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          updateSyncStatus('synced');
         }
       });
-    }
 
-    const mergedEntries = Array.from(localMap.values());
-    saveCFSLedgerEntries(mergedEntries);
-
-    // Merge movement logs
-    const localLogs = getPersistedMovementLogs();
-    const logMap = new Map<string, InventoryMovementRecord>();
-    localLogs.forEach((l) => logMap.set(l.id, l));
-
-    if (Array.isArray(logsRes.data)) {
-      logsRes.data.forEach((row: any) => {
-        if (!row.id || !row.payload) return;
-        const cloudLog = row.payload as InventoryMovementRecord;
-        if (!logMap.has(row.id)) {
-          logMap.set(row.id, cloudLog);
-        }
-      });
-    }
-
-    const mergedLogs = Array.from(logMap.values());
-    savePersistedMovementLogs(mergedLogs);
-
-    updateSyncStatus('synced');
-    return {
-      entries: mergedEntries,
-      logs: mergedLogs
+    const triggerCatchUpHydration = () => {
+      const now = Date.now();
+      if (now - lastInventoryCatchUpAtMs < 3000) return;
+      lastInventoryCatchUpAtMs = now;
+      void hydrateInventoryFromSupabase();
     };
-  } catch (err) {
-    console.warn('[Supabase] Hydration caught error:', err);
-    updateSyncStatus('error');
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerCatchUpHydration();
+      }
+    };
+
+    window.addEventListener('focus', triggerCatchUpHydration);
+    window.addEventListener('online', triggerCatchUpHydration);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    removeInventoryWindowListeners = () => {
+      window.removeEventListener('focus', triggerCatchUpHydration);
+      window.removeEventListener('online', triggerCatchUpHydration);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+
+    lastInventoryCatchUpAtMs = Date.now();
+    void hydrateInventoryFromSupabase();
+  }
+
+  return () => {
+    activeInventoryRealtimeRefs = Math.max(0, activeInventoryRealtimeRefs - 1);
+    if (activeInventoryRealtimeRefs === 0) {
+      if (inventoryRealtimeChannel && supabase) {
+        void supabase.removeChannel(inventoryRealtimeChannel);
+        inventoryRealtimeChannel = null;
+      }
+      if (removeInventoryWindowListeners) {
+        removeInventoryWindowListeners();
+        removeInventoryWindowListeners = null;
+      }
+    }
+  };
+}
+
+/**
+ * Live Multi-PC Double-Dispatch Guard:
+ * Hydrates fresh state from Supabase (when configured) and verifies every targeted pallet
+ * is still IN_WAREHOUSE with enough floor units before committing Stock-Out deduction.
+ */
+export async function verifyPalletsAvailableForDispatch(
+  shipment: ExtractedShipmentJSON
+): Promise<{ ok: true } | { ok: false; conflictMessage: string }> {
+  if (supabase && isSupabaseConfigured()) {
+    const res = await hydrateInventoryFromSupabase();
+    if (res.error) {
+      return {
+        ok: false,
+        conflictMessage: `Could not verify live warehouse stock against Supabase (${res.error}). Please retry so pallets are not double-dispatched.`
+      };
+    }
+  }
+
+  const freshEntries = getCFSLedgerEntries();
+  const targetPalletIds = new Set(shipment.selectedPalletIds || []);
+  const targetInvoiceSet = new Set(
+    (shipment.invoiceNumbers || []).map((i) => i.trim().toUpperCase()).filter(Boolean)
+  );
+  const targetLedgerIdSet = new Set(shipment.sourceLedgerIds || []);
+
+  // Shipments created from raw uploads without warehouse ledger links don't deduct ledger pallets
+  if (targetLedgerIdSet.size === 0 && targetInvoiceSet.size === 0 && targetPalletIds.size === 0) {
+    return { ok: true };
+  }
+
+  const matchingEntries = freshEntries.filter(
+    (e) =>
+      targetLedgerIdSet.has(e.id) ||
+      targetInvoiceSet.has((e.customInvoiceNo || '').trim().toUpperCase())
+  );
+
+  // If no ledger entry matches at all: either uploaded PDF wasn't linked to ledger OR linked ledger was deleted
+  const hasExplicitLedgerLink = targetLedgerIdSet.size > 0 || targetPalletIds.size > 0;
+  if (matchingEntries.length === 0) {
+    if (hasExplicitLedgerLink) {
+      dispatchLedgerSyncEvents();
+      return {
+        ok: false,
+        conflictMessage: `Target warehouse ledger entry (${(shipment.invoiceNumbers || []).join(', ') || 'selected stock'}) no longer exists — it may have been deleted on another PC.`
+      };
+    }
+    return { ok: true };
+  }
+
+  const conflicts: string[] = [];
+
+  if (targetPalletIds.size > 0) {
+    targetPalletIds.forEach((palletId) => {
+      let foundEntry: CFSLedgerEntry | null = null;
+      let foundPallet: PalletStockUnit | null = null;
+      for (const entry of matchingEntries) {
+        const match = (entry.pallets || []).find((p) => p.id === palletId);
+        if (match) {
+          foundEntry = entry;
+          foundPallet = match;
+          break;
+        }
+      }
+
+      if (!foundEntry || !foundPallet) {
+        conflicts.push(`Selected pallet (${palletId}) was removed or split on another PC.`);
+        return;
+      }
+
+      if (foundPallet.status !== 'IN_WAREHOUSE') {
+        const containerSuffix = foundPallet.containerNo ? ` into Container ${foundPallet.containerNo}` : '';
+        conflicts.push(
+          `Invoice ${foundEntry.customInvoiceNo} Pallet #${foundPallet.palletNumber} is already ${foundPallet.status}${containerSuffix}.`
+        );
+        return;
+      }
+
+      const availableUnits = foundPallet.receivedBatteries ?? 0;
+      const requestedUnits = shipment.selectedPalletUnits?.[foundPallet.id] ?? foundPallet.allocatedUnits ?? availableUnits;
+      if (availableUnits <= 0 || requestedUnits > availableUnits) {
+        conflicts.push(
+          `Invoice ${foundEntry.customInvoiceNo} Pallet #${foundPallet.palletNumber} has ${availableUnits} floor unit(s) available, cannot dispatch ${requestedUnits}.`
+        );
+      }
+    });
+  } else {
+    const anyAvailable = matchingEntries.some((entry) =>
+      (entry.pallets || []).some((p) => p.status === 'IN_WAREHOUSE' && (p.receivedBatteries ?? 0) > 0)
+    );
+    if (!anyAvailable) {
+      conflicts.push(
+        `All pallets for Invoice ${(shipment.invoiceNumbers || []).join(', ') || matchingEntries.map((e) => e.customInvoiceNo).join(', ')} have already been dispatched on another PC.`
+      );
+    }
+  }
+
+  if (conflicts.length > 0) {
+    dispatchLedgerSyncEvents();
     return {
-      entries: getCFSLedgerEntries(),
-      logs: getPersistedMovementLogs()
+      ok: false,
+      conflictMessage: `${conflicts.slice(0, 3).join(' ')}${conflicts.length > 3 ? ` (+${conflicts.length - 3} more)` : ''}`
     };
   }
+
+  return { ok: true };
 }
 
 export function exportInventoryBackupJson(): void {
