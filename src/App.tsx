@@ -11,8 +11,6 @@ import type {
 } from './types/index.ts';
 import {
   createEmptyShipmentJSON,
-  createEmptyDGManifest,
-  createEmptyBLManifest,
   deriveDGManifestFromJSON,
   deriveBLManifestFromDG
 } from './types/index.ts';
@@ -21,6 +19,8 @@ import {
   saveWorkSession,
   getSavedWorkSessions,
   deleteSavedWorkSession,
+  ACTIVE_WORKSPACE_DRAFT_KEY,
+  ACTIVE_PAGE_SESSION_KEY,
   type ArchivedShipment
 } from './utils/storageReset.ts';
 import {
@@ -54,14 +54,56 @@ import { WarehouseInventoryHub } from './components/WarehouseInventoryHub.tsx';
 import { DocumentVaultPage } from './components/DocumentVaultPage.tsx';
 import { syncStage2FieldsToLedger } from './utils/inventoryStore.ts';
 
+interface ActiveWorkspaceDraft {
+  shipmentJson: ExtractedShipmentJSON;
+  dgCustomOverrides: Record<string, string>;
+  blCustomOverrides: Record<string, string>;
+  selectedDgFormatId: string;
+  selectedBlFormatId: string;
+}
+
+function loadActiveWorkspaceDraft(): ActiveWorkspaceDraft | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_WORKSPACE_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ActiveWorkspaceDraft | null;
+    if (!parsed?.shipmentJson || parsed.shipmentJson.isDispatched) return null;
+    const hasCargo =
+      (parsed.shipmentJson.pallets?.length || 0) > 0 ||
+      (parsed.shipmentJson.invoiceNumbers?.length || 0) > 0;
+    return hasCargo ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadInitialActivePage(hasDraft: boolean): PageId {
+  if (typeof window === 'undefined') return 'inventory';
+  try {
+    const raw = window.sessionStorage.getItem(ACTIVE_PAGE_SESSION_KEY) as PageId | null;
+    if (raw === 'workspace') {
+      return hasDraft ? 'workspace' : 'inventory';
+    }
+    if (raw === 'inventory' || raw === 'docs' || raw === 'files' || raw === 'formats') {
+      return raw;
+    }
+  } catch {
+    // ignore sessionStorage read issues
+  }
+  return 'inventory';
+}
+
 export function App(): React.JSX.Element {
-  // Navigation & Shell State - Default to Warehouse as primary page
-  const [activePage, setActivePage] = useState<PageId>('inventory');
-  const [_mode, setMode] = useState<UploadMode | ''>('SINGLE_INVOICE');
+  const [initialDraft] = useState<ActiveWorkspaceDraft | null>(() => loadActiveWorkspaceDraft());
+
+  // Navigation & Shell State - Default to Warehouse as primary page (restores active tab across refresh)
+  const [activePage, setActivePage] = useState<PageId>(() => loadInitialActivePage(Boolean(initialDraft)));
+  const [_mode, setMode] = useState<UploadMode | ''>(() => initialDraft?.shipmentJson.uploadMode || 'SINGLE_INVOICE');
 
   // Ingestion & File State
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
-  const [hasParsed, setHasParsed] = useState(false);
+  const [hasParsed, setHasParsed] = useState<boolean>(() => Boolean(initialDraft));
 
   // Storage Purge & Reset State
   const [isPurging, setIsPurging] = useState(false);
@@ -74,17 +116,30 @@ export function App(): React.JSX.Element {
 
   // Core Shipment & Manifest State
   const [shipmentJson, setShipmentJson] = useState<ExtractedShipmentJSON>(() =>
-    createEmptyShipmentJSON('SINGLE_INVOICE')
+    initialDraft?.shipmentJson || createEmptyShipmentJSON('SINGLE_INVOICE')
   );
-  const [dgManifest, setDgManifest] = useState<DGManifest>(() => createEmptyDGManifest());
-  const [blManifest, setBlManifest] = useState<BLManifest>(() => createEmptyBLManifest());
+  const [dgManifest, setDgManifest] = useState<DGManifest>(() =>
+    deriveDGManifestFromJSON(initialDraft?.shipmentJson || createEmptyShipmentJSON('SINGLE_INVOICE'))
+  );
+  const [blManifest, setBlManifest] = useState<BLManifest>(() => {
+    const base = initialDraft?.shipmentJson || createEmptyShipmentJSON('SINGLE_INVOICE');
+    return deriveBLManifestFromDG(deriveDGManifestFromJSON(base), undefined, base);
+  });
 
   // Carrier Formats & Overrides
   const [formats, setFormats] = useState<FormatSchemaJSON[]>(() => getSavedFormats());
-  const [selectedDgFormatId, setSelectedDgFormatId] = useState<string>(DEFAULT_DG_FORMAT.formatId);
-  const [selectedBlFormatId, setSelectedBlFormatId] = useState<string>(DEFAULT_BL_FORMAT.formatId);
-  const [dgCustomOverrides, setDgCustomOverrides] = useState<Record<string, string>>({});
-  const [blCustomOverrides, setBlCustomOverrides] = useState<Record<string, string>>({});
+  const [selectedDgFormatId, setSelectedDgFormatId] = useState<string>(
+    () => initialDraft?.selectedDgFormatId || DEFAULT_DG_FORMAT.formatId
+  );
+  const [selectedBlFormatId, setSelectedBlFormatId] = useState<string>(
+    () => initialDraft?.selectedBlFormatId || DEFAULT_BL_FORMAT.formatId
+  );
+  const [dgCustomOverrides, setDgCustomOverrides] = useState<Record<string, string>>(
+    () => initialDraft?.dgCustomOverrides || {}
+  );
+  const [blCustomOverrides, setBlCustomOverrides] = useState<Record<string, string>>(
+    () => initialDraft?.blCustomOverrides || {}
+  );
 
   // Format Adder Page State
   const [formatUploadDocType, setFormatUploadDocType] = useState<FormatDocumentType>('DG');
@@ -102,13 +157,36 @@ export function App(): React.JSX.Element {
   const [showUploadConfirmModal, setShowUploadConfirmModal] = useState(false);
   const [saveToastMessage, setSaveToastMessage] = useState<string | null>(null);
 
-  // Purge workspace storage on initial mount
+  // Persist active tab route in sessionStorage so accidental refreshes stay on the current view
   useEffect(() => {
-    purgeAllWorkspaceStorage()
-      .catch((err) => {
-        console.error('Initial storage purge failed:', err);
-      });
-  }, []);
+    try {
+      window.sessionStorage.setItem(ACTIVE_PAGE_SESSION_KEY, activePage);
+    } catch {
+      // non-fatal
+    }
+  }, [activePage]);
+
+  // Persist active in-progress Dispatch draft across page refreshes; clear once dispatched or empty
+  useEffect(() => {
+    try {
+      const hasCargo =
+        (shipmentJson.pallets?.length || 0) > 0 || (shipmentJson.invoiceNumbers?.length || 0) > 0;
+      if (hasParsed && !shipmentJson.isDispatched && hasCargo) {
+        const payload: ActiveWorkspaceDraft = {
+          shipmentJson,
+          dgCustomOverrides,
+          blCustomOverrides,
+          selectedDgFormatId,
+          selectedBlFormatId
+        };
+        window.localStorage.setItem(ACTIVE_WORKSPACE_DRAFT_KEY, JSON.stringify(payload));
+      } else {
+        window.localStorage.removeItem(ACTIVE_WORKSPACE_DRAFT_KEY);
+      }
+    } catch {
+      // ignore storage quota issues
+    }
+  }, [hasParsed, shipmentJson, dgCustomOverrides, blCustomOverrides, selectedDgFormatId, selectedBlFormatId]);
 
   const resetSessionState = (selectedMode: UploadMode | '') => {
     const effectiveMode = selectedMode || 'SINGLE_INVOICE';
@@ -234,9 +312,13 @@ export function App(): React.JSX.Element {
     setDgManifest(derivedDg);
     const derivedBl = deriveBLManifestFromDG(derivedDg, undefined, shipment);
     setBlManifest(derivedBl);
-    if (shipment.carrierName) {
-      setSelectedDgFormatId(detectRecommendedDgTemplate(shipment.carrierName));
-    }
+    // Prevent stale manual DG/BL edits from a previous shipment from bleeding onto newly picked stock
+    setDgCustomOverrides({});
+    setBlCustomOverrides({});
+    setSelectedDgFormatId(
+      shipment.carrierName ? detectRecommendedDgTemplate(shipment.carrierName) : DEFAULT_DG_FORMAT.formatId
+    );
+    setSelectedBlFormatId(DEFAULT_BL_FORMAT.formatId);
     setHasParsed(true);
     setActivePage('workspace');
     setSaveToastMessage(`Loaded ${shipment.pallets?.length || 0} pallets from Warehouse into Dispatch Tool!`);

@@ -16,6 +16,21 @@ export interface ArchivedShipment {
 }
 
 const STORAGE_SAVED_SESSIONS_KEY = 'ekdant_saved_work_sessions_v1';
+export const ACTIVE_WORKSPACE_DRAFT_KEY = 'ekdant_active_workspace_draft_v1';
+export const WAREHOUSE_UI_STATE_KEY = 'ekdant_warehouse_ui_state_v1';
+export const ACTIVE_PAGE_SESSION_KEY = 'ekdant_active_page_v1';
+
+const KNOWN_INDEXED_DB_NAMES = [
+  'ekdant_workspace_db_v1',
+  'ekdant_workspace_db',
+  'ekdant_storage',
+  'ekdant-storage',
+  'ekdant_db',
+  'keyval-store'
+];
+
+// Never delete the 8-Document Vault binary database during workspace cleanup
+const PROTECTED_INDEXED_DB_NAMES = new Set<string>(['ekdant_document_vault_db_v1']);
 
 /**
  * Returns saved work sessions from localStorage (persisted across sessions)
@@ -85,15 +100,6 @@ export function deleteSavedWorkSession(id: string): void {
 
 // In-memory archive store for current session isolation
 let inMemoryArchive: ArchivedShipment[] = [];
-
-const KNOWN_INDEXED_DB_NAMES = [
-  'ekdant_workspace_db_v1',
-  'ekdant_workspace_db',
-  'ekdant_storage',
-  'ekdant-storage',
-  'ekdant_db',
-  'keyval-store'
-];
 
 /**
  * Completely purges all browser storage:
@@ -168,12 +174,12 @@ export async function purgeAllWorkspaceStorage(): Promise<void> {
 
       const dbNamesToDelete = new Set<string>(KNOWN_INDEXED_DB_NAMES);
 
-      // If browser supports indexedDB.databases(), discover and delete all DBs
+      // If browser supports indexedDB.databases(), discover legacy DBs while protecting Docs Vault
       if (typeof window.indexedDB.databases === 'function') {
         try {
           const dbs = await window.indexedDB.databases();
           for (const db of dbs) {
-            if (db.name) {
+            if (db.name && !PROTECTED_INDEXED_DB_NAMES.has(db.name)) {
               dbNamesToDelete.add(db.name);
             }
           }
@@ -182,7 +188,11 @@ export async function purgeAllWorkspaceStorage(): Promise<void> {
         }
       }
 
-      await Promise.all(Array.from(dbNamesToDelete).map((name) => deleteDb(name)));
+      await Promise.all(
+        Array.from(dbNamesToDelete)
+          .filter((name) => !PROTECTED_INDEXED_DB_NAMES.has(name))
+          .map((name) => deleteDb(name))
+      );
     }
   }
 

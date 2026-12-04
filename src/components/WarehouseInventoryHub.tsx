@@ -67,6 +67,7 @@ import {
 import { ManualInwardModal } from './ManualInwardModal.tsx';
 import { CompactInvoiceBlock } from './CompactInvoiceBlock.tsx';
 import { getVaultStorageStats, hydrateVaultFromSupabase } from '../utils/documentVault.ts';
+import { WAREHOUSE_UI_STATE_KEY } from '../utils/storageReset.ts';
 
 interface WarehouseInventoryHubProps {
   onLoadShipmentIntoWorkspace: (shipment: ExtractedShipmentJSON) => void;
@@ -163,6 +164,53 @@ function getEntryShortfallStats(entry: CFSLedgerEntry, targetMonth?: string) {
 // 4. reports (Monthly Live Reports & 25-Col Master Export)
 export type HubSection = 'inventory' | 'status_logs' | 'stock_ledgers' | 'reports';
 
+interface PersistedWarehouseUiState {
+  activeSection?: HubSection;
+  searchQuery?: string;
+  customerFilter?: string;
+  selectedMonth?: CFSMonth;
+  dateFrom?: string;
+  dateTo?: string;
+  selectedPalletIds?: string[];
+  selectedDispatchCustomer?: string;
+  expandedInventoryInvoiceIds?: string[];
+  collapsedInwardBatchIds?: string[];
+  inventoryStatusFilter?: 'ALL' | 'IN_WAREHOUSE' | 'PARTIALLY_RECEIVED' | 'NOT_RECEIVED' | 'SHORTFILL' | 'SHORTFALL';
+  statusLogFilter?: 'ALL' | 'IN_WAREHOUSE' | 'PARTIAL_DISPATCH' | 'DISPATCHED' | 'SHORTFALL' | 'SHORTFILL';
+  expandedStatusLogInvoiceIds?: string[];
+  shortfallLedgerFilter?: 'ALL' | 'OPEN' | 'CLEARED';
+}
+
+function getAvailablePalletIdSet(entries: CFSLedgerEntry[]): Set<string> {
+  const valid = new Set<string>();
+  entries.forEach((e) => {
+    (e.pallets || []).forEach((p) => {
+      if (p.status === 'IN_WAREHOUSE' && (p.remainingUnits ?? p.receivedBatteries) > 0) {
+        valid.add(p.id);
+      }
+    });
+  });
+  return valid;
+}
+
+function loadPersistedWarehouseUiState(initialEntries: CFSLedgerEntry[]): PersistedWarehouseUiState {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.sessionStorage.getItem(WAREHOUSE_UI_STATE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as PersistedWarehouseUiState;
+    const validIds = getAvailablePalletIdSet(initialEntries);
+    const filteredSelected = (parsed.selectedPalletIds || []).filter((id) => validIds.has(id));
+    return {
+      ...parsed,
+      selectedPalletIds: filteredSelected,
+      selectedDispatchCustomer: filteredSelected.length > 0 ? (parsed.selectedDispatchCustomer || '') : ''
+    };
+  } catch {
+    return {};
+  }
+}
+
 export function WarehouseInventoryHub({
   onLoadShipmentIntoWorkspace,
   onNavigateToWorkspace,
@@ -170,8 +218,62 @@ export function WarehouseInventoryHub({
   activeShipmentJson: _activeShipmentJson
 }: WarehouseInventoryHubProps): React.JSX.Element {
   const [entries, setEntries] = useState<CFSLedgerEntry[]>(() => getCFSLedgerEntries());
+  const [initialUi] = useState<PersistedWarehouseUiState>(() => loadPersistedWarehouseUiState(entries));
   const [trashBinItems, setTrashBinItems] = useState<TrashBinItem[]>(() => getCFSTrashBinEntries());
   const [vaultDocCount, setVaultDocCount] = useState<number>(() => getVaultStorageStats().count);
+
+  const [activeSection, setActiveSection] = useState<HubSection>(() => initialUi.activeSection || 'inventory');
+
+  // Filters
+  const [searchQuery, setSearchQuery] = useState<string>(() => initialUi.searchQuery || '');
+  const [customerFilter, setCustomerFilter] = useState<string>(() => initialUi.customerFilter || 'ALL');
+  const [selectedMonth, setSelectedMonth] = useState<CFSMonth>(() => initialUi.selectedMonth || 'ALL');
+  const [dateFrom, setDateFrom] = useState<string>(() => initialUi.dateFrom || '');
+  const [dateTo, setDateTo] = useState<string>(() => initialUi.dateTo || '');
+
+  // 1. Inventory States (Strictly Available Stock)
+  const [selectedPalletIds, setSelectedPalletIds] = useState<Set<string>>(() => new Set(initialUi.selectedPalletIds || []));
+  const [selectedDispatchCustomer, setSelectedDispatchCustomer] = useState<string>(() => initialUi.selectedDispatchCustomer || '');
+  const [expandedInventoryInvoiceIds, setExpandedInventoryInvoiceIds] = useState<Set<string>>(
+    () => new Set(initialUi.expandedInventoryInvoiceIds || [])
+  );
+  const [collapsedInwardBatchIds, setCollapsedInwardBatchIds] = useState<Set<string>>(
+    () => new Set(initialUi.collapsedInwardBatchIds || [])
+  );
+  const [inventoryStatusFilter, setInventoryStatusFilter] = useState<
+    'ALL' | 'IN_WAREHOUSE' | 'PARTIALLY_RECEIVED' | 'NOT_RECEIVED' | 'SHORTFILL' | 'SHORTFALL'
+  >(() => initialUi.inventoryStatusFilter || 'ALL');
+
+  // 2. Status Logs States (Consolidated Status Tracker + Chronological Activity Tracks)
+  const [statusLogFilter, setStatusLogFilter] = useState<
+    'ALL' | 'IN_WAREHOUSE' | 'PARTIAL_DISPATCH' | 'DISPATCHED' | 'SHORTFALL' | 'SHORTFILL'
+  >(() => initialUi.statusLogFilter || 'ALL');
+  const [expandedStatusLogInvoiceIds, setExpandedStatusLogInvoiceIds] = useState<Set<string>>(
+    () => new Set(initialUi.expandedStatusLogInvoiceIds || [])
+  );
+
+  // 3. Stock Ledgers (Shortfall & Shortfill Tracking) States
+  const [shortfallLedgerFilter, setShortfallLedgerFilter] = useState<'ALL' | 'OPEN' | 'CLEARED'>(
+    () => initialUi.shortfallLedgerFilter || 'ALL'
+  );
+
+  const pruneSelectedPalletsForEntries = (latestEntries: CFSLedgerEntry[]) => {
+    const validIds = getAvailablePalletIdSet(latestEntries);
+    let emptied = false;
+    setSelectedPalletIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      });
+      if (!changed) return prev;
+      if (next.size === 0) emptied = true;
+      return next;
+    });
+    if (emptied) setSelectedDispatchCustomer('');
+  };
 
   useEffect(() => {
     const refreshVault = () => setVaultDocCount(getVaultStorageStats().count);
@@ -182,13 +284,17 @@ export function WarehouseInventoryHub({
   useEffect(() => {
     // Stale-While-Revalidate Cloud Hydration on mount
     hydrateInventoryFromSupabase().then(() => {
-      setEntries(getCFSLedgerEntries());
+      const latest = getCFSLedgerEntries();
+      setEntries(latest);
+      pruneSelectedPalletsForEntries(latest);
     });
     void hydrateVaultFromSupabase();
 
     const handleStorageOrLedgerChange = () => {
-      setEntries(getCFSLedgerEntries());
+      const latest = getCFSLedgerEntries();
+      setEntries(latest);
       setTrashBinItems(getCFSTrashBinEntries());
+      pruneSelectedPalletsForEntries(latest);
     };
 
     window.addEventListener('storage', handleStorageOrLedgerChange);
@@ -199,30 +305,6 @@ export function WarehouseInventoryHub({
     };
   }, []);
 
-  const [activeSection, setActiveSection] = useState<HubSection>('inventory');
-
-  // Filters
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [customerFilter, setCustomerFilter] = useState<string>('ALL');
-  const [selectedMonth, setSelectedMonth] = useState<CFSMonth>('ALL');
-  const [dateFrom, setDateFrom] = useState<string>('');
-  const [dateTo, setDateTo] = useState<string>('');
-
-  // 1. Inventory States (Strictly Available Stock)
-  const [selectedPalletIds, setSelectedPalletIds] = useState<Set<string>>(new Set());
-  const [selectedDispatchCustomer, setSelectedDispatchCustomer] = useState<string>('');
-  const [expandedInventoryInvoiceIds, setExpandedInventoryInvoiceIds] = useState<Set<string>>(new Set());
-  const [collapsedInwardBatchIds, setCollapsedInwardBatchIds] = useState<Set<string>>(new Set());
-  const [inventoryStatusFilter, setInventoryStatusFilter] = useState<
-    'ALL' | 'IN_WAREHOUSE' | 'PARTIALLY_RECEIVED' | 'NOT_RECEIVED' | 'SHORTFILL' | 'SHORTFALL'
-  >('ALL');
-
-  // 2. Status Logs States (Consolidated Status Tracker + Chronological Activity Tracks)
-  const [statusLogFilter, setStatusLogFilter] = useState<
-    'ALL' | 'IN_WAREHOUSE' | 'PARTIAL_DISPATCH' | 'DISPATCHED' | 'SHORTFALL' | 'SHORTFILL'
-  >('ALL');
-  const [expandedStatusLogInvoiceIds, setExpandedStatusLogInvoiceIds] = useState<Set<string>>(new Set());
-
   const toggleStatusLogExpand = (invId: string) => {
     setExpandedStatusLogInvoiceIds((prev) => {
       const next = new Set(prev);
@@ -232,8 +314,45 @@ export function WarehouseInventoryHub({
     });
   };
 
-  // 3. Stock Ledgers (Shortfall & Shortfill Tracking) States
-  const [shortfallLedgerFilter, setShortfallLedgerFilter] = useState<'ALL' | 'OPEN' | 'CLEARED'>('ALL');
+  // Preserve active filters, section tab, and picked pallet selection across page switches & refreshes
+  useEffect(() => {
+    try {
+      const stateToSave: PersistedWarehouseUiState = {
+        activeSection,
+        searchQuery,
+        customerFilter,
+        selectedMonth,
+        dateFrom,
+        dateTo,
+        selectedPalletIds: Array.from(selectedPalletIds),
+        selectedDispatchCustomer,
+        expandedInventoryInvoiceIds: Array.from(expandedInventoryInvoiceIds),
+        collapsedInwardBatchIds: Array.from(collapsedInwardBatchIds),
+        inventoryStatusFilter,
+        statusLogFilter,
+        expandedStatusLogInvoiceIds: Array.from(expandedStatusLogInvoiceIds),
+        shortfallLedgerFilter
+      };
+      window.sessionStorage.setItem(WAREHOUSE_UI_STATE_KEY, JSON.stringify(stateToSave));
+    } catch {
+      // non-fatal
+    }
+  }, [
+    activeSection,
+    searchQuery,
+    customerFilter,
+    selectedMonth,
+    dateFrom,
+    dateTo,
+    selectedPalletIds,
+    selectedDispatchCustomer,
+    expandedInventoryInvoiceIds,
+    collapsedInwardBatchIds,
+    inventoryStatusFilter,
+    statusLogFilter,
+    expandedStatusLogInvoiceIds,
+    shortfallLedgerFilter
+  ]);
 
   // Stuffing & Dispatch Modal State
   const [showManualInwardModal, setShowManualInwardModal] = useState<boolean>(false);
@@ -320,6 +439,7 @@ export function WarehouseInventoryHub({
     const loaded = getCFSLedgerEntries();
     setEntries(loaded);
     setTrashBinItems(getCFSTrashBinEntries());
+    pruneSelectedPalletsForEntries(loaded);
   };
 
   // Customer Summaries for Customer Dropdown
