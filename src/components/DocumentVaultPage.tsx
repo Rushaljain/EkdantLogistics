@@ -55,6 +55,15 @@ interface DocumentVaultPageProps {
   onNavigatePage: (page: PageId) => void;
 }
 
+function escapeHtml(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 interface PreviewModalState {
   record: VaultDocumentRecord;
   fileName: string;
@@ -118,7 +127,8 @@ export function DocumentVaultPage({
         window.print();
         return;
       }
-      printWin.document.write(`<!DOCTYPE html><html><head><title>${previewState.fileName}</title></head><body>${docxHostRef.current.innerHTML}</body></html>`);
+      const safeTitle = escapeHtml(previewState.fileName);
+      printWin.document.write(`<!DOCTYPE html><html><head><title>${safeTitle}</title></head><body>${docxHostRef.current.innerHTML}</body></html>`);
       printWin.document.close();
       printWin.focus();
       setTimeout(() => {
@@ -129,7 +139,9 @@ export function DocumentVaultPage({
     if (previewState.kind === 'image' && previewState.objectUrl) {
       const printWin = window.open('', '_blank');
       if (!printWin) return;
-      printWin.document.write(`<!DOCTYPE html><html><head><title>${previewState.fileName}</title><style>body{margin:0;display:flex;justify-content:center;align-items:flex-start;}img{max-width:100%;height:auto;}</style></head><body><img src="${previewState.objectUrl}" onload="window.print()" /></body></html>`);
+      const safeTitle = escapeHtml(previewState.fileName);
+      const safeSrc = escapeHtml(previewState.objectUrl);
+      printWin.document.write(`<!DOCTYPE html><html><head><title>${safeTitle}</title><style>body{margin:0;display:flex;justify-content:center;align-items:flex-start;}img{max-width:100%;height:auto;}</style></head><body><img src="${safeSrc}" onload="window.print()" /></body></html>`);
       printWin.document.close();
       return;
     }
@@ -972,6 +984,7 @@ export function DocumentVaultPage({
                   <iframe
                     ref={previewIframeRef}
                     srcDoc={previewState.htmlContent}
+                    sandbox="allow-same-origin allow-modals"
                     title={previewState.fileName}
                     onLoad={() => {
                       if (previewState.autoPrint) {

@@ -10,8 +10,9 @@ if (supabaseUrl && supabaseAnonKey && supabaseUrl.trim() !== '' && supabaseAnonK
   try {
     client = createClient(supabaseUrl.trim(), supabaseAnonKey.trim(), {
       auth: {
-        persistSession: false,
-        autoRefreshToken: false
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: false
       }
     });
   } catch (err) {

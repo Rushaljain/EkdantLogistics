@@ -177,12 +177,9 @@ export function App(): React.JSX.Element {
     }
   }, [activePage]);
 
-  // Keep Warehouse Inventory, Document Vault, Activity Logs & User Accounts live-synced across concurrent PCs
+  // Keep Auth session state & window events active regardless of sign-in status
   useEffect(() => {
-    const stopInventoryRealtime = subscribeInventoryRealtime();
-    const stopVaultRealtime = subscribeVaultRealtime();
     const stopAccountsRealtime = subscribeAccountsRealtime();
-    const stopActivityRealtime = subscribeActivityLogsRealtime();
     const handleCustomKeyCleared = () => setCustomApiKey('');
     const handleAuthUpdated = () => setAuthSession(getActiveAuthSession());
     const handleNavigateEvent = (ev: Event) => {
@@ -196,12 +193,22 @@ export function App(): React.JSX.Element {
       window.removeEventListener('ekdant-custom-key-cleared', handleCustomKeyCleared);
       window.removeEventListener('ekdant-auth-updated', handleAuthUpdated);
       window.removeEventListener('ekdant-navigate-page', handleNavigateEvent);
-      stopInventoryRealtime();
-      stopVaultRealtime();
       stopAccountsRealtime();
-      stopActivityRealtime();
     };
   }, []);
+
+  // Gate Warehouse Inventory, Document Vault & Activity Logs cloud sync behind an authenticated session
+  useEffect(() => {
+    if (!authSession?.userId) return;
+    const stopInventoryRealtime = subscribeInventoryRealtime();
+    const stopVaultRealtime = subscribeVaultRealtime();
+    const stopActivityRealtime = subscribeActivityLogsRealtime();
+    return () => {
+      stopInventoryRealtime();
+      stopVaultRealtime();
+      stopActivityRealtime();
+    };
+  }, [authSession?.userId]);
 
   // Persist active in-progress Dispatch draft across page refreshes; clear once dispatched or empty
   useEffect(() => {

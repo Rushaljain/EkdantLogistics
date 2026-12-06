@@ -388,7 +388,7 @@ export function AccountMenuButton(): React.JSX.Element | null {
                     setPwError(null);
                     setPwSuccess(null);
                   }}
-                  placeholder="New Password (min 4 chars)"
+                  placeholder="New Password (min 6 chars)"
                   className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-xs text-content-primary focus:outline-none focus:border-brand-primary"
                 />
 
@@ -442,7 +442,9 @@ export function AccountMenuButton(): React.JSX.Element | null {
             <span className="text-[10px] text-content-muted font-mono truncate">
               {account.passwordUpdatedAt
                 ? `Pw changed: ${formatActivityTime(account.passwordUpdatedAt)}`
-                : 'Default password active'}
+                : account.authMode === 'supabase'
+                  ? 'Managed via Supabase Auth'
+                  : 'Local Dev Session'}
             </span>
             <button
               type="button"

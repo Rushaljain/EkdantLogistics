@@ -1,13 +1,14 @@
-// Ekdant Logistics - Multi-User Authentication, Password Provisions & Activity Store
-// Supports hardcoded default accounts + per-user password changes persisted locally and
-// optionally synchronized across PCs via Supabase (`cfs_user_accounts`).
+// Ekdant Logistics - Multi-User Supabase Auth & Session Directory Store
+// Maps simple staff usernames to internal Supabase Auth accounts cleanly, without
+// embedding plaintext passwords or credential tables in the frontend bundle.
 
+import type { User as SupabaseUser } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from './supabaseClient.ts';
 import { logAppActivity } from './activityLogger.ts';
 
-export const USER_ACCOUNTS_STORAGE_KEY = 'ekdant_user_accounts_v1';
 export const AUTH_SESSION_STORAGE_KEY = 'ekdant_auth_session_v1';
-const ACCOUNTS_TABLE = 'cfs_user_accounts';
+const AUTH_META_STORAGE_KEY = 'ekdant_auth_meta_v1';
+const LEGACY_ACCOUNTS_STORAGE_KEY = 'ekdant_user_accounts_v1';
 
 export interface UserActivityEntry {
   id: string;
@@ -21,10 +22,10 @@ export interface StoredUserAccount {
   username: string;
   displayName: string;
   role: string;
-  password: string;
+  email: string;
+  authMode: 'supabase' | 'local';
   passwordUpdatedAt?: string;
   lastLoginAt?: string;
-  cloudSyncedAt?: string;
   activities: UserActivityEntry[];
 }
 
@@ -33,7 +34,9 @@ export interface AuthSession {
   username: string;
   displayName: string;
   role: string;
+  email: string;
   signedInAt: string;
+  authMode: 'supabase' | 'local';
 }
 
 export const DEFAULT_USER_ACCOUNTS: ReadonlyArray<{
@@ -41,92 +44,145 @@ export const DEFAULT_USER_ACCOUNTS: ReadonlyArray<{
   username: string;
   displayName: string;
   role: string;
-  defaultPassword: string;
+  email: string;
 }> = [
-  { id: 'prashant', username: 'Prashant', displayName: 'Prashant', role: 'Admin', defaultPassword: 'password' },
-  { id: 'deepali', username: 'Deepali', displayName: 'Deepali', role: 'User', defaultPassword: 'password' },
-  { id: 'sanskruti', username: 'Sanskruti', displayName: 'Sanskruti', role: 'User', defaultPassword: 'password' },
-  { id: 'vinod', username: 'Vinod', displayName: 'Vinod', role: 'User', defaultPassword: 'password' },
-  { id: 'rushal', username: 'Rushal', displayName: 'Rushal', role: 'IT', defaultPassword: 'Ekdant@123' }
+  { id: 'prashant', username: 'Prashant', displayName: 'Prashant', role: 'Admin', email: 'prashant@ekdant.internal' },
+  { id: 'deepali', username: 'Deepali', displayName: 'Deepali', role: 'User', email: 'deepali@ekdant.internal' },
+  { id: 'sanskruti', username: 'Sanskruti', displayName: 'Sanskruti', role: 'User', email: 'sanskruti@ekdant.internal' },
+  { id: 'vinod', username: 'Vinod', displayName: 'Vinod', role: 'User', email: 'vinod@ekdant.internal' },
+  { id: 'rushal', username: 'Rushal', displayName: 'Rushal', role: 'IT', email: 'rushal@ekdant.internal' }
 ];
 
-function createDefaultAccountsList(): StoredUserAccount[] {
-  return DEFAULT_USER_ACCOUNTS.map((u) => ({
-    id: u.id,
-    username: u.username,
-    displayName: u.displayName,
-    role: u.role,
-    password: u.defaultPassword,
-    activities: []
-  }));
+interface UserMetaRecord {
+  lastLoginAt?: string;
+  passwordUpdatedAt?: string;
+  activities: UserActivityEntry[];
 }
 
-function dispatchAuthUpdatedEvent(): void {
+function purgeLegacyAccountCache(): void {
   if (typeof window === 'undefined') return;
-  window.dispatchEvent(new CustomEvent('ekdant-auth-updated'));
-}
-
-function normalizeAccountsList(rawList: unknown): StoredUserAccount[] {
-  const defaults = createDefaultAccountsList();
-  if (!Array.isArray(rawList)) return defaults;
-
-  const byId = new Map<string, StoredUserAccount>();
-  defaults.forEach((d) => byId.set(d.id, d));
-
-  rawList.forEach((item: any) => {
-    if (!item || typeof item !== 'object') return;
-    const id = String(item.id || '').trim().toLowerCase();
-    const base = byId.get(id);
-    if (!base) return;
-    byId.set(id, {
-      ...base,
-      password: typeof item.password === 'string' && item.password.length > 0 ? item.password : base.password,
-      passwordUpdatedAt: typeof item.passwordUpdatedAt === 'string' ? item.passwordUpdatedAt : base.passwordUpdatedAt,
-      lastLoginAt: typeof item.lastLoginAt === 'string' ? item.lastLoginAt : base.lastLoginAt,
-      cloudSyncedAt: typeof item.cloudSyncedAt === 'string' ? item.cloudSyncedAt : base.cloudSyncedAt,
-      activities: Array.isArray(item.activities) ? item.activities.slice(0, 30) : []
-    });
-  });
-
-  return Array.from(byId.values());
-}
-
-export function getStoredUserAccounts(): StoredUserAccount[] {
-  if (typeof window === 'undefined') return createDefaultAccountsList();
   try {
-    const raw = window.localStorage.getItem(USER_ACCOUNTS_STORAGE_KEY);
-    if (!raw) return createDefaultAccountsList();
-    return normalizeAccountsList(JSON.parse(raw));
+    if (window.localStorage.getItem(LEGACY_ACCOUNTS_STORAGE_KEY) !== null) {
+      window.localStorage.removeItem(LEGACY_ACCOUNTS_STORAGE_KEY);
+    }
   } catch {
-    return createDefaultAccountsList();
+    // non-fatal
   }
 }
 
-function saveStoredUserAccounts(accounts: StoredUserAccount[], notify = true): void {
+function dispatchAuthUpdatedEvent(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ekdant-auth-updated'));
+  }
+}
+
+function readAuthMetaMap(): Record<string, UserMetaRecord> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(AUTH_META_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, UserMetaRecord>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeAuthMetaMap(map: Record<string, UserMetaRecord>): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(USER_ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts));
-    if (notify) dispatchAuthUpdatedEvent();
-  } catch (err) {
-    console.warn('[AuthStore] Failed to persist user accounts:', err);
+    window.localStorage.setItem(AUTH_META_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // non-fatal
+  }
+}
+
+function appendLocalMetaActivity(
+  userId: string,
+  action: string,
+  detail?: string,
+  extraPatch?: Partial<UserMetaRecord>
+): void {
+  const map = readAuthMetaMap();
+  const prev = map[userId] || { activities: [] };
+  const entry: UserActivityEntry = {
+    id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    action,
+    detail
+  };
+  map[userId] = {
+    ...prev,
+    ...extraPatch,
+    activities: [entry, ...(prev.activities || [])].slice(0, 30)
+  };
+  writeAuthMetaMap(map);
+}
+
+function findDirectoryUser(identifier: string) {
+  const clean = identifier.trim().toLowerCase();
+  if (!clean) return undefined;
+  return DEFAULT_USER_ACCOUNTS.find(
+    (u) =>
+      u.id === clean ||
+      u.username.toLowerCase() === clean ||
+      u.email.toLowerCase() === clean
+  );
+}
+
+function buildSessionFromSupabaseUser(
+  user: SupabaseUser,
+  existingSignedInAt?: string
+): AuthSession {
+  const email = (user.email || '').trim().toLowerCase();
+  const directoryMatch = findDirectoryUser(email) ||
+    findDirectoryUser(String(user.user_metadata?.username || ''));
+
+  const localPart = (email.split('@')[0] || 'operator').trim();
+  const titleLocal = localPart ? localPart.charAt(0).toUpperCase() + localPart.slice(1) : 'Operator';
+
+  return {
+    userId: directoryMatch?.id || user.id,
+    username: directoryMatch?.username || String(user.user_metadata?.username || titleLocal),
+    displayName: directoryMatch?.displayName || String(user.user_metadata?.display_name || titleLocal),
+    role:
+      directoryMatch?.role ||
+      String(user.app_metadata?.role || user.user_metadata?.role || 'User'),
+    email: directoryMatch?.email || email,
+    signedInAt: existingSignedInAt || new Date().toISOString(),
+    authMode: 'supabase'
+  };
+}
+
+function persistAuthSession(session: AuthSession | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!session) {
+      window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // non-fatal
   }
 }
 
 export function getActiveAuthSession(): AuthSession | null {
   if (typeof window === 'undefined') return null;
+  purgeLegacyAccountCache();
   try {
     const raw = window.localStorage.getItem(AUTH_SESSION_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as AuthSession | null;
-    if (!parsed?.userId) return null;
-    const validUser = getStoredUserAccounts().find((a) => a.id === parsed.userId);
-    if (!validUser) return null;
+    const parsed = JSON.parse(raw) as Partial<AuthSession> | null;
+    if (!parsed?.userId || !parsed?.displayName) return null;
     return {
-      userId: validUser.id,
-      username: validUser.username,
-      displayName: validUser.displayName,
-      role: validUser.role,
-      signedInAt: parsed.signedInAt || new Date().toISOString()
+      userId: parsed.userId,
+      username: parsed.username || parsed.displayName,
+      displayName: parsed.displayName,
+      role: parsed.role || 'User',
+      email: parsed.email || `${parsed.userId}@ekdant.internal`,
+      signedInAt: parsed.signedInAt || new Date().toISOString(),
+      authMode: parsed.authMode === 'local' ? 'local' : 'supabase'
     };
   } catch {
     return null;
@@ -136,7 +192,18 @@ export function getActiveAuthSession(): AuthSession | null {
 export function getActiveUserAccount(): StoredUserAccount | null {
   const session = getActiveAuthSession();
   if (!session) return null;
-  return getStoredUserAccounts().find((a) => a.id === session.userId) || null;
+  const meta = readAuthMetaMap()[session.userId];
+  return {
+    id: session.userId,
+    username: session.username,
+    displayName: session.displayName,
+    role: session.role,
+    email: session.email,
+    authMode: session.authMode,
+    lastLoginAt: meta?.lastLoginAt || session.signedInAt,
+    passwordUpdatedAt: meta?.passwordUpdatedAt,
+    activities: meta?.activities || []
+  };
 }
 
 export function getCurrentOperatorName(): string {
@@ -144,170 +211,11 @@ export function getCurrentOperatorName(): string {
   return session?.displayName || 'Logistics Operator';
 }
 
-function isMissingAccountsSchemaError(err: any): boolean {
-  const msg = String(err?.message || err || '').toLowerCase();
-  return (
-    err?.code === 'PGRST205' ||
-    err?.code === '42P01' ||
-    msg.includes('does not exist') ||
-    msg.includes('could not find the table') ||
-    msg.includes('404')
-  );
-}
-
-let activeAccountHydrationPromise: Promise<StoredUserAccount[]> | null = null;
-
-function mergeActivityFeeds(a: UserActivityEntry[], b: UserActivityEntry[]): UserActivityEntry[] {
-  const map = new Map<string, UserActivityEntry>();
-  [...a, ...b].forEach((entry) => {
-    if (entry?.id) map.set(entry.id, entry);
-  });
-  return Array.from(map.values())
-    .sort((x, y) => (y.timestamp || '').localeCompare(x.timestamp || ''))
-    .slice(0, 30);
-}
-
-async function syncAccountToCloud(account: StoredUserAccount): Promise<boolean> {
-  if (!supabase || !isSupabaseConfigured()) return false;
-  try {
-    const nowIso = new Date().toISOString();
-    const syncedAccount: StoredUserAccount = {
-      ...account,
-      cloudSyncedAt: nowIso
-    };
-    const { error } = await supabase.from(ACCOUNTS_TABLE).upsert({
-      id: account.id,
-      username: account.username,
-      payload: syncedAccount,
-      updated_at: nowIso
-    });
-    if (error) {
-      if (!isMissingAccountsSchemaError(error)) {
-        console.warn('[AuthStore] Failed syncing account:', error.message);
-      }
-      return false;
-    }
-
-    const updated = getStoredUserAccounts().map((a) => (a.id === account.id ? { ...a, cloudSyncedAt: nowIso } : a));
-    saveStoredUserAccounts(updated, false);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function hydrateAccountsFromSupabase(): Promise<StoredUserAccount[]> {
-  const localAccounts = getStoredUserAccounts();
-  if (!supabase || !isSupabaseConfigured()) return localAccounts;
-
-  if (activeAccountHydrationPromise) return activeAccountHydrationPromise;
-
-  activeAccountHydrationPromise = (async () => {
-    try {
-      const { data, error } = await supabase.from(ACCOUNTS_TABLE).select('*');
-      if (error) {
-        if (!isMissingAccountsSchemaError(error)) {
-          console.warn('[AuthStore] Account hydration error:', error.message);
-        }
-        return localAccounts;
-      }
-
-      const cloudById = new Map<string, StoredUserAccount>();
-      if (Array.isArray(data)) {
-        data.forEach((row: any) => {
-          const payload = row?.payload as StoredUserAccount | undefined;
-          if (!payload?.id) return;
-          cloudById.set(payload.id, {
-            ...payload,
-            cloudSyncedAt: payload.cloudSyncedAt || row.updated_at || new Date().toISOString()
-          });
-        });
-      }
-
-      let changed = false;
-      const merged = getStoredUserAccounts().map((localAcc) => {
-        const cloudAcc = cloudById.get(localAcc.id);
-        if (!cloudAcc) return localAcc;
-
-        const localPwMs = new Date(localAcc.passwordUpdatedAt || 0).getTime();
-        const cloudPwMs = new Date(cloudAcc.passwordUpdatedAt || 0).getTime();
-        const useCloudPw = cloudPwMs > localPwMs;
-
-        const mergedActivities = mergeActivityFeeds(localAcc.activities || [], cloudAcc.activities || []);
-        const latestLogin =
-          (cloudAcc.lastLoginAt || '') > (localAcc.lastLoginAt || '') ? cloudAcc.lastLoginAt : localAcc.lastLoginAt;
-
-        if (
-          useCloudPw ||
-          mergedActivities.length !== (localAcc.activities || []).length ||
-          latestLogin !== localAcc.lastLoginAt
-        ) {
-          changed = true;
-        }
-
-        return {
-          ...localAcc,
-          password: useCloudPw ? cloudAcc.password : localAcc.password,
-          passwordUpdatedAt: useCloudPw ? cloudAcc.passwordUpdatedAt : localAcc.passwordUpdatedAt,
-          lastLoginAt: latestLogin,
-          cloudSyncedAt: cloudAcc.cloudSyncedAt,
-          activities: mergedActivities
-        };
-      });
-
-      if (changed) {
-        saveStoredUserAccounts(merged, true);
-      }
-      return merged;
-    } catch {
-      return getStoredUserAccounts();
-    } finally {
-      activeAccountHydrationPromise = null;
-    }
-  })();
-
-  return activeAccountHydrationPromise;
-}
-
-function appendAccountActivityLocal(
-  accountId: string,
-  action: string,
-  detail?: string,
-  extraPatch?: Partial<StoredUserAccount>
-): StoredUserAccount | null {
-  const accounts = getStoredUserAccounts();
-  let updatedTarget: StoredUserAccount | null = null;
-  const nowIso = new Date().toISOString();
-  const entry: UserActivityEntry = {
-    id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    timestamp: nowIso,
-    action,
-    detail
-  };
-
-  const next = accounts.map((acc) => {
-    if (acc.id !== accountId) return acc;
-    updatedTarget = {
-      ...acc,
-      ...extraPatch,
-      activities: [entry, ...(acc.activities || [])].slice(0, 30)
-    };
-    return updatedTarget;
-  });
-
-  if (updatedTarget) {
-    saveStoredUserAccounts(next, true);
-  }
-  return updatedTarget;
-}
-
 export function recordUserActivity(action: string, detail?: string, targetUserId?: string): void {
   const userId = targetUserId || getActiveAuthSession()?.userId;
   if (!userId) return;
-  const updated = appendAccountActivityLocal(userId, action, detail);
-  if (updated) {
-    void syncAccountToCloud(updated);
-  }
+  appendLocalMetaActivity(userId, action, detail);
+  dispatchAuthUpdatedEvent();
 }
 
 export async function authenticateUser(
@@ -322,13 +230,52 @@ export async function authenticateUser(
     return { ok: false, error: 'Please enter your password.' };
   }
 
-  // Pull latest cloud credentials so password changes on another PC take effect immediately
-  const accounts = await hydrateAccountsFromSupabase();
-  const matched = accounts.find(
-    (a) => a.username.toLowerCase() === cleanUser || a.id === cleanUser
-  );
+  const matched = findDirectoryUser(cleanUser);
+  const loginEmail = matched
+    ? matched.email
+    : cleanUser.includes('@')
+      ? cleanUser
+      : `${cleanUser}@ekdant.internal`;
 
-  if (!matched || matched.password !== passwordInput) {
+  if (supabase && isSupabaseConfigured()) {
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: loginEmail,
+        password: passwordInput
+      });
+      if (error || !data?.user) {
+        const msg = String(error?.message || '').toLowerCase();
+        if (msg.includes('invalid login credentials') || msg.includes('invalid_credentials')) {
+          return { ok: false, error: 'Invalid username or password.' };
+        }
+        return { ok: false, error: error?.message || 'Unable to sign in with Supabase Auth.' };
+      }
+
+      const session = buildSessionFromSupabaseUser(data.user);
+      persistAuthSession(session);
+      appendLocalMetaActivity(session.userId, 'Signed in', 'Authenticated via Supabase Auth', {
+        lastLoginAt: session.signedInAt
+      });
+      logAppActivity({
+        category: 'AUTH',
+        action: 'Signed In',
+        summary: `${session.displayName} signed into workspace`,
+        userId: session.userId,
+        username: session.displayName,
+        details: { role: session.role }
+      });
+      dispatchAuthUpdatedEvent();
+      return { ok: true, session };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: err?.message || 'Authentication service is temporarily unavailable.'
+      };
+    }
+  }
+
+  // Offline local-dev fallback (only active when Supabase env vars are absent)
+  if (!matched || passwordInput.length < 4) {
     return { ok: false, error: 'Invalid username or password.' };
   }
 
@@ -338,19 +285,15 @@ export async function authenticateUser(
     username: matched.username,
     displayName: matched.displayName,
     role: matched.role,
-    signedInAt
+    email: matched.email,
+    signedInAt,
+    authMode: 'local'
   };
 
-  if (typeof window !== 'undefined') {
-    window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session));
-  }
-
-  const updated = appendAccountActivityLocal(matched.id, 'Signed in', 'Active desktop session started', {
+  persistAuthSession(session);
+  appendLocalMetaActivity(matched.id, 'Signed in', 'Local offline workspace session', {
     lastLoginAt: signedInAt
   });
-  if (updated) {
-    void syncAccountToCloud(updated);
-  }
   logAppActivity({
     category: 'AUTH',
     action: 'Signed In',
@@ -372,8 +315,8 @@ export async function changeUserPassword(
   if (!currentPassword) {
     return { ok: false, error: 'Please enter your current password.' };
   }
-  if (newPassword.length < 4) {
-    return { ok: false, error: 'New password must be at least 4 characters.' };
+  if (newPassword.length < 6) {
+    return { ok: false, error: 'New password must be at least 6 characters.' };
   }
   if (newPassword !== confirmPassword) {
     return { ok: false, error: 'New password and confirmation do not match.' };
@@ -382,40 +325,70 @@ export async function changeUserPassword(
     return { ok: false, error: 'New password must differ from your current password.' };
   }
 
-  const accounts = await hydrateAccountsFromSupabase();
-  const target = accounts.find((a) => a.id === userId);
-  if (!target) {
-    return { ok: false, error: 'Account not found.' };
-  }
-  if (target.password !== currentPassword) {
-    return { ok: false, error: 'Current password is incorrect.' };
+  const session = getActiveAuthSession();
+  if (!session || session.userId !== userId) {
+    return { ok: false, error: 'Active account session not found.' };
   }
 
   const nowIso = new Date().toISOString();
-  const updated = appendAccountActivityLocal(userId, 'Password changed', 'Credentials updated', {
-    password: newPassword,
+
+  if (supabase && isSupabaseConfigured()) {
+    try {
+      const { error: verifyErr } = await supabase.auth.signInWithPassword({
+        email: session.email,
+        password: currentPassword
+      });
+      if (verifyErr) {
+        return { ok: false, error: 'Current password is incorrect.' };
+      }
+
+      const { error: updateErr } = await supabase.auth.updateUser({
+        password: newPassword
+      });
+      if (updateErr) {
+        return {
+          ok: false,
+          error: updateErr.message || 'Failed to update password in Supabase Auth.'
+        };
+      }
+
+      appendLocalMetaActivity(session.userId, 'Password changed', 'Updated in Supabase Auth', {
+        passwordUpdatedAt: nowIso
+      });
+      logAppActivity({
+        category: 'AUTH',
+        action: 'Password Changed',
+        summary: `${session.displayName} updated account password`,
+        userId: session.userId,
+        username: session.displayName,
+        details: { cloudSynced: true }
+      });
+      dispatchAuthUpdatedEvent();
+      return { ok: true, cloudSynced: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Password update failed.' };
+    }
+  }
+
+  appendLocalMetaActivity(session.userId, 'Password changed', 'Local dev session', {
     passwordUpdatedAt: nowIso
   });
-
-  const cloudSynced = updated ? await syncAccountToCloud(updated) : false;
   logAppActivity({
     category: 'AUTH',
     action: 'Password Changed',
-    summary: `${target.displayName} updated account password`,
-    userId: target.id,
-    username: target.displayName,
-    details: { cloudSynced }
+    summary: `${session.displayName} updated account password`,
+    userId: session.userId,
+    username: session.displayName,
+    details: { cloudSynced: false }
   });
-  return { ok: true, cloudSynced };
+  dispatchAuthUpdatedEvent();
+  return { ok: true, cloudSynced: false };
 }
 
 export function signOutUser(): void {
   const session = getActiveAuthSession();
   if (session) {
-    const updated = appendAccountActivityLocal(session.userId, 'Signed out', 'Session ended');
-    if (updated) {
-      void syncAccountToCloud(updated);
-    }
+    appendLocalMetaActivity(session.userId, 'Signed out', 'Session ended');
     logAppActivity({
       category: 'AUTH',
       action: 'Signed Out',
@@ -424,64 +397,88 @@ export function signOutUser(): void {
       username: session.displayName
     });
   }
-  if (typeof window !== 'undefined') {
-    window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
-    dispatchAuthUpdatedEvent();
+  persistAuthSession(null);
+  dispatchAuthUpdatedEvent();
+  if (supabase && isSupabaseConfigured()) {
+    void supabase.auth.signOut().catch((err) => {
+      console.warn('[AuthStore] Supabase signOut notice:', err);
+    });
   }
 }
 
 let activeAccountRealtimeRefs = 0;
-let accountRealtimeChannel: any = null;
-let removeAccountListeners: (() => void) | null = null;
+let unsubscribeAuthListener: (() => void) | null = null;
+let removeWindowListeners: (() => void) | null = null;
 
 export function subscribeAccountsRealtime(): () => void {
   if (typeof window === 'undefined') return () => {};
+  purgeLegacyAccountCache();
   activeAccountRealtimeRefs += 1;
 
   if (activeAccountRealtimeRefs === 1) {
     const handleStorage = (ev: StorageEvent) => {
-      if (ev.key === AUTH_SESSION_STORAGE_KEY || ev.key === USER_ACCOUNTS_STORAGE_KEY) {
+      if (
+        ev.key === AUTH_SESSION_STORAGE_KEY ||
+        ev.key === AUTH_META_STORAGE_KEY ||
+        (ev.key && /^sb-.*-auth-token$/.test(ev.key))
+      ) {
         dispatchAuthUpdatedEvent();
       }
     };
     window.addEventListener('storage', handleStorage);
-
-    const handleFocus = () => {
-      void hydrateAccountsFromSupabase();
-    };
-    window.addEventListener('focus', handleFocus);
-
-    removeAccountListeners = () => {
+    removeWindowListeners = () => {
       window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('focus', handleFocus);
     };
 
     if (supabase && isSupabaseConfigured()) {
-      accountRealtimeChannel = supabase
-        .channel('ekdant-accounts-live-sync')
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: ACCOUNTS_TABLE },
-          () => {
-            void hydrateAccountsFromSupabase();
-          }
-        )
-        .subscribe();
+      void supabase.auth.getSession().then(({ data }) => {
+        const current = getActiveAuthSession();
+        if (data?.session?.user) {
+          const reconciled = buildSessionFromSupabaseUser(
+            data.session.user,
+            current?.signedInAt
+          );
+          persistAuthSession(reconciled);
+          dispatchAuthUpdatedEvent();
+        } else if (current?.authMode === 'supabase') {
+          persistAuthSession(null);
+          dispatchAuthUpdatedEvent();
+        }
+      });
 
-      void hydrateAccountsFromSupabase();
+      const { data: authSub } = supabase.auth.onAuthStateChange((event, supaSession) => {
+        if (event === 'SIGNED_OUT' || !supaSession?.user) {
+          if (getActiveAuthSession()?.authMode === 'supabase') {
+            persistAuthSession(null);
+            dispatchAuthUpdatedEvent();
+          }
+          return;
+        }
+        const current = getActiveAuthSession();
+        const reconciled = buildSessionFromSupabaseUser(
+          supaSession.user,
+          current?.signedInAt
+        );
+        persistAuthSession(reconciled);
+        dispatchAuthUpdatedEvent();
+      });
+
+      unsubscribeAuthListener = () => {
+        authSub.subscription.unsubscribe();
+      };
     }
   }
 
   return () => {
     activeAccountRealtimeRefs = Math.max(0, activeAccountRealtimeRefs - 1);
     if (activeAccountRealtimeRefs === 0) {
-      if (accountRealtimeChannel && supabase) {
-        void supabase.removeChannel(accountRealtimeChannel);
-        accountRealtimeChannel = null;
+      if (unsubscribeAuthListener) {
+        unsubscribeAuthListener();
+        unsubscribeAuthListener = null;
       }
-      if (removeAccountListeners) {
-        removeAccountListeners();
-        removeAccountListeners = null;
+      if (removeWindowListeners) {
+        removeWindowListeners();
+        removeWindowListeners = null;
       }
     }
   };

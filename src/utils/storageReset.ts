@@ -120,9 +120,17 @@ export async function purgeAllWorkspaceStorage(): Promise<void> {
       const preservedMovementLogs = window.localStorage.getItem('ekdant_cha_movement_logs_v1');
       const preservedDeletedLogs = window.localStorage.getItem('ekdant_cfs_deleted_logs_v1');
       const preservedVaultIndex = window.localStorage.getItem('ekdant_document_vault_index_v1');
-      const preservedUserAccounts = window.localStorage.getItem('ekdant_user_accounts_v1');
       const preservedAuthSession = window.localStorage.getItem('ekdant_auth_session_v1');
+      const preservedAuthMeta = window.localStorage.getItem('ekdant_auth_meta_v1');
       const preservedActivityLogs = window.localStorage.getItem('ekdant_app_activity_logs_v1');
+      const preservedSupabaseAuthKeys: Array<[string, string]> = [];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i);
+        if (k && /^sb-.*-auth-token/.test(k)) {
+          const val = window.localStorage.getItem(k);
+          if (val !== null) preservedSupabaseAuthKeys.push([k, val]);
+        }
+      }
 
       window.localStorage.clear();
 
@@ -150,14 +158,17 @@ export async function purgeAllWorkspaceStorage(): Promise<void> {
       if (preservedVaultIndex) {
         window.localStorage.setItem('ekdant_document_vault_index_v1', preservedVaultIndex);
       }
-      if (preservedUserAccounts) {
-        window.localStorage.setItem('ekdant_user_accounts_v1', preservedUserAccounts);
-      }
       if (preservedAuthSession) {
         window.localStorage.setItem('ekdant_auth_session_v1', preservedAuthSession);
       }
+      if (preservedAuthMeta) {
+        window.localStorage.setItem('ekdant_auth_meta_v1', preservedAuthMeta);
+      }
       if (preservedActivityLogs) {
         window.localStorage.setItem('ekdant_app_activity_logs_v1', preservedActivityLogs);
+      }
+      for (const [k, val] of preservedSupabaseAuthKeys) {
+        window.localStorage.setItem(k, val);
       }
     } catch (e) {
       console.warn('[StorageReset] localStorage clear failed:', e);
