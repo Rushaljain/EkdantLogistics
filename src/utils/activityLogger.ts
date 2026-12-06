@@ -68,6 +68,13 @@ function dispatchActivityUpdatedEvent(): void {
   window.dispatchEvent(new CustomEvent('ekdant-activity-logs-updated'));
 }
 
+const GHOST_USER_IDENTIFIERS = new Set(['rushal', 'rushal@ekdant.internal']);
+
+export function isGhostActor(identifier?: string | null): boolean {
+  const clean = (identifier || '').trim().toLowerCase();
+  return Boolean(clean && GHOST_USER_IDENTIFIERS.has(clean));
+}
+
 export function getAppActivityLogs(): AppActivityLogRecord[] {
   if (typeof window === 'undefined') return [];
   try {
@@ -75,7 +82,9 @@ export function getAppActivityLogs(): AppActivityLogRecord[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as AppActivityLogRecord[];
     return Array.isArray(parsed)
-      ? parsed.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
+      ? parsed
+          .filter((r) => !isGhostActor(r?.userId) && !isGhostActor(r?.username))
+          .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
       : [];
   } catch {
     return [];
@@ -149,12 +158,14 @@ export async function syncActivityLogToCloud(entry: AppActivityLogRecord): Promi
 
 export function logAppActivity(input: LogAppActivityInput): AppActivityLogRecord {
   const actor = readActiveActorFromSession();
+  const effectiveUserId = input.userId || actor.userId;
+  const effectiveUsername = input.username || actor.username;
   const nowIso = new Date().toISOString();
   const record: AppActivityLogRecord = {
     id: `actlog_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     timestamp: nowIso,
-    userId: input.userId || actor.userId,
-    username: input.username || actor.username,
+    userId: effectiveUserId,
+    username: effectiveUsername,
     category: input.category,
     action: input.action,
     summary: input.summary,
@@ -163,6 +174,11 @@ export function logAppActivity(input: LogAppActivityInput): AppActivityLogRecord
     customer: input.customer?.trim() || undefined,
     details: cleanDetailsMap(input.details)
   };
+
+  // Ghost view accounts (e.g. Rushal) do not leave audit/activity log footprints
+  if (isGhostActor(effectiveUserId) || isGhostActor(effectiveUsername)) {
+    return record;
+  }
 
   const existing = getAppActivityLogs();
   saveAppActivityLogs([record, ...existing], true);
@@ -205,7 +221,7 @@ export async function hydrateActivityLogsFromSupabase(): Promise<AppActivityLogR
       if (Array.isArray(data)) {
         data.forEach((row: any) => {
           const payload = row?.payload as AppActivityLogRecord | undefined;
-          if (!payload?.id) return;
+          if (!payload?.id || isGhostActor(payload.userId) || isGhostActor(payload.username)) return;
           if (!byId.has(payload.id)) {
             byId.set(payload.id, {
               ...payload,
@@ -277,7 +293,7 @@ export function subscribeActivityLogsRealtime(): () => void {
           (payload) => {
             const row = payload?.new as any;
             const rec = row?.payload as AppActivityLogRecord | undefined;
-            if (!rec?.id) return;
+            if (!rec?.id || isGhostActor(rec.userId) || isGhostActor(rec.username)) return;
             const current = getAppActivityLogs();
             if (current.some((x) => x.id === rec.id)) return;
             saveAppActivityLogs([{ ...rec, cloudSyncedAt: rec.cloudSyncedAt || row.created_at }, ...current], true);

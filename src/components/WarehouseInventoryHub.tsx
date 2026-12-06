@@ -67,6 +67,7 @@ import {
 import { ManualInwardModal } from './ManualInwardModal.tsx';
 import { CompactInvoiceBlock } from './CompactInvoiceBlock.tsx';
 import { hydrateVaultFromSupabase } from '../utils/documentVault.ts';
+import { isAdminOrITActive } from '../utils/authStore.ts';
 import { WAREHOUSE_UI_STATE_KEY } from '../utils/storageReset.ts';
 
 interface WarehouseInventoryHubProps {
@@ -257,6 +258,7 @@ export function WarehouseInventoryHub({
   const [shortfallLedgerFilter, setShortfallLedgerFilter] = useState<'ALL' | 'OPEN' | 'CLEARED'>(
     () => initialUi.shortfallLedgerFilter || 'ALL'
   );
+  const [canAdminActions, setCanAdminActions] = useState<boolean>(() => isAdminOrITActive());
 
   const pruneSelectedPalletsForEntries = (latestEntries: CFSLedgerEntry[]) => {
     const validIds = getAvailablePalletIdSet(latestEntries);
@@ -292,11 +294,15 @@ export function WarehouseInventoryHub({
       pruneSelectedPalletsForEntries(latest);
     };
 
+    const handleAuthRoleChange = () => setCanAdminActions(isAdminOrITActive());
+
     window.addEventListener('storage', handleStorageOrLedgerChange);
     window.addEventListener('cfs_ledger_updated', handleStorageOrLedgerChange);
+    window.addEventListener('ekdant-auth-updated', handleAuthRoleChange);
     return () => {
       window.removeEventListener('storage', handleStorageOrLedgerChange);
       window.removeEventListener('cfs_ledger_updated', handleStorageOrLedgerChange);
+      window.removeEventListener('ekdant-auth-updated', handleAuthRoleChange);
     };
   }, []);
 
@@ -1314,6 +1320,10 @@ export function WarehouseInventoryHub({
   } | null>(null);
 
   const promptDeleteInvoice = (entry: CFSLedgerEntry) => {
+    if (!isAdminOrITActive()) {
+      showToast('Only Admin / IT can delete warehouse invoices.');
+      return;
+    }
     let warningNotes = '';
     const suppliedFills = getSuppliedShortFillsForInvoice(entry, entries);
     if (suppliedFills.length > 0) {
@@ -1338,6 +1348,10 @@ export function WarehouseInventoryHub({
   };
 
   const promptDeletePallet = (entry: CFSLedgerEntry, pallet: PalletStockUnit) => {
+    if (!isAdminOrITActive()) {
+      showToast('Only Admin / IT can delete warehouse pallets.');
+      return;
+    }
     setItemToDelete({
       type: 'pallet',
       id: entry.id,
@@ -1349,6 +1363,11 @@ export function WarehouseInventoryHub({
 
   const handleConfirmDelete = () => {
     if (!itemToDelete) return;
+    if (!isAdminOrITActive()) {
+      setItemToDelete(null);
+      showToast('Only Admin / IT can delete warehouse records.');
+      return;
+    }
     if (itemToDelete.type === 'invoice' && itemToDelete.id) {
       const entryId = itemToDelete.id;
       const deletedEntry = entries.find((e) => e.id === entryId);
@@ -1483,16 +1502,17 @@ export function WarehouseInventoryHub({
                 <option value="inventory">Warehouse</option>
                 <option value="workspace">Dispatch Tool</option>
                 <option value="docs">Docs Vault</option>
-                <option value="activity">Activity Logs</option>
+                {onOpenActivityLogs && <option value="activity">Activity Logs</option>}
               </select>
               <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             </div>
           </div>
 
           <div className="flex items-center space-x-2">
-            {/* Recycle Bin Button */}
-            {trashBinItems.length > 0 && (
+            {/* Recycle Bin Button (Admin / IT only) */}
+            {canAdminActions && trashBinItems.length > 0 && (
               <button
+                data-testid="recycle-bin-trigger"
                 onClick={() => setShowTrashBinModal(true)}
                 className="px-3 py-1.5 rounded-lg border border-divider hover:bg-slate-100 text-content-secondary hover:text-content-primary text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer shadow-2xs"
                 title="View and recover deleted invoices"
@@ -2119,8 +2139,8 @@ export function WarehouseInventoryHub({
                           setShortfallTargetInvoiceNo(invEntry.customInvoiceNo);
                           setShowManualInwardModal(true);
                         }}
-                        onDeleteInvoice={(invEntry) => promptDeleteInvoice(invEntry)}
-                        onDeletePallet={(invEntry, pallet) => promptDeletePallet(invEntry, pallet)}
+                        onDeleteInvoice={canAdminActions ? (invEntry) => promptDeleteInvoice(invEntry) : undefined}
+                        onDeletePallet={canAdminActions ? (invEntry, pallet) => promptDeletePallet(invEntry, pallet) : undefined}
                         onEditInward={(invEntry) => {
                           setEditingInwardEntry(invEntry);
                           setShowManualInwardModal(true);
@@ -3129,10 +3149,10 @@ export function WarehouseInventoryHub({
                                                   <td className="p-2 border-r border-divider whitespace-nowrap text-[11px] text-content-secondary">
                                                     {t.shippingBillNo ? `SB: ${t.shippingBillNo}` : '—'}
                                                   </td>
-                                                  <td className="p-2 border-r border-divider text-[11px] text-content-muted max-w-[200px]" title={`${t.remarks || '—'}${t.operator ? ` • Operator: ${t.operator}` : ''}`}>
+                                                  <td className="p-2 border-r border-divider text-[11px] text-content-muted max-w-[200px]" title={`${t.remarks || '—'}${t.operator && t.operator.trim().toLowerCase() !== 'rushal' ? ` • Operator: ${t.operator}` : ''}`}>
                                                     <div className="flex flex-col">
                                                       <span className="truncate">{t.remarks || '—'}</span>
-                                                      {t.operator && (
+                                                      {t.operator && t.operator.trim().toLowerCase() !== 'rushal' && (
                                                         <span className="text-[9px] text-content-muted/80">by {t.operator}</span>
                                                       )}
                                                     </div>
@@ -4118,9 +4138,11 @@ export function WarehouseInventoryHub({
                 </div>
               </div>
               <div className="flex items-center space-x-2">
-                {trashBinItems.length > 0 && (
+                {canAdminActions && trashBinItems.length > 0 && (
                   <button
+                    data-testid="empty-bin-btn"
                     onClick={() => {
+                      if (!isAdminOrITActive()) return;
                       if (window.confirm('Permanently empty all items in the Recycle Bin?')) {
                         emptyCFSTrashBin();
                         setTrashBinItems([]);
@@ -4201,17 +4223,21 @@ export function WarehouseInventoryHub({
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>Restore</span>
                         </button>
-                        <button
-                          onClick={() => {
-                            permanentlyDeleteCFSEntry(item.id);
-                            setTrashBinItems(getCFSTrashBinEntries());
-                            showToast('Permanently deleted from Recycle Bin.');
-                          }}
-                          className="p-1.5 text-content-muted hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
-                          title="Delete permanently"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canAdminActions && (
+                          <button
+                            data-testid="perm-delete-bin-btn"
+                            onClick={() => {
+                              if (!isAdminOrITActive()) return;
+                              permanentlyDeleteCFSEntry(item.id);
+                              setTrashBinItems(getCFSTrashBinEntries());
+                              showToast('Permanently deleted from Recycle Bin.');
+                            }}
+                            className="p-1.5 text-content-muted hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
+                            title="Delete permanently"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   );

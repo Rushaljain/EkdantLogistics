@@ -39,7 +39,7 @@ import {
   markLedgerDocumentCreated
 } from '../utils/inventoryStore.ts';
 import { generateManifestHtml } from '../utils/documentExporter.ts';
-import { saveDocumentToVault } from '../utils/documentVault.ts';
+import { archiveGeneratedManifestToVault } from '../utils/documentVault.ts';
 import { InventoryStockSelector } from './InventoryStockSelector.tsx';
 
 export type WorkspaceTab = 'dg_manifest' | 'bl_manifest' | 'container_bay' | 'extracted_data' | 'export_center';
@@ -69,7 +69,7 @@ interface WorkspacePageProps {
   onOpenContainerModal: () => void;
   onNewUpload: () => void;
   onSaveWork?: () => void;
-  onHardReset: () => void;
+  onHardReset?: () => void;
   isPurging: boolean;
   onOpenApiKeyModal: () => void;
   hasCustomKey: boolean;
@@ -186,29 +186,10 @@ export function WorkspacePage({
 
   const archiveWorkspaceDoc = (docType: FormatDocumentType, targetShipment: ExtractedShipmentJSON = shipmentJson) => {
     try {
-      const invList = (targetShipment.invoiceNumbers || [])
-        .map((n) => String(n || '').trim())
-        .filter(Boolean);
-      const primaryInv = invList[0] || targetShipment.bookingNumber || targetShipment.shipperReference || '';
-      if (!primaryInv) return;
       const format = docType === 'DG' ? activeDgFormat : activeBlFormat;
       const fields = docType === 'DG' ? mappedDgFields : mappedBlFields;
       const html = generateManifestHtml(targetShipment, format, fields);
-      const blob = new Blob([html], { type: 'text/html' });
-      const cleanCont = (targetShipment.containerNumber || '').trim();
-      const safeInv = primaryInv.replace(/[^a-zA-Z0-9-_]/g, '_');
-      void saveDocumentToVault({
-        slot: docType === 'DG' ? 'DG_DECLARATION' : 'BILL_OF_LADING',
-        invoiceNo: primaryInv,
-        linkedInvoiceNos: invList.length > 0 ? invList : [primaryInv],
-        containerNo: cleanCont && cleanCont !== '---' ? cleanCont : undefined,
-        customer: targetShipment.consigneeName,
-        fileOrBlob: blob,
-        fileName: `${docType}_Manifest_${safeInv}.html`,
-        mimeType: 'text/html',
-        source: 'GENERATED',
-        suppressActivityLog: true
-      });
+      archiveGeneratedManifestToVault(docType, targetShipment, html);
     } catch (err) {
       console.warn('[WorkspacePage] Failed to archive doc to Vault:', err);
     }
@@ -586,7 +567,7 @@ export function WorkspacePage({
               <option value="workspace">Dispatch Tool</option>
               <option value="inventory">Warehouse</option>
               <option value="docs">Docs Vault</option>
-              <option value="activity">Activity Logs</option>
+              {onOpenActivityLogs && <option value="activity">Activity Logs</option>}
             </select>
             <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
@@ -599,8 +580,9 @@ export function WorkspacePage({
             <button
               type="button"
               onClick={onSaveWork}
+              data-testid="workspace-save-btn"
               className="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-secondary text-content-primary text-xs font-semibold border border-divider transition-all flex items-center space-x-1.5 cursor-pointer shadow-xs hover:border-brand-primary/50"
-              title="Save work (BL, DG, Container placement & Truth JSON) into File Repository"
+              title="Save DG & BL to Docs Vault and store draft in Files repository"
             >
               <Save className="w-3.5 h-3.5 text-brand-primary" />
               <span>Save</span>
@@ -625,16 +607,19 @@ export function WorkspacePage({
             </button>
           )}
 
-          {/* Reset Session */}
-          <button
-            type="button"
-            onClick={onHardReset}
-            disabled={isPurging}
-            className="p-1.5 rounded-lg bg-surface hover:bg-state-error-bg text-content-secondary hover:text-state-error border border-divider transition-colors cursor-pointer"
-            title="Hard Reset Dispatch Tool Storage"
-          >
-            <RotateCcw className={`w-3.5 h-3.5 ${isPurging ? 'animate-spin' : ''}`} />
-          </button>
+          {/* Reset Session (Admin / IT only) */}
+          {onHardReset && (
+            <button
+              type="button"
+              data-testid="workspace-reset-btn"
+              onClick={onHardReset}
+              disabled={isPurging}
+              className="p-1.5 rounded-lg bg-surface hover:bg-state-error-bg text-content-secondary hover:text-state-error border border-divider transition-colors cursor-pointer"
+              title="Hard Reset Dispatch Tool Storage"
+            >
+              <RotateCcw className={`w-3.5 h-3.5 ${isPurging ? 'animate-spin' : ''}`} />
+            </button>
+          )}
 
           <AccountMenuButton />
         </div>

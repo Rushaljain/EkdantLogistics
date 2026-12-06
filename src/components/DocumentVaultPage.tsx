@@ -34,6 +34,7 @@ import type {
 import type { PageId } from './NavigationSidebar.tsx';
 import { AccountMenuButton } from './AccountMenuButton.tsx';
 import { logAppActivity } from '../utils/activityLogger.ts';
+import { isAdminActive, isAdminOrITActive } from '../utils/authStore.ts';
 import { getCFSLedgerEntries, getInvoiceCartingStatus } from '../utils/inventoryStore.ts';
 import {
   VAULT_DOC_SLOTS,
@@ -93,6 +94,8 @@ export function DocumentVaultPage({
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [previewState, setPreviewState] = useState<PreviewModalState | null>(null);
+  const [canAdminActions, setCanAdminActions] = useState<boolean>(() => isAdminOrITActive());
+  const [isAdminOnly, setIsAdminOnly] = useState<boolean>(() => isAdminActive());
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -106,11 +109,17 @@ export function DocumentVaultPage({
       setVaultIndex(getVaultIndex());
       setCloudStatus(getVaultCloudStatus());
     };
+    const refreshAuthRole = () => {
+      setCanAdminActions(isAdminOrITActive());
+      setIsAdminOnly(isAdminActive());
+    };
     window.addEventListener('ekdant-ledger-updated', refreshLedger);
     window.addEventListener('ekdant-vault-updated', refreshVault);
+    window.addEventListener('ekdant-auth-updated', refreshAuthRole);
     return () => {
       window.removeEventListener('ekdant-ledger-updated', refreshLedger);
       window.removeEventListener('ekdant-vault-updated', refreshVault);
+      window.removeEventListener('ekdant-auth-updated', refreshAuthRole);
     };
   }, []);
 
@@ -324,6 +333,10 @@ export function DocumentVaultPage({
   };
 
   const handleDeleteDoc = async (rec: VaultDocumentRecord) => {
+    if (!isAdminOrITActive()) {
+      setErrorMsg('Only Admin / IT can remove documents from Vault.');
+      return;
+    }
     try {
       await deleteVaultDocument(rec.id);
       showToast(`Removed "${rec.fileName}" from Vault.`);
@@ -648,14 +661,17 @@ export function DocumentVaultPage({
                         >
                           <Upload className="w-3 h-3" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteDoc(docRec)}
-                          className="p-1.5 rounded-md text-content-muted hover:text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors"
-                          title="Remove from Vault"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
+                        {canAdminActions && (
+                          <button
+                            type="button"
+                            data-testid="vault-delete-doc-btn"
+                            onClick={() => void handleDeleteDoc(docRec)}
+                            className="p-1.5 rounded-md text-content-muted hover:text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors"
+                            title="Remove from Vault"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ) : (
@@ -720,7 +736,7 @@ export function DocumentVaultPage({
                 <option value="inventory">Warehouse</option>
                 <option value="workspace">Dispatch Tool</option>
                 <option value="docs">Docs Vault</option>
-                <option value="activity">Activity Logs</option>
+                {isAdminOnly && <option value="activity">Activity Logs</option>}
               </select>
               <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             </div>

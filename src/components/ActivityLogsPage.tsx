@@ -17,10 +17,11 @@ import { AccountMenuButton } from './AccountMenuButton.tsx';
 import {
   getAppActivityLogs,
   hydrateActivityLogsFromSupabase,
+  isGhostActor,
   type ActivityCategory,
   type AppActivityLogRecord
 } from '../utils/activityLogger.ts';
-import { DEFAULT_USER_ACCOUNTS } from '../utils/authStore.ts';
+import { VISIBLE_USER_ACCOUNTS } from '../utils/authStore.ts';
 import { getVaultStorageStats } from '../utils/documentVault.ts';
 
 interface ActivityLogsPageProps {
@@ -60,7 +61,7 @@ function escapeCsvCell(val: unknown): string {
 }
 
 const ROLE_BY_USERNAME = new Map<string, string>(
-  DEFAULT_USER_ACCOUNTS.map((u) => [u.displayName.toLowerCase(), u.role])
+  VISIBLE_USER_ACCOUNTS.map((u) => [u.displayName.toLowerCase(), u.role])
 );
 
 function getUserRoleTag(username?: string): string {
@@ -108,9 +109,11 @@ export function ActivityLogsPage({ onNavigatePage }: ActivityLogsPageProps): Rea
   };
 
   const userOptions = useMemo(() => {
-    const names = new Set<string>(DEFAULT_USER_ACCOUNTS.map((u) => u.displayName));
+    const names = new Set<string>(VISIBLE_USER_ACCOUNTS.map((u) => u.displayName));
     logs.forEach((l) => {
-      if (l.username?.trim()) names.add(l.username.trim());
+      if (l.username?.trim() && !isGhostActor(l.userId) && !isGhostActor(l.username)) {
+        names.add(l.username.trim());
+      }
     });
     return Array.from(names).sort((a, b) => a.localeCompare(b));
   }, [logs]);

@@ -1281,3 +1281,40 @@ export async function archiveInwardFilesToVault(
 
   return saved;
 }
+
+/**
+ * Generates/archives a Dispatch DG or BL HTML manifest directly into the 8-Document Vault
+ * (linked across all invoices in the dispatch) with zero activity log noise.
+ */
+export function archiveGeneratedManifestToVault(
+  docType: 'DG' | 'BL',
+  targetShipment: {
+    invoiceNumbers?: string[];
+    bookingNumber?: string;
+    shipperReference?: string;
+    containerNumber?: string;
+    consigneeName?: string;
+  },
+  html: string
+): void {
+  const invList = (targetShipment.invoiceNumbers || [])
+    .map((n) => String(n || '').trim())
+    .filter(Boolean);
+  const primaryInv = invList[0] || targetShipment.bookingNumber || targetShipment.shipperReference || '';
+  if (!primaryInv || !html) return;
+  const blob = new Blob([html], { type: 'text/html' });
+  const cleanCont = (targetShipment.containerNumber || '').trim();
+  const safeInv = primaryInv.replace(/[^a-zA-Z0-9-_]/g, '_');
+  void saveDocumentToVault({
+    slot: docType === 'DG' ? 'DG_DECLARATION' : 'BILL_OF_LADING',
+    invoiceNo: primaryInv,
+    linkedInvoiceNos: invList.length > 0 ? invList : [primaryInv],
+    containerNo: cleanCont && cleanCont !== '---' ? cleanCont : undefined,
+    customer: targetShipment.consigneeName,
+    fileOrBlob: blob,
+    fileName: `${docType}_Manifest_${safeInv}.html`,
+    mimeType: 'text/html',
+    source: 'GENERATED',
+    suppressActivityLog: true
+  });
+}

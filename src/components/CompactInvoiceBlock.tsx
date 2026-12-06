@@ -42,7 +42,7 @@ interface CompactInvoiceBlockProps {
   onLoadCheckedIntoWorkspace?: (pallets: PalletStockUnit[]) => void;
   onGenerateDgBl?: (entry: CFSLedgerEntry, pallets: PalletStockUnit[]) => void;
   onRecordShortFill: (entry: CFSLedgerEntry) => void;
-  onDeleteInvoice: (entry: CFSLedgerEntry) => void;
+  onDeleteInvoice?: (entry: CFSLedgerEntry) => void;
   onDeletePallet?: (entry: CFSLedgerEntry, pallet: PalletStockUnit) => void;
   onEditInward?: (entry: CFSLedgerEntry) => void;
   onLoadDispatchTool?: (entry: CFSLedgerEntry) => void;
@@ -762,17 +762,20 @@ export function CompactInvoiceBlock({
                     <span>Record Short Fill</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowActionMenu(false);
-                    onDeleteInvoice(entry);
-                  }}
-                  className="w-full px-3 py-2 hover:bg-rose-50 text-rose-700 flex items-center space-x-2 text-xs transition-colors cursor-pointer border-t border-divider/60"
-                >
-                  <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                  <span>Delete Invoice</span>
-                </button>
+                {onDeleteInvoice && (
+                  <button
+                    type="button"
+                    data-testid="delete-invoice-btn"
+                    onClick={() => {
+                      setShowActionMenu(false);
+                      onDeleteInvoice(entry);
+                    }}
+                    className="w-full px-3 py-2 hover:bg-rose-50 text-rose-700 flex items-center space-x-2 text-xs transition-colors cursor-pointer border-t border-divider/60"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                    <span>Delete Invoice</span>
+                  </button>
+                )}
               </div>
             </>
           )}

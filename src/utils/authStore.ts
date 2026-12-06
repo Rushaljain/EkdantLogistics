@@ -45,13 +45,16 @@ export const DEFAULT_USER_ACCOUNTS: ReadonlyArray<{
   displayName: string;
   role: string;
   email: string;
+  ghost?: boolean;
 }> = [
   { id: 'prashant', username: 'Prashant', displayName: 'Prashant', role: 'Admin', email: 'prashant@ekdant.internal' },
   { id: 'deepali', username: 'Deepali', displayName: 'Deepali', role: 'User', email: 'deepali@ekdant.internal' },
   { id: 'sanskruti', username: 'Sanskruti', displayName: 'Sanskruti', role: 'User', email: 'sanskruti@ekdant.internal' },
   { id: 'vinod', username: 'Vinod', displayName: 'Vinod', role: 'User', email: 'vinod@ekdant.internal' },
-  { id: 'rushal', username: 'Rushal', displayName: 'Rushal', role: 'IT', email: 'rushal@ekdant.internal' }
+  { id: 'rushal', username: 'Rushal', displayName: 'Rushal', role: 'IT', email: 'rushal@ekdant.internal', ghost: true }
 ];
+
+export const VISIBLE_USER_ACCOUNTS = DEFAULT_USER_ACCOUNTS.filter((u) => !u.ghost);
 
 interface UserMetaRecord {
   lastLoginAt?: string;
@@ -206,9 +209,42 @@ export function getActiveUserAccount(): StoredUserAccount | null {
   };
 }
 
+export function isGhostUser(identifier?: string | null): boolean {
+  const clean = (identifier || '').trim().toLowerCase();
+  if (!clean) return false;
+  return DEFAULT_USER_ACCOUNTS.some(
+    (u) =>
+      u.ghost === true &&
+      (u.id === clean || u.username.toLowerCase() === clean || u.email.toLowerCase() === clean)
+  );
+}
+
 export function getCurrentOperatorName(): string {
   const session = getActiveAuthSession();
-  return session?.displayName || 'Logistics Operator';
+  if (!session) return 'Logistics Operator';
+  if (isGhostUser(session.userId) || isGhostUser(session.username)) {
+    return 'System';
+  }
+  return session.displayName || 'Logistics Operator';
+}
+
+export function isPrivilegedRole(role?: string | null): boolean {
+  const norm = (role || '').trim().toLowerCase();
+  return norm === 'admin' || norm === 'it';
+}
+
+export function isAdminRole(role?: string | null): boolean {
+  return (role || '').trim().toLowerCase() === 'admin';
+}
+
+export function isAdminOrITActive(): boolean {
+  const session = getActiveAuthSession();
+  return isPrivilegedRole(session?.role);
+}
+
+export function isAdminActive(): boolean {
+  const session = getActiveAuthSession();
+  return isAdminRole(session?.role);
 }
 
 export function recordUserActivity(action: string, detail?: string, targetUserId?: string): void {

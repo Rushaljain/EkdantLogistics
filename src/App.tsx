@@ -42,7 +42,8 @@ import {
   downloadManifestHtml,
   printManifestToPdf,
   downloadManifestDocx,
-  downloadCompleteShipmentPackage
+  downloadCompleteShipmentPackage,
+  generateManifestHtml
 } from './utils/documentExporter.ts';
 
 // UI Components
@@ -53,12 +54,23 @@ import { FormatAdderPage } from './components/FormatAdderPage.tsx';
 import { WarehouseInventoryHub } from './components/WarehouseInventoryHub.tsx';
 import { DocumentVaultPage } from './components/DocumentVaultPage.tsx';
 import { ActivityLogsPage } from './components/ActivityLogsPage.tsx';
-import { syncStage2FieldsToLedger, subscribeInventoryRealtime } from './utils/inventoryStore.ts';
-import { subscribeVaultRealtime } from './utils/documentVault.ts';
+import {
+  markLedgerDocumentCreated,
+  syncStage2FieldsToLedger,
+  subscribeInventoryRealtime
+} from './utils/inventoryStore.ts';
+import {
+  archiveGeneratedManifestToVault,
+  subscribeVaultRealtime
+} from './utils/documentVault.ts';
 import { logAppActivity, subscribeActivityLogsRealtime } from './utils/activityLogger.ts';
 import { sanitizeGeminiKey } from './utils/documentParser.ts';
 import {
   getActiveAuthSession,
+  isAdminActive,
+  isAdminOrITActive,
+  isAdminRole,
+  isPrivilegedRole,
   subscribeAccountsRealtime,
   type AuthSession
 } from './utils/authStore.ts';
@@ -95,7 +107,10 @@ function loadInitialActivePage(hasDraft: boolean): PageId {
     if (raw === 'workspace') {
       return hasDraft ? 'workspace' : 'inventory';
     }
-    if (raw === 'inventory' || raw === 'docs' || raw === 'activity' || raw === 'files' || raw === 'formats') {
+    if (raw === 'activity') {
+      return isAdminActive() ? 'activity' : 'inventory';
+    }
+    if (raw === 'inventory' || raw === 'docs' || raw === 'files' || raw === 'formats') {
       return raw;
     }
   } catch {
@@ -184,6 +199,7 @@ export function App(): React.JSX.Element {
     const handleAuthUpdated = () => setAuthSession(getActiveAuthSession());
     const handleNavigateEvent = (ev: Event) => {
       const target = (ev as CustomEvent<PageId>).detail;
+      if (target === 'activity' && !isAdminActive()) return;
       if (target) setActivePage(target);
     };
     window.addEventListener('ekdant-custom-key-cleared', handleCustomKeyCleared);
@@ -247,6 +263,7 @@ export function App(): React.JSX.Element {
   };
 
   const handleHardReset = async () => {
+    if (!isAdminOrITActive()) return;
     setIsPurging(true);
     try {
       await purgeAllWorkspaceStorage();
@@ -261,28 +278,10 @@ export function App(): React.JSX.Element {
     }
   };
 
-  const handleSaveCurrentWork = () => {
-    const record = saveWorkSession(
-      shipmentJson,
-      dgManifest,
-      blManifest,
-      dgCustomOverrides,
-      blCustomOverrides
-    );
-    setSavedWorkSessions(getSavedWorkSessions());
-    logAppActivity({
-      category: 'DISPATCH',
-      action: 'Saved Work Session',
-      summary: `Saved dispatch work session "${record.title}"`,
-      invoiceNo: shipmentJson.invoiceNumbers?.join(', '),
-      containerNo: shipmentJson.containerNumber,
-      customer: shipmentJson.consigneeName,
-      details: { pallets: shipmentJson.pallets?.length || 0, boxes: shipmentJson.totalBoxes || 0 }
-    });
-    setSaveToastMessage(`Saved "${record.title}" to Files repository!`);
-    setTimeout(() => {
-      setSaveToastMessage(null);
-    }, 3000);
+  const handleProceedNewUpload = () => {
+    setShowUploadConfirmModal(false);
+    setMode('');
+    resetSessionState('');
   };
 
   const handlePromptNewUpload = () => {
@@ -292,18 +291,6 @@ export function App(): React.JSX.Element {
     } else {
       handleProceedNewUpload();
     }
-  };
-
-  const handleSaveThenNewUpload = () => {
-    handleSaveCurrentWork();
-    setShowUploadConfirmModal(false);
-    handleProceedNewUpload();
-  };
-
-  const handleProceedNewUpload = () => {
-    setShowUploadConfirmModal(false);
-    setMode('');
-    resetSessionState('');
   };
 
   const handleDeleteSavedWork = (id: string) => {
@@ -354,6 +341,10 @@ export function App(): React.JSX.Element {
   };
 
   const handleSaveApiKey = () => {
+    if (!isAdminOrITActive()) {
+      setShowKeyModal(false);
+      return;
+    }
     const trimmed = sanitizeGeminiKey(customApiKey);
     setCustomApiKey(trimmed);
     if (trimmed) {
@@ -441,11 +432,9 @@ export function App(): React.JSX.Element {
       setBlCustomOverrides((prev) => ({ ...prev, [field.fieldId]: newValue }));
     }
 
-    setShipmentJson((prev) => {
-      const next = updateShipmentFromManifestField(prev, field, newValue);
-      syncStage2FieldsToLedger(next);
-      return next;
-    });
+    const next = updateShipmentFromManifestField(shipmentJson, field, newValue);
+    setShipmentJson(next);
+    syncStage2FieldsToLedger(next);
 
     // When tareWeightKg or grossWeightKg is edited, clear any custom overrides on VGM fields
     if (field.mappedShipmentKey === 'tareWeightKg' || field.mappedShipmentKey === 'grossWeightKg') {
@@ -539,6 +528,54 @@ export function App(): React.JSX.Element {
     if (selectedBlFormatId === formatId) {
       setSelectedBlFormatId(DEFAULT_BL_FORMAT.formatId);
     }
+  };
+
+  const handleSaveCurrentWork = () => {
+    const record = saveWorkSession(
+      shipmentJson,
+      dgManifest,
+      blManifest,
+      dgCustomOverrides,
+      blCustomOverrides
+    );
+    try {
+      archiveGeneratedManifestToVault(
+        'DG',
+        shipmentJson,
+        generateManifestHtml(shipmentJson, activeDgFormat, mappedDgFields)
+      );
+      archiveGeneratedManifestToVault(
+        'BL',
+        shipmentJson,
+        generateManifestHtml(shipmentJson, activeBlFormat, mappedBlFields)
+      );
+      if (shipmentJson.sourceLedgerIds && shipmentJson.sourceLedgerIds.length > 0) {
+        markLedgerDocumentCreated(shipmentJson.sourceLedgerIds, 'DG');
+        markLedgerDocumentCreated(shipmentJson.sourceLedgerIds, 'BL');
+      }
+    } catch (err) {
+      console.warn('[App] Failed archiving DG/BL to Vault on Save:', err);
+    }
+    setSavedWorkSessions(getSavedWorkSessions());
+    logAppActivity({
+      category: 'DISPATCH',
+      action: 'Saved Work Session',
+      summary: `Saved "${record.title}" & archived DG/BL to Docs Vault`,
+      invoiceNo: shipmentJson.invoiceNumbers?.join(', '),
+      containerNo: shipmentJson.containerNumber,
+      customer: shipmentJson.consigneeName,
+      details: { pallets: shipmentJson.pallets?.length || 0, boxes: shipmentJson.totalBoxes || 0 }
+    });
+    setSaveToastMessage(`Saved "${record.title}" + DG/BL to Docs Vault!`);
+    setTimeout(() => {
+      setSaveToastMessage(null);
+    }, 3000);
+  };
+
+  const handleSaveThenNewUpload = () => {
+    handleSaveCurrentWork();
+    setShowUploadConfirmModal(false);
+    handleProceedNewUpload();
   };
 
   // Export handlers
@@ -651,11 +688,16 @@ export function App(): React.JSX.Element {
     );
   }
 
+  const canManageSystem = isPrivilegedRole(authSession?.role);
+  const canViewActivityLogs = isAdminRole(authSession?.role);
+  const effectiveActivePage: PageId =
+    activePage === 'activity' && !canViewActivityLogs ? 'inventory' : activePage;
+
   return (
     <div className="h-screen max-h-screen bg-app text-content-primary flex flex-col font-sans selection:bg-brand-primary selection:text-white overflow-hidden">
       {/* Primary Page Canvas (All pages keep state alive) */}
       <div className="flex-1 flex flex-col h-screen overflow-hidden">
-        {activePage === 'workspace' && (
+        {effectiveActivePage === 'workspace' && (
           <div className="flex-1 flex flex-col h-full overflow-hidden animate-fade-in transition-opacity duration-300">
             <WorkspacePage
               shipmentJson={shipmentJson}
@@ -679,13 +721,13 @@ export function App(): React.JSX.Element {
                 onOpenContainerModal={() => {}}
                 onNewUpload={handleFlushAndNewShipment}
                 onSaveWork={handleSaveCurrentWork}
-                onHardReset={handleHardReset}
+                onHardReset={canManageSystem ? handleHardReset : undefined}
                 isPurging={isPurging}
                 onOpenApiKeyModal={() => setShowKeyModal(true)}
                 hasCustomKey={Boolean(customApiKey.trim())}
                 onOpenInventory={() => setActivePage('inventory')}
                 onOpenDocs={() => setActivePage('docs')}
-                onOpenActivityLogs={() => setActivePage('activity')}
+                onOpenActivityLogs={canViewActivityLogs ? () => setActivePage('activity') : undefined}
                 onPrintPdf={handlePrintPdf}
                 onDownloadDocx={handleDownloadDocx}
                 onDownloadHtml={handleDownloadHtml}
@@ -696,29 +738,29 @@ export function App(): React.JSX.Element {
           </div>
         )}
 
-        {activePage === 'inventory' && (
+        {effectiveActivePage === 'inventory' && (
           <WarehouseInventoryHub
             onLoadShipmentIntoWorkspace={handleLoadShipmentFromWarehouse}
             onNavigateToWorkspace={() => setActivePage('workspace')}
             onOpenDocs={() => setActivePage('docs')}
-            onOpenActivityLogs={() => setActivePage('activity')}
+            onOpenActivityLogs={canViewActivityLogs ? () => setActivePage('activity') : undefined}
             activeShipmentJson={shipmentJson}
           />
         )}
 
-        {activePage === 'docs' && (
+        {effectiveActivePage === 'docs' && (
           <DocumentVaultPage
             onNavigatePage={setActivePage}
           />
         )}
 
-        {activePage === 'activity' && (
+        {effectiveActivePage === 'activity' && canViewActivityLogs && (
           <ActivityLogsPage
             onNavigatePage={setActivePage}
           />
         )}
 
-        {activePage === 'files' && (
+        {effectiveActivePage === 'files' && (
           <FilesPage
             uploadedFiles={uploadedFiles}
             onFileSelect={handleFileSelect}
@@ -733,7 +775,7 @@ export function App(): React.JSX.Element {
           />
         )}
 
-        {activePage === 'formats' && (
+        {effectiveActivePage === 'formats' && (
           <FormatAdderPage
             formats={formats}
             selectedDgFormatId={selectedDgFormatId}
@@ -755,8 +797,8 @@ export function App(): React.JSX.Element {
         )}
       </div>
 
-      {/* API Key Modal */}
-      {showKeyModal && (
+      {/* API Key Modal (Admin / IT only) */}
+      {showKeyModal && canManageSystem && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-surface border border-divider rounded-xl max-w-md w-full p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between pb-2 border-b border-divider">

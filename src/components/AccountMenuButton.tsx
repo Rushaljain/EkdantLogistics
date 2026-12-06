@@ -13,6 +13,7 @@ import {
 import {
   changeUserPassword,
   getActiveUserAccount,
+  isAdminRole,
   signOutUser,
   type StoredUserAccount
 } from '../utils/authStore.ts';
@@ -272,16 +273,19 @@ export function AccountMenuButton(): React.JSX.Element | null {
                 <Activity className="w-3.5 h-3.5 text-brand-primary" />
                 <span>Account Activity</span>
               </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsOpen(false);
-                  window.dispatchEvent(new CustomEvent('ekdant-navigate-page', { detail: 'activity' }));
-                }}
-                className="text-[10px] font-semibold text-brand-primary hover:underline cursor-pointer"
-              >
-                View All Logs →
-              </button>
+              {isAdminRole(account.role) && (
+                <button
+                  type="button"
+                  data-testid="view-all-logs-btn"
+                  onClick={() => {
+                    setIsOpen(false);
+                    window.dispatchEvent(new CustomEvent('ekdant-navigate-page', { detail: 'activity' }));
+                  }}
+                  className="text-[10px] font-semibold text-brand-primary hover:underline cursor-pointer"
+                >
+                  View All Logs →
+                </button>
+              )}
             </div>
 
             <div className="grid grid-cols-3 gap-1.5 text-center">
