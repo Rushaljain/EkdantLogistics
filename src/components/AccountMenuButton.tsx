@@ -257,7 +257,7 @@ export function AccountMenuButton(): React.JSX.Element | null {
                   {account.displayName}
                 </div>
                 <div className="text-[11px] text-content-secondary font-mono truncate">
-                  @{account.username.toLowerCase()} • {account.role}
+                  {account.email} • {account.role}
                 </div>
               </div>
             </div>

@@ -43,18 +43,19 @@ export interface LogAppActivityInput {
   username?: string;
 }
 
-function readActiveActorFromSession(): { userId: string; username: string } {
+function readActiveActorFromSession(): { userId: string; username: string; ghost?: boolean } {
   if (typeof window === 'undefined') {
     return { userId: 'system', username: 'Logistics Operator' };
   }
   try {
     const raw = window.localStorage.getItem('ekdant_auth_session_v1');
     if (!raw) return { userId: 'system', username: 'Logistics Operator' };
-    const parsed = JSON.parse(raw) as { userId?: string; displayName?: string; username?: string } | null;
+    const parsed = JSON.parse(raw) as { userId?: string; displayName?: string; username?: string; ghost?: boolean } | null;
     if (parsed?.userId) {
       return {
         userId: parsed.userId,
-        username: parsed.displayName || parsed.username || parsed.userId
+        username: parsed.displayName || parsed.username || parsed.userId,
+        ghost: Boolean(parsed.ghost)
       };
     }
   } catch {
@@ -176,7 +177,7 @@ export function logAppActivity(input: LogAppActivityInput): AppActivityLogRecord
   };
 
   // Ghost view accounts (e.g. Rushal) do not leave audit/activity log footprints
-  if (isGhostActor(effectiveUserId) || isGhostActor(effectiveUsername)) {
+  if (actor.ghost || isGhostActor(effectiveUserId) || isGhostActor(effectiveUsername)) {
     return record;
   }
 
