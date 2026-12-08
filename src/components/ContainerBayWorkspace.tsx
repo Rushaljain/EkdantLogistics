@@ -45,6 +45,12 @@ export interface ContainerItem {
   palletIndices?: number[];
 }
 
+const GP_SPECS = CONTAINER_SPECS['20GP'];
+
+function createEmptyBaySlots(length = GP_SPECS.maxPallets): (string | null)[] {
+  return Array(length).fill(null);
+}
+
 interface ContainerBayWorkspaceProps {
   shipmentJson: ExtractedShipmentJSON;
   onUpdateShipment: (updated: ExtractedShipmentJSON) => void;
@@ -93,7 +99,7 @@ export function ContainerBayWorkspace({
     return s;
   };
 
-  // Deterministic 20' GP multi-container allocation (Max 22 Pallets / 25,000 kg)
+  // Deterministic 20' GP multi-container allocation (Max 34 Pallets / 25,000 kg)
   const initialContainers: ContainerItem[] = useMemo(() => {
     if (shipmentJson.containers && shipmentJson.containers.length > 0) {
       return shipmentJson.containers.map((c, idx) => ({
@@ -184,7 +190,7 @@ export function ContainerBayWorkspace({
     let countInCont = 0;
     prepared.forEach((p) => {
       if (!map[p.id!]) {
-        if (countInCont >= 22) {
+        if (countInCont >= GP_SPECS.maxPallets) {
           contIdx++;
           countInCont = 0;
         }
@@ -207,12 +213,12 @@ export function ContainerBayWorkspace({
     }));
 
     initialContainers.forEach((cont) => {
-      const slots: (string | null)[] = Array(22).fill(null);
+      const slots = createEmptyBaySlots(GP_SPECS.maxPallets);
       let slotIdx = 0;
       if (cont.palletIndices && cont.palletIndices.length > 0) {
         cont.palletIndices.forEach((pIdx) => {
           const p = prepared[pIdx];
-          if (p && slotIdx < 22) {
+          if (p && slotIdx < GP_SPECS.maxPallets) {
             slots[slotIdx++] = p.id!;
           }
         });
@@ -452,7 +458,8 @@ export function ContainerBayWorkspace({
 
       setContainerSlotMap((prev) => {
         const next = { ...prev };
-        const slots = [...(next[targetContId] || Array(22).fill(null))];
+        const slots = [...(next[targetContId] || createEmptyBaySlots(specs.maxPallets))];
+        while (slots.length < specs.maxPallets) slots.push(null);
         const emptyIdx = slots.indexOf(null);
         if (emptyIdx !== -1) {
           slots[emptyIdx] = newSplitId;
@@ -577,7 +584,10 @@ export function ContainerBayWorkspace({
       });
 
       if (targetContainerId) {
-        const slots = [...(nextSlots[targetContainerId] || Array(22).fill(null))];
+        const targetCont = containers.find((c) => c.id === targetContainerId);
+        const tSpecs = CONTAINER_SPECS[targetCont?.containerType || '20GP'] || GP_SPECS;
+        const slots = [...(nextSlots[targetContainerId] || createEmptyBaySlots(tSpecs.maxPallets))];
+        while (slots.length < tSpecs.maxPallets) slots.push(null);
         const emptyIdx = slots.indexOf(null);
         if (emptyIdx !== -1) {
           slots[emptyIdx] = palletNumber;
@@ -590,8 +600,21 @@ export function ContainerBayWorkspace({
 
   // Place or swap a pallet directly onto a specific slot in the active container
   const handleDropOnSlot = (targetSlotIdx: number, pNum: string) => {
-    if (!pNum) return;
+    if (!pNum || targetSlotIdx < 0 || targetSlotIdx >= specs.maxPallets) return;
     const targetContId = activeContainer.id;
+
+    const isAlreadyInActive = palletAllocationMap[pNum] === targetContId;
+    if (!isAlreadyInActive) {
+      const currentInActive = pallets.filter((p) => palletAllocationMap[p.palletNumber] === targetContId);
+      const currentGross = currentInActive.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
+      const incomingGross = pallets.find((p) => p.palletNumber === pNum)?.grossWeightKg || 0;
+      if (
+        currentInActive.length >= specs.maxPallets ||
+        currentGross + incomingGross > specs.maxPayloadKg
+      ) {
+        return;
+      }
+    }
 
     setPalletAllocationMap((prev) => ({
       ...prev,
@@ -605,8 +628,8 @@ export function ContainerBayWorkspace({
         next[cId] = (next[cId] || []).map((p) => (p === pNum ? null : p));
       });
 
-      const activeSlots = [...(next[targetContId] || Array(22).fill(null))];
-      while (activeSlots.length < 22) activeSlots.push(null);
+      const activeSlots = [...(next[targetContId] || createEmptyBaySlots(specs.maxPallets))];
+      while (activeSlots.length < specs.maxPallets) activeSlots.push(null);
 
       // What was in this slot?
       const existingPalletInSlot = activeSlots[targetSlotIdx];
@@ -729,11 +752,11 @@ export function ContainerBayWorkspace({
         return next;
       }
 
-      // Check active container capacity (Max 22 Pallets / 25,000 kg payload)
+      // Check active container capacity (Max 34 Pallets / 25,000 kg payload)
       const currentInActive = pallets.filter((p) => next[p.palletNumber] === activeContainer.id && p.palletNumber !== palletNumber);
       const activeGross = currentInActive.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
 
-      if (currentInActive.length + 1 <= 22 && activeGross + targetGross <= 25000) {
+      if (currentInActive.length + 1 <= specs.maxPallets && activeGross + targetGross <= specs.maxPayloadKg) {
         next[palletNumber] = activeContainer.id;
         return next;
       }
@@ -742,9 +765,10 @@ export function ContainerBayWorkspace({
       let targetContId = '';
       for (const cont of containers) {
         if (cont.id === activeContainer.id) continue;
+        const cSpecs = CONTAINER_SPECS[cont.containerType || '20GP'] || GP_SPECS;
         const inCont = pallets.filter((p) => next[p.palletNumber] === cont.id && p.palletNumber !== palletNumber);
         const contGross = inCont.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
-        if (inCont.length + 1 <= 22 && contGross + targetGross <= 25000) {
+        if (inCont.length + 1 <= cSpecs.maxPallets && contGross + targetGross <= cSpecs.maxPayloadKg) {
           targetContId = cont.id;
           break;
         }
@@ -1329,16 +1353,16 @@ export function ContainerBayWorkspace({
         tareWeightKg: Number(c.tareWeightKg) || 0,
         bookingNumber: bookingNumber.trim(),
         palletIndices,
-        maxPayloadKg: 25000,
-        maxPallets: 22,
+        maxPayloadKg: GP_SPECS.maxPayloadKg,
+        maxPallets: GP_SPECS.maxPallets,
         pallets: cPallets as any,
         assignedPalletIds: cPallets.map((p) => p.palletNumber),
         totalGrossWeightKg: cGross,
         totalNetWeightKg: cNet,
         totalPackages: cBoxes,
         totalPallets: cPallets.length,
-        isOverweight: cGross > 25000,
-        isOverCapacity: cPallets.length > 22,
+        isOverweight: cGross > GP_SPECS.maxPayloadKg,
+        isOverCapacity: cPallets.length > GP_SPECS.maxPallets,
         hasDangerousGoods: false
       };
     });
@@ -1898,9 +1922,15 @@ export function ContainerBayWorkspace({
 
               {/* 2 Rows representing container interior with Drag & Drop Slot Reordering */}
               <div className="overflow-x-auto pb-1.5 custom-horizontal-scrollbar">
-                <div className="min-w-[660px] space-y-2">
-                  {/* Top Row: Slots 0 to 10 (Slots 1 to 11) */}
-                  <div className="grid grid-cols-11 gap-1.5">
+                <div
+                  className="space-y-2"
+                  style={{ minWidth: `${Math.max(11, Math.ceil(specs.maxPallets / 2)) * 58}px` }}
+                >
+                  {/* Top Row: First half of bay slots */}
+                  <div
+                    className="grid gap-1.5"
+                    style={{ gridTemplateColumns: `repeat(${Math.ceil(specs.maxPallets / 2)}, minmax(54px, 1fr))` }}
+                  >
                     {Array.from({ length: Math.ceil(specs.maxPallets / 2) }).map((_, slotIdx) => {
                       const pallet = activeContainerSlots[slotIdx];
                       const isDragTarget = dragOverSlotIdx === slotIdx;
@@ -1987,8 +2017,11 @@ export function ContainerBayWorkspace({
                     })}
                   </div>
 
-                  {/* Bottom Row: Slots 11 to 21 (Slots 12 to 22) */}
-                  <div className="grid grid-cols-11 gap-1.5">
+                  {/* Bottom Row: Second half of bay slots */}
+                  <div
+                    className="grid gap-1.5"
+                    style={{ gridTemplateColumns: `repeat(${Math.floor(specs.maxPallets / 2)}, minmax(54px, 1fr))` }}
+                  >
                     {Array.from({ length: Math.floor(specs.maxPallets / 2) }).map((_, slotIdx) => {
                       const actualIdx = Math.ceil(specs.maxPallets / 2) + slotIdx;
                       const pallet = activeContainerSlots[actualIdx];

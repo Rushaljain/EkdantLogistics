@@ -10,7 +10,7 @@ import {
   ArrowRight,
   Plus
 } from 'lucide-react';
-import type { CFSLedgerEntry, ExtractedShipmentJSON } from '../types/index.ts';
+import { CONTAINER_SPECS, type CFSLedgerEntry, type ExtractedShipmentJSON } from '../types/index.ts';
 import { getCFSLedgerEntries, buildShipmentFromInventoryInvoices, hydrateInventoryFromSupabase } from '../utils/inventoryStore.ts';
 
 interface InventoryStockSelectorProps {
@@ -158,7 +158,9 @@ export function InventoryStockSelector({
       }
     });
 
-    const required20GP = Math.ceil(palletCount / 22) || 1;
+    const gpSpecs = CONTAINER_SPECS['20GP'];
+    const required20GP =
+      Math.max(Math.ceil(palletCount / gpSpecs.maxPallets), Math.ceil(grossKg / gpSpecs.maxPayloadKg)) || 1;
     return {
       invoiceCount,
       palletCount,

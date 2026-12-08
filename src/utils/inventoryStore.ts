@@ -26,7 +26,7 @@ import type {
   FinalInvoiceComparisonRow,
   FinalInvoiceComparisonSummary
 } from '../types/index.ts';
-import { createEmptyShipmentJSON } from '../types/index.ts';
+import { CONTAINER_SPECS, createEmptyShipmentJSON } from '../types/index.ts';
 import {
   autoAllocate20GPContainers,
   synthesizePalletRanges,
@@ -2118,7 +2118,11 @@ export function getCustomerStockSummaries(entries: CFSLedgerEntry[]): CustomerSt
       return s + weightBase * ratio;
     }, 0);
 
-    const required20GPContainers = Math.ceil(totalBalancePallets / 22);
+    const gpSpecs = CONTAINER_SPECS['20GP'];
+    const required20GPContainers = Math.max(
+      Math.ceil(totalBalancePallets / gpSpecs.maxPallets),
+      Math.ceil(totalBalanceGrossWeightKg / gpSpecs.maxPayloadKg)
+    );
 
     let alertType: CustomerStockAlert = 'OK';
     let alertMessage = 'Stock healthy (Ready for 20\' GP dispatch)';
@@ -2129,9 +2133,9 @@ export function getCustomerStockSummaries(entries: CFSLedgerEntry[]): CustomerSt
     } else if (totalShortfallPallets > 0 || totalShortfallBatteries > 0) {
       alertType = 'FACTORY_SHORTFALL';
       alertMessage = `Factory shortfall: ${totalShortfallPallets} pallets (${totalShortfallBatteries} batteries) pending receipt`;
-    } else if (totalBalancePallets < 22) {
+    } else if (totalBalancePallets < gpSpecs.maxPallets) {
       alertType = 'LOW_STOCK';
-      alertMessage = `Low stock: ${totalBalancePallets}/22 pallets (Partial container; cannot fill full 20' GP)`;
+      alertMessage = `Low stock: ${totalBalancePallets}/${gpSpecs.maxPallets} pallets (Partial container; cannot fill full 20' GP)`;
     }
 
     summaries.push({

@@ -446,7 +446,7 @@ function finalizeContainer(
   const net = Number(cont.totalNetWeightKg.toFixed(2));
   const palletCount = cont.pallets.length;
 
-  const maxPalletsLimit = cont.maxPallets || 22;
+  const maxPalletsLimit = cont.maxPallets || CONTAINER_SPECS['20GP'].maxPallets;
   const weightUtil = Math.round((gross / cont.maxPayloadKg) * 100);
   const palletUtil = Math.round((palletCount / maxPalletsLimit) * 100);
 

@@ -1,7 +1,13 @@
 // Ekdant Logistics - Global Semantic Keyword Reference & Cascading Fallback Engine
 // Pure generic semantic mappings across standard IMO DG Declaration and Ocean Bill of Lading formats
 
-import type { ExtractedShipmentJSON, FormatDocumentType, ExtractedPallet, ContainerAllocation } from '../types/index.ts';
+import {
+  CONTAINER_SPECS,
+  type ExtractedShipmentJSON,
+  type FormatDocumentType,
+  type ExtractedPallet,
+  type ContainerAllocation
+} from '../types/index.ts';
 
 export interface KeywordRule {
   id: string;
@@ -372,11 +378,11 @@ export function sanitizeDgCargoOverride(rawVal: string | undefined, fallbackClea
 /**
  * Deterministic Sequential Bin-Packing for 20' GP Containers
  * Hard constraints:
- * - Maximum 22 Pallets per 20' GP container
+ * - Maximum 34 Pallets per 20' GP container (from CONTAINER_SPECS['20GP'])
  * - Maximum 25,000 kg cargo gross payload per 20' GP container
  * - Default Tare Weight: 2,150 kg per container
  * Automatically closes the current container and spawns the next (Container 2, Container 3, ...)
- * whenever adding a pallet would exceed either 22 pallets or 25,000 kg payload.
+ * whenever adding a pallet would exceed either maxPallets or maxPayloadKg.
  */
 export function autoAllocate20GPContainers(
   pallets: ExtractedPallet[],
@@ -384,6 +390,10 @@ export function autoAllocate20GPContainers(
   rawContainerNumber?: string,
   rawSealNumber?: string
 ): ContainerAllocation[] {
+  const gpSpecs = CONTAINER_SPECS['20GP'];
+  const maxPallets = gpSpecs.maxPallets;
+  const maxPayloadKg = gpSpecs.maxPayloadKg;
+  const defaultTareKg = gpSpecs.tareWeightKg;
   const rawConts = (rawContainerNumber || '')
     .split(/[,/]/)
     .map((s) => s.trim())
@@ -402,11 +412,11 @@ export function autoAllocate20GPContainers(
         containerNumber: existing?.containerNumber || rawConts[0] || '',
         sealNumber: existing?.sealNumber || rawSeals[0] || '',
         containerType: '20GP',
-        tareWeightKg: existing?.tareWeightKg || 2150,
+        tareWeightKg: existing?.tareWeightKg || defaultTareKg,
         bookingNumber: existing?.bookingNumber,
         palletIndices: [],
-        maxPayloadKg: 25000,
-        maxPallets: 22,
+        maxPayloadKg,
+        maxPallets,
         pallets: [],
         assignedPalletIds: [],
         totalGrossWeightKg: 0,
@@ -429,9 +439,9 @@ export function autoAllocate20GPContainers(
     const p = pallets[i];
     const palletGross = p.grossWeightKg || 0;
 
-    // Check if adding this pallet exceeds 22 pallets OR 25,000 kg payload
-    const wouldExceedCount = currentPalletIndices.length + 1 > 22;
-    const wouldExceedWeight = currentPayloadGrossKg + palletGross > 25000;
+    // Check if adding this pallet exceeds maxPallets OR maxPayloadKg
+    const wouldExceedCount = currentPalletIndices.length + 1 > maxPallets;
+    const wouldExceedWeight = currentPayloadGrossKg + palletGross > maxPayloadKg;
 
     if (currentPalletIndices.length > 0 && (wouldExceedCount || wouldExceedWeight)) {
       // Close current container
@@ -447,19 +457,19 @@ export function autoAllocate20GPContainers(
         containerNumber: existing?.containerNumber || rawConts[currentContIndex] || '',
         sealNumber: existing?.sealNumber || rawSeals[currentContIndex] || '',
         containerType: '20GP',
-        tareWeightKg: existing?.tareWeightKg || 2150,
+        tareWeightKg: existing?.tareWeightKg || defaultTareKg,
         bookingNumber: existing?.bookingNumber,
         palletIndices: currentPalletIndices,
-        maxPayloadKg: 25000,
-        maxPallets: 22,
+        maxPayloadKg,
+        maxPallets,
         pallets: cPallets as any,
         assignedPalletIds: cPallets.map((cp) => cp.palletNumber),
         totalGrossWeightKg: gross,
         totalNetWeightKg: net,
         totalPackages: boxes,
         totalPallets: cPallets.length,
-        isOverweight: gross > 25000,
-        isOverCapacity: cPallets.length > 22,
+        isOverweight: gross > maxPayloadKg,
+        isOverCapacity: cPallets.length > maxPallets,
         hasDangerousGoods: false
       });
 
@@ -487,19 +497,19 @@ export function autoAllocate20GPContainers(
       containerNumber: existing?.containerNumber || rawConts[currentContIndex] || '',
       sealNumber: existing?.sealNumber || rawSeals[currentContIndex] || '',
       containerType: '20GP',
-      tareWeightKg: existing?.tareWeightKg || 2150,
+      tareWeightKg: existing?.tareWeightKg || defaultTareKg,
       bookingNumber: existing?.bookingNumber,
       palletIndices: currentPalletIndices,
-      maxPayloadKg: 25000,
-      maxPallets: 22,
+      maxPayloadKg,
+      maxPallets,
       pallets: cPallets as any,
       assignedPalletIds: cPallets.map((cp) => cp.palletNumber),
       totalGrossWeightKg: gross,
       totalNetWeightKg: net,
       totalPackages: boxes,
       totalPallets: cPallets.length,
-      isOverweight: gross > 25000,
-      isOverCapacity: cPallets.length > 22,
+      isOverweight: gross > maxPayloadKg,
+      isOverCapacity: cPallets.length > maxPallets,
       hasDangerousGoods: false
     });
   }

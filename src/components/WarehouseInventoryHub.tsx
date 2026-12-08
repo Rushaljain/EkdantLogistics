@@ -22,13 +22,14 @@ import {
   Info
 } from 'lucide-react';
 import { AccountMenuButton } from './AccountMenuButton.tsx';
-import type {
-  CFSLedgerEntry,
-  ExtractedShipmentJSON,
-  PalletStockUnit,
-  ShortfallRecord,
-  TrashBinItem,
-  FloorStockItem
+import {
+  CONTAINER_SPECS,
+  type CFSLedgerEntry,
+  type ExtractedShipmentJSON,
+  type PalletStockUnit,
+  type ShortfallRecord,
+  type TrashBinItem,
+  type FloorStockItem
 } from '../types/index.ts';
 import {
   type CFSMonth,
@@ -595,10 +596,11 @@ export function WarehouseInventoryHub({
       return s + (e.pallets?.reduce((sum, p) => sum + (p.pendingUnits || 0), 0) || 0);
     }, 0);
 
-    // Low Stock (< 22 Pallets or < 100 Units) and Nil Stock (0 Balance)
-    const lowStockEntries = entries.filter((e) => (e.balancePallets || 0) > 0 && (e.balancePallets || 0) < 22);
+    // Low Stock (< 34 Pallets, i.e., partial 20' GP load) and Nil Stock (0 Balance)
+    const max20GpPallets = CONTAINER_SPECS['20GP'].maxPallets;
+    const lowStockEntries = entries.filter((e) => (e.balancePallets || 0) > 0 && (e.balancePallets || 0) < max20GpPallets);
     const nilStockEntries = entries.filter((e) => (e.balancePallets || 0) === 0 && (e.invoicedPallets || 0) > 0);
-    const lowNilStockEntries = entries.filter((e) => (e.balancePallets || 0) < 22);
+    const lowNilStockEntries = entries.filter((e) => (e.balancePallets || 0) < max20GpPallets);
 
     return {
       totalBalancePallets,
@@ -938,7 +940,11 @@ export function WarehouseInventoryHub({
       if (entryHasSelected) invoiceCount++;
     });
 
-    const required20GP = Math.ceil(count / 22);
+    const gpSpecs = CONTAINER_SPECS['20GP'];
+    const required20GP =
+      count === 0
+        ? 0
+        : Math.max(Math.ceil(count / gpSpecs.maxPallets), Math.ceil(grossKg / gpSpecs.maxPayloadKg));
     return { count, batteries, grossKg: toExactWeight(grossKg), required20GP, palletList, invoiceCount };
   }, [selectedPalletIds, entries, palletUnitMap]);
 
