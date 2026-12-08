@@ -804,6 +804,7 @@ export function ManualInwardModal({
   // Document Upload & SmartFill State
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadedCartingFilesRef = useRef<File[]>([]);
+  const pendingCartingFilesRef = useRef<File[]>([]);
   const uploadedFinalFilesRef = useRef<File[]>([]);
   const [isParsingDoc, setIsParsingDoc] = useState(false);
   const [parsingProgressMsg, setParsingProgressMsg] = useState('');
@@ -1072,6 +1073,7 @@ export function ManualInwardModal({
     setIsParsingDoc(false);
     setParsingProgressMsg('');
     uploadedCartingFilesRef.current = [];
+    pendingCartingFilesRef.current = [];
     uploadedFinalFilesRef.current = [];
   };
 
@@ -1091,7 +1093,8 @@ export function ManualInwardModal({
     if (editingEntry) {
       uploadedFinalFilesRef.current = files;
     } else {
-      uploadedCartingFilesRef.current = files;
+      // Stage uploaded files without discarding previously added invoice files in this inward batch
+      pendingCartingFilesRef.current = files;
     }
     setErrorMsg(null);
     setIsParsingDoc(true);
@@ -1220,7 +1223,31 @@ export function ManualInwardModal({
     });
   };
 
-  const handleApplySmartFill = (mode: 'replace' | 'append' = 'replace') => {
+  const isTabDraftBlank = (t: InwardInvoiceTabDraft): boolean =>
+    !t.customInvoiceNo.trim() &&
+    t.palletRows.length === 0 &&
+    !t.invoicedPalletsStr.trim() &&
+    !t.invoicedBatteriesStr.trim() &&
+    !t.manualGrossWeightKgStr.trim();
+
+  const mergeUploadedCartingFiles = (incomingFiles: File[], replaceAll: boolean) => {
+    if (replaceAll || uploadedCartingFilesRef.current.length === 0) {
+      uploadedCartingFilesRef.current = [...incomingFiles];
+      return;
+    }
+    const merged = [...uploadedCartingFilesRef.current];
+    const seen = new Set(merged.map((f) => `${f.name}::${f.size}::${f.lastModified}`));
+    incomingFiles.forEach((f) => {
+      const key = `${f.name}::${f.size}::${f.lastModified}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(f);
+      }
+    });
+    uploadedCartingFilesRef.current = merged;
+  };
+
+  const handleApplySmartFill = (mode: 'append' | 'replace' = 'append') => {
     if (!pendingSmartFill) return;
     const rawDrafts =
       pendingSmartFillDrafts && pendingSmartFillDrafts.length > 0
@@ -1247,34 +1274,62 @@ export function ManualInwardModal({
           cartingSlipNo: cartingSlipNo || first.cartingSlipNo
         });
       }
+      pendingCartingFilesRef.current = [];
       setShowSmartFillPrompt(false);
       return;
     }
 
     const savedCurrent = captureCurrentFormIntoDraft();
-    const isCurrentBlank =
-      invoiceTabs.length === 1 &&
-      !savedCurrent.customInvoiceNo.trim() &&
-      savedCurrent.palletRows.length === 0 &&
-      !savedCurrent.invoicedPalletsStr.trim();
+    const syncedExisting = invoiceTabs.map((t, i) => (i === activeTabIndex ? savedCurrent : t));
+    const populatedExisting = syncedExisting.filter((t) => !isTabDraftBlank(t));
 
-    if (mode === 'append' && !isCurrentBlank) {
-      const existingTabs = invoiceTabs.map((t, i) => (i === activeTabIndex ? savedCurrent : t));
-      const newIndex = existingTabs.length;
-      const combined = [...existingTabs, ...drafts];
-      setInvoiceTabs(combined);
-      loadDraftIntoForm(drafts[0]);
-      setActiveTabIndex(newIndex);
+    if (mode === 'append' && populatedExisting.length > 0) {
+      const nextTabs = [...populatedExisting];
+      let targetIdx = nextTabs.length;
+      let firstTouchedSet = false;
+
+      drafts.forEach((draft) => {
+        const cleanNew = cleanInvoiceNumber(draft.customInvoiceNo);
+        const matchIdx = cleanNew
+          ? nextTabs.findIndex((existing) => cleanInvoiceNumber(existing.customInvoiceNo) === cleanNew)
+          : -1;
+        if (matchIdx >= 0) {
+          nextTabs[matchIdx] = { ...draft, tabId: nextTabs[matchIdx].tabId };
+          if (!firstTouchedSet) {
+            targetIdx = matchIdx;
+            firstTouchedSet = true;
+          }
+        } else {
+          nextTabs.push(draft);
+          if (!firstTouchedSet) {
+            targetIdx = nextTabs.length - 1;
+            firstTouchedSet = true;
+          }
+        }
+      });
+
+      const resolvedIdx = Math.max(0, Math.min(targetIdx, nextTabs.length - 1));
+      setInvoiceTabs(nextTabs);
+      loadDraftIntoForm(nextTabs[resolvedIdx]);
+      setActiveTabIndex(resolvedIdx);
+      mergeUploadedCartingFiles(pendingCartingFilesRef.current, false);
     } else {
       setInvoiceTabs(drafts);
       loadDraftIntoForm(drafts[0]);
       setActiveTabIndex(0);
+      mergeUploadedCartingFiles(pendingCartingFilesRef.current, true);
     }
 
+    pendingCartingFilesRef.current = [];
+    setErrorMsg(null);
     setShowSmartFillPrompt(false);
   };
 
   const handleDismissSmartFill = () => {
+    if (!editingEntry && pendingCartingFilesRef.current.length > 0) {
+      mergeUploadedCartingFiles(pendingCartingFilesRef.current, false);
+      pendingCartingFilesRef.current = [];
+    }
     setSkippedPreviewTabIds(new Set());
     setShowSmartFillPrompt(false);
   };
@@ -2285,7 +2340,7 @@ export function ManualInwardModal({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 className="px-3 py-1.5 rounded-lg bg-surface border border-divider hover:border-brand-primary/40 hover:bg-surface-secondary text-brand-primary font-semibold text-xs flex items-center space-x-1.5 cursor-pointer shadow-2xs transition-colors"
-                title="Upload Carting Invoice & Packing List to create inward"
+                title="Upload Carting Invoice & Packing List (new uploads add as separate tabs in this Inward)"
               >
                 <Upload className="w-3.5 h-3.5 text-brand-primary" />
                 <span>Carting Invoice</span>
@@ -2397,10 +2452,19 @@ export function ManualInwardModal({
                 type="button"
                 onClick={handleAddInvoiceTab}
                 className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg border border-dashed border-divider bg-surface hover:border-brand-primary text-brand-primary hover:bg-brand-primary-soft/40 text-xs font-semibold transition-colors cursor-pointer shrink-0 shadow-2xs"
-                title="Add another invoice to this Inward batch"
+                title="Add another manual invoice tab to this Inward batch"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Invoice</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg border border-divider bg-surface hover:border-brand-primary/50 text-content-primary hover:text-brand-primary hover:bg-brand-primary-soft/30 text-xs font-semibold transition-colors cursor-pointer shrink-0 shadow-2xs"
+                title="Upload Carting Invoice file(s) as new tab(s) in this Inward batch"
+              >
+                <Upload className="w-3.5 h-3.5 text-brand-primary" />
+                <span>Upload Tab</span>
               </button>
             </div>
 
@@ -2447,6 +2511,13 @@ export function ManualInwardModal({
         {showSmartFillPrompt && pendingSmartFill && (() => {
           const allDrafts = pendingSmartFillDrafts || [];
           const selectedDrafts = allDrafts.filter((d) => !skippedPreviewTabIds.has(d.tabId));
+          const currentDraftForCount = captureCurrentFormIntoDraft();
+          const existingPopulatedCount = editingEntry
+            ? 0
+            : invoiceTabs
+                .map((t, i) => (i === activeTabIndex ? currentDraftForCount : t))
+                .filter((t) => !isTabDraftBlank(t)).length;
+          const willAppendToExisting = !editingEntry && existingPopulatedCount > 0;
           return (
           <div className="absolute inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
             <div className="bg-surface border border-emerald-500/30 rounded-2xl max-w-2xl w-full p-5 shadow-2xl space-y-4 animate-scale-up">
@@ -2599,9 +2670,19 @@ export function ManualInwardModal({
                 </div>
               )}
 
+              {willAppendToExisting && (
+                <div className="px-3 py-2 rounded-lg bg-brand-primary-soft/50 border border-brand-primary/30 text-xs text-content-primary flex items-center justify-between gap-2">
+                  <span>
+                    <strong>{existingPopulatedCount}</strong> existing invoice tab{existingPopulatedCount > 1 ? 's' : ''} in this Inward will stay preserved — new invoice(s) will open in separate tab(s).
+                  </span>
+                </div>
+              )}
+
               <p className="text-xs text-content-secondary">
                 {selectedDrafts.length === 0
                   ? 'All detected invoices are skipped. Undo at least one invoice row above or choose Proceed Manually.'
+                  : willAppendToExisting
+                  ? `Add ${selectedDrafts.length} selected invoice(s) as new tab(s) alongside your existing ${existingPopulatedCount} invoice tab(s).`
                   : selectedDrafts.length > 1
                   ? `Load ${selectedDrafts.length} selected invoice(s) as separate tabs to verify pallets row-by-row.`
                   : 'Document data is ready. How would you like to proceed with this inward entry?'}
@@ -2615,26 +2696,28 @@ export function ManualInwardModal({
                 >
                   Proceed Manually
                 </button>
-                {!editingEntry && (invoiceTabs.length > 1 || customInvoiceNo.trim() !== '') && (
+                {willAppendToExisting && (
                   <button
                     type="button"
                     disabled={selectedDrafts.length === 0}
-                    onClick={() => handleApplySmartFill('append')}
-                    className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center space-x-1.5 shadow-sm transition-colors cursor-pointer"
+                    onClick={() => handleApplySmartFill('replace')}
+                    className="px-3.5 py-2 rounded-lg border border-divider text-content-secondary hover:text-rose-600 hover:border-rose-300 disabled:opacity-45 disabled:cursor-not-allowed text-xs font-semibold hover:bg-rose-50/40 transition-colors cursor-pointer"
+                    title="Discard existing invoice tabs in this modal and keep only the newly uploaded invoice(s)"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Append {selectedDrafts.length > 1 ? `${selectedDrafts.length} Tabs` : 'as New Tab'}</span>
+                    Replace Existing
                   </button>
                 )}
                 <button
                   type="button"
                   disabled={selectedDrafts.length === 0}
-                  onClick={() => handleApplySmartFill('replace')}
+                  onClick={() => handleApplySmartFill('append')}
                   className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center space-x-1.5 shadow-sm transition-colors cursor-pointer"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>
-                    {allDrafts.length > 1
+                    {willAppendToExisting
+                      ? `SmartFill & Add ${selectedDrafts.length > 1 ? `${selectedDrafts.length} Tabs` : 'as New Tab'}`
+                      : allDrafts.length > 1
                       ? `SmartFill Selected (${selectedDrafts.length} ${selectedDrafts.length === 1 ? 'Tab' : 'Tabs'})`
                       : 'SmartFill Form'}
                   </span>
