@@ -3,7 +3,7 @@
 
 import type { ExtractedPallet, ExtractedShipmentJSON, UploadMode } from '../types/index.ts';
 import { createEmptyShipmentJSON } from '../types/index.ts';
-import { preFilterWorkbook, type PreFilterResult } from './spreadsheetPreFilter.ts';
+import { preFilterWorkbook, type PreFilterResult, type SheetPalletQtyHint } from './spreadsheetPreFilter.ts';
 import { IMDG_UN_LOOKUP, normalizeShipmentState } from './manifestKeywordReference.ts';
 
 export interface ParseSessionProgress {
@@ -78,7 +78,7 @@ CRITICAL EXTRACTION RULES:
      * "modelCode": Model, product number, or item code.
      * "brand": Brand name associated with this pallet item if specified.
      * "invoiceNumber": Source invoice number associated with this pallet if specified.
-     * "boxCount": Number of boxes/items on this specific pallet.
+     * "boxCount": Exact per-pallet unit/box quantity for THIS SINGLE PALLET ROW only (e.g. from an unmerged "Total Qty", "Qty", "Pcs", "Units", or "Boxes" column). CRITICAL: Spreadsheets often have a vertically merged group/model subtotal column (e.g. "Qty/Pallet Nos.", marked [MERGED_N_ROWS_GROUP_SUBTOTAL]) beside an unmerged per-row quantity column ("Total Qty"). NEVER use the merged group subtotal as boxCount — always read the single-row quantity cell so sum(pallets[].boxCount) matches the document total.
      * "netWeightKg": Net weight of this specific pallet in kg (excluding pallet wood tare). Extract verbatim from packing table column.
      * "grossWeightKg": Gross weight of this specific pallet in kg (including pallet wood tare). Extract verbatim from packing table column.
      * "sourceFile": Exact filename of the document containing that palletized packing table.
@@ -676,6 +676,7 @@ export async function parseDocumentsToJSON(
     cleanShipment.pallets = [];
     cleanShipment.packingListFound = false;
   } else {
+    reconcileSpreadsheetPalletQuantities(cleanShipment, filterResults, logs);
     cleanShipment.packingListFound = cleanShipment.pallets.length > 0;
   }
 
@@ -833,6 +834,7 @@ Return strict JSON matching { "invoices": ExtractedShipmentJSON[] }.
       if (!cleanInv.shipperName && fallbackInfo.shipperName) cleanInv.shipperName = fallbackInfo.shipperName;
       if (!cleanInv.portOfDischarge && fallbackInfo.portOfDischarge) cleanInv.portOfDischarge = fallbackInfo.portOfDischarge;
     } else {
+      reconcileSpreadsheetPalletQuantities(cleanInv, filterResults, logs);
       cleanInv.packingListFound = cleanInv.pallets.length > 0;
     }
 
@@ -888,6 +890,87 @@ Return strict JSON matching { "invoices": ExtractedShipmentJSON[] }.
     logs,
     warnings
   };
+}
+
+const normPalletKey = (val?: string): string =>
+  String(val || '').trim().replace(/^#/, '').toUpperCase();
+
+/**
+ * Deterministically repairs pallet `boxCount` values when an uploaded Excel packing list has
+ * both a vertically merged group subtotal column (e.g. "Qty/Pallet Nos.") and a per-pallet
+ * unit quantity column (e.g. "Total Qty"), preventing group totals from overwriting pallet counts.
+ */
+function reconcileSpreadsheetPalletQuantities(
+  shipment: ExtractedShipmentJSON,
+  filterResults: PreFilterResult[],
+  logs: string[]
+): void {
+  if (!shipment.pallets || shipment.pallets.length === 0 || filterResults.length === 0) return;
+
+  const invNorm = normInvCode(shipment.invoiceNumbers[0]);
+  const sourceFileSet = new Set(
+    (shipment.sourceFiles || []).map((f) => f.trim().toLowerCase()).filter(Boolean)
+  );
+
+  const exactMatchedHints: SheetPalletQtyHint[] = [];
+  const fileFallbackHints: SheetPalletQtyHint[] = [];
+
+  for (const fr of filterResults) {
+    const fileMatches = sourceFileSet.size === 0 || sourceFileSet.has(fr.fileName.trim().toLowerCase());
+    for (const sheet of fr.sheets) {
+      if (!sheet.isKept || !sheet.palletQtyHints || sheet.palletQtyHints.length === 0) continue;
+      const sheetHasInv = Boolean(
+        invNorm && sheet.cleanGridText.toUpperCase().replace(/[^A-Z0-9]/g, '').includes(invNorm)
+      );
+      if (invNorm && sheetHasInv && fileMatches) {
+        exactMatchedHints.push(...sheet.palletQtyHints);
+      } else if (sheetHasInv || fileMatches) {
+        fileFallbackHints.push(...sheet.palletQtyHints);
+      }
+    }
+  }
+
+  const collectedHints = exactMatchedHints.length > 0 ? exactMatchedHints : fileFallbackHints;
+  if (collectedHints.length === 0) return;
+
+  const byPalletAndModel = new Map<string, SheetPalletQtyHint>();
+  const byPallet = new Map<string, SheetPalletQtyHint>();
+
+  collectedHints.forEach((h) => {
+    const pKey = normPalletKey(h.palletNumber);
+    if (!pKey) return;
+    if (h.modelCode) {
+      byPalletAndModel.set(`${pKey}|${h.modelCode.trim().toUpperCase()}`, h);
+    }
+    if (!byPallet.has(pKey)) {
+      byPallet.set(pKey, h);
+    }
+  });
+
+  let correctedCount = 0;
+  shipment.pallets.forEach((p) => {
+    const pKey = normPalletKey(p.palletNumber);
+    if (!pKey) return;
+    const mKey = p.modelCode ? `${pKey}|${p.modelCode.trim().toUpperCase()}` : '';
+    const hint = (mKey && byPalletAndModel.get(mKey)) || byPallet.get(pKey);
+    if (!hint || hint.unitQty <= 0) return;
+
+    if (p.boxCount !== hint.unitQty) {
+      const prev = p.boxCount;
+      p.boxCount = hint.unitQty;
+      correctedCount += 1;
+      logs.push(
+        `[Qty Guard] Pallet #${p.palletNumber}: corrected unit qty ${prev} -> ${hint.unitQty}${hint.mergedGroupQty === prev ? ' (replaced merged group subtotal)' : ''}`
+      );
+    }
+  });
+
+  if (correctedCount > 0) {
+    const correctedTotal = shipment.pallets.reduce((s, p) => s + (p.boxCount || 0), 0);
+    shipment.totalBoxes = correctedTotal;
+    shipment.innerPackageCount = correctedTotal;
+    shipment.totalPackages = correctedTotal;
+  }
 }
 
 /**
