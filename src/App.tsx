@@ -35,6 +35,7 @@ import {
 import { detectRecommendedDgTemplate } from './utils/dgTemplates.ts';
 import {
   buildMappedManifest,
+  buildSafeContainerOverrides,
   updateShipmentFromManifestField,
   getManifestStats
 } from './utils/manifestMatcher.ts';
@@ -594,11 +595,15 @@ export function App(): React.JSX.Element {
     });
   };
 
-  const handleDownloadDocx = (docType: FormatDocumentType, overrideShipment?: ExtractedShipmentJSON) => {
+  const handleDownloadDocx = async (docType: FormatDocumentType, overrideShipment?: ExtractedShipmentJSON) => {
     const target = overrideShipment || shipmentJson;
-    const fields = docType === 'DG' ? mappedDgFields : mappedBlFields;
     const format = docType === 'DG' ? activeDgFormat : activeBlFormat;
-    downloadManifestDocx(target, format, fields);
+    const isMultiContainer = (shipmentJson.containers?.length || 0) > 1;
+    const rawOverrides = docType === 'DG' ? dgCustomOverrides : blCustomOverrides;
+    const fields = overrideShipment
+      ? buildMappedManifest(target, format, buildSafeContainerOverrides(rawOverrides || {}, isMultiContainer))
+      : (docType === 'DG' ? mappedDgFields : mappedBlFields);
+    await downloadManifestDocx(target, format, fields);
     logAppActivity({
       category: 'EXPORT',
       action: `Downloaded ${docType} DOCX`,

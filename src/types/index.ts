@@ -137,6 +137,10 @@ export interface ExtractedShipmentJSON {
   invoiceValues?: number[];
   bookingNumber: string;
   shippingBillNumbers: string;
+  shippingBillDate?: string;
+  stuffingDate?: string;
+  portGateInDate?: string;
+  dispatchVehicleNo?: string;
   shipperReference: string;
   forwarderReference: string;
 

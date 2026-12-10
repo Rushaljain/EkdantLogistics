@@ -2471,7 +2471,16 @@ export async function downloadManifestDocx(
   const ext = isExcel ? 'xlsx' : 'docx';
   const docSlug = format.documentType === 'DG' ? 'DG_Manifest' : 'BL_Draft';
   const refCode = shipment.bookingNumber || shipment.invoiceNumbers?.[0] || 'Shipment';
-  a.download = `${docSlug}_${refCode.replace(/[^a-zA-Z0-9_-]/g, '_')}.${ext}`;
+  const cleanContainerNo = shipment.containerNumber?.trim() || '';
+  const hasSingleContainerSlug =
+    format.documentType === 'DG' &&
+    Boolean(cleanContainerNo) &&
+    !cleanContainerNo.includes(',') &&
+    !/^Container\s+\d+$/i.test(cleanContainerNo);
+  const contSuffix = hasSingleContainerSlug
+    ? `_${cleanContainerNo.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+    : '';
+  a.download = `${docSlug}_${refCode.replace(/[^a-zA-Z0-9_-]/g, '_')}${contSuffix}.${ext}`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

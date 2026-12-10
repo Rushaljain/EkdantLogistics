@@ -943,3 +943,138 @@ export function groupManifestFieldsBySection(
   }
   return groups;
 }
+
+const CONTAINER_SPECIFIC_OVERRIDE_KEYS = new Set([
+  'box_14_shipping_marks',
+  'box_15_package_details',
+  'box_16_seal_number',
+  'box_16_gross_mass_kg',
+  'box_17_net_mass_kg',
+  'box_18_cube_m3',
+  'box_19_container_and_seal_number',
+  'box_19_tare_mass_kg',
+  'box_19_total_gross_weight',
+  'cargo_description',
+  'shipping_marks',
+  'bl_container_marks'
+]);
+
+/**
+ * Strips container-specific manual overrides when scoping or exporting individual containers
+ * in multi-container shipments so Container 1 specs never leak onto Container 2+.
+ */
+export function buildSafeContainerOverrides(
+  customOverrides: Record<string, string> = {},
+  isMultiContainer: boolean
+): Record<string, string> {
+  if (!isMultiContainer) return customOverrides;
+  const filtered: Record<string, string> = {};
+  Object.entries(customOverrides).forEach(([k, v]) => {
+    if (!CONTAINER_SPECIFIC_OVERRIDE_KEYS.has(k)) {
+      filtered[k] = v;
+    }
+  });
+  return filtered;
+}
+
+/**
+ * Slices a shipment JSON down to a single container's pallets, weights, shipping marks,
+ * container number, seal number, and tare weight for accurate per-container DG preview & export.
+ */
+export function buildContainerScopedShipment(
+  shipment: ExtractedShipmentJSON,
+  containerId?: string
+): ExtractedShipmentJSON {
+  const containers = shipment.containers || [];
+  if (containers.length === 0) return shipment;
+
+  const cont = (containerId ? containers.find((c) => c.id === containerId) : containers[0]) || containers[0];
+  if (!cont) return shipment;
+
+  if (containers.length === 1) {
+    return {
+      ...shipment,
+      containerNumber: cont.containerNumber || shipment.containerNumber,
+      sealNumber: cont.sealNumber || shipment.sealNumber,
+      tareWeightKg: cont.tareWeightKg || shipment.tareWeightKg
+    };
+  }
+
+  let scopedPallets = (cont.palletIndices && cont.palletIndices.length > 0)
+    ? cont.palletIndices.map((idx) => shipment.pallets[idx]).filter(Boolean)
+    : [];
+
+  if (scopedPallets.length === 0 && cont.assignedPalletIds && cont.assignedPalletIds.length > 0) {
+    const idSet = new Set(cont.assignedPalletIds);
+    scopedPallets = shipment.pallets.filter((p) => idSet.has(p.id || '') || idSet.has(p.palletNumber));
+  }
+
+  if (scopedPallets.length === 0 && cont.pallets && cont.pallets.length > 0) {
+    const numSet = new Set((cont.pallets as Array<{ palletNumber?: string; id?: string }>).map((p) => p.palletNumber || p.id).filter(Boolean));
+    scopedPallets = shipment.pallets.filter((p) => numSet.has(p.palletNumber) || numSet.has(p.id || ''));
+  }
+
+  const scopedBoxes = scopedPallets.reduce((s, p) => s + (p.boxCount || 0), 0);
+  const scopedGross = scopedPallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
+  const scopedNet = scopedPallets.reduce((s, p) => s + (p.netWeightKg || 0), 0);
+  const scopedMarks = normalizeShippingMarksWithPalletRanges(
+    shipment.shippingMarks || '',
+    scopedPallets
+  );
+
+  return {
+    ...shipment,
+    containerNumber: cont.containerNumber || '',
+    sealNumber: cont.sealNumber || '',
+    containerType: '20GP' as const,
+    tareWeightKg: cont.tareWeightKg || 0,
+    totalPallets: scopedPallets.length,
+    outerPackagingCount: scopedPallets.length,
+    totalBoxes: scopedBoxes,
+    totalPackages: scopedBoxes,
+    innerPackageCount: scopedBoxes,
+    grossWeightKg: scopedGross,
+    netWeightKg: scopedNet,
+    shippingMarks: scopedMarks,
+    pallets: scopedPallets
+  };
+}
+
+/**
+ * Validates that every container in the shipment and shipment-level transport fields
+ * are completed before download or stock-out dispatch.
+ */
+export function validateShipmentSpecsForDispatch(
+  shipment: ExtractedShipmentJSON
+): { ok: boolean; missingSummary: string } {
+  const isBlankRef = (v?: string, disallowContainerPrefix = false) => {
+    const s = (v || '').trim();
+    if (!s || s === '---') return true;
+    if (disallowContainerPrefix && /^Container\s+\d+$/i.test(s)) return true;
+    return false;
+  };
+
+  const issues: string[] = [];
+  const containers = shipment.containers || [];
+  if (containers.length > 0) {
+    containers.forEach((c, idx) => {
+      const cLabel = c.label || `Container ${idx + 1}`;
+      const cMissing: string[] = [];
+      if (isBlankRef(c.containerNumber, true)) cMissing.push('Container No.');
+      if (isBlankRef(c.sealNumber)) cMissing.push('Seal No.');
+      if (cMissing.length > 0) issues.push(`${cLabel}: ${cMissing.join(', ')}`);
+    });
+  } else {
+    if (isBlankRef(shipment.containerNumber, true)) issues.push('Container No.');
+    if (isBlankRef(shipment.sealNumber)) issues.push('Seal No.');
+  }
+
+  if (isBlankRef(shipment.bookingNumber)) issues.push('Booking No.');
+  if (isBlankRef(shipment.carrierName)) issues.push('Carrier');
+  if (isBlankRef(shipment.vesselName)) issues.push('Vessel');
+
+  return {
+    ok: issues.length === 0,
+    missingSummary: issues.join(' | ')
+  };
+}

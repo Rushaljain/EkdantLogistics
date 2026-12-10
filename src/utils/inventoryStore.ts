@@ -2047,7 +2047,10 @@ export function syncStage2FieldsToLedger(shipment: ExtractedShipmentJSON): void 
   const containerNo = shipment.containerNumber?.trim() || '';
   const sealNo = shipment.sealNumber?.trim() || '';
   const shippingBillNo = shipment.shippingBillNumbers?.trim() || '';
-  const shippingBillDate = shipment.invoiceDates?.[0]?.trim() || '';
+  const shippingBillDate = shipment.shippingBillDate?.trim() || shipment.invoiceDates?.[0]?.trim() || '';
+  const stuffingDate = shipment.stuffingDate?.trim() || '';
+  const portGateInDate = shipment.portGateInDate?.trim() || '';
+  const vehicleNo = shipment.dispatchVehicleNo?.trim() || '';
 
   let hasChanged = false;
 
@@ -2061,6 +2064,9 @@ export function syncStage2FieldsToLedger(shipment: ExtractedShipmentJSON): void 
         ...entry,
         shippingBillNo: shippingBillNo || entry.shippingBillNo,
         shippingBillDate: shippingBillDate || entry.shippingBillDate,
+        stuffingDate: stuffingDate || entry.stuffingDate,
+        portGateInDate: portGateInDate || entry.portGateInDate,
+        vehicleNo: vehicleNo || entry.vehicleNo,
         containerNo: containerNo || entry.containerNo,
         sealNo: sealNo || entry.sealNo
       });
@@ -2480,6 +2486,33 @@ export function executeWorkspaceDispatch(
   const dispatchedInvoicesList: string[] = [];
   const dispatchedCustomersList: string[] = [];
 
+  // Map each pallet ID and 0-based pallet index to its assigned ContainerAllocation (if multi-container planned)
+  const palletToContainerMap = new Map<string, { containerNo: string; sealNo: string }>();
+  if (shipment.containers && shipment.containers.length > 0) {
+    shipment.containers.forEach((cont) => {
+      const cNo = (cont.containerNumber || '').trim();
+      const sNo = (cont.sealNumber || '').trim();
+      (cont.assignedPalletIds || []).forEach((pid) => {
+        if (pid) palletToContainerMap.set(pid, { containerNo: cNo, sealNo: sNo });
+      });
+      (cont.palletIndices || []).forEach((idx) => {
+        const sp = shipment.pallets?.[idx];
+        if (sp?.palletNumber) {
+          palletToContainerMap.set(sp.palletNumber.trim(), { containerNo: cNo, sealNo: sNo });
+        }
+      });
+    });
+  }
+
+  const resolvePalletContainer = (p: PalletStockUnit) => {
+    const pNumKey = p.palletNumber !== undefined && p.palletNumber !== null ? String(p.palletNumber).trim() : '';
+    const direct = palletToContainerMap.get(p.id) || (pNumKey ? palletToContainerMap.get(pNumKey) : undefined);
+    return {
+      containerNo: direct?.containerNo || dispatchDetails.containerNo,
+      sealNo: direct?.sealNo || dispatchDetails.sealNo
+    };
+  };
+
   const updatedEntries = existing.map((entry) => {
     const isTargetLedger = targetLedgerIdSet.has(entry.id);
     const isTargetInvoice = targetInvoiceSet.has(entry.customInvoiceNo.trim().toUpperCase());
@@ -2491,6 +2524,8 @@ export function executeWorkspaceDispatch(
     let mergedLooseUnitsIncluded = 0;
     const unitSplitNotes: string[] = [];
     const newlyStuffedPalletIds: string[] = [];
+    const entryContainerSet = new Set<string>();
+    const entrySealSet = new Set<string>();
 
     const updatedPallets: PalletStockUnit[] = [];
 
@@ -2504,6 +2539,9 @@ export function executeWorkspaceDispatch(
         const requestedUnits = shipment.selectedPalletUnits?.[p.id] ?? p.allocatedUnits ?? availableUnits;
         const unitsToDispatch = Math.min(availableUnits, Math.max(0, requestedUnits));
         const isFullDispatch = unitsToDispatch >= availableUnits;
+        const palletAssign = resolvePalletContainer(p);
+        if (palletAssign.containerNo) entryContainerSet.add(palletAssign.containerNo);
+        if (palletAssign.sealNo) entrySealSet.add(palletAssign.sealNo);
 
         if (isFullDispatch) {
           newlyStuffedPallets += 1;
@@ -2515,7 +2553,7 @@ export function executeWorkspaceDispatch(
           updatedPallets.push({
             ...p,
             status: 'STUFFED_DISPATCHED' as const,
-            containerNo: dispatchDetails.containerNo,
+            containerNo: palletAssign.containerNo,
             stuffedDate: dispatchDetails.stuffingDate || today,
             allocatedUnits: undefined
           });
@@ -2540,7 +2578,7 @@ export function executeWorkspaceDispatch(
             grossWeightKg: toExactWeight((p.grossWeightKg || 0) * ratioDispatched),
             netWeightKg: p.netWeightKg !== undefined ? toExactWeight(p.netWeightKg * ratioDispatched) : 0,
             status: 'STUFFED_DISPATCHED' as const,
-            containerNo: dispatchDetails.containerNo,
+            containerNo: palletAssign.containerNo,
             stuffedDate: dispatchDetails.stuffingDate || today,
             allocatedUnits: undefined
           });
@@ -2571,14 +2609,17 @@ export function executeWorkspaceDispatch(
     const currentDispatched = new Set(entry.dispatchedPalletIds || []);
     newlyStuffedPalletIds.forEach((id) => currentDispatched.add(id));
 
+    const entryResolvedContainers = Array.from(entryContainerSet).filter(Boolean).join(', ') || dispatchDetails.containerNo;
+    const entryResolvedSeals = Array.from(entrySealSet).filter(Boolean).join(', ') || dispatchDetails.sealNo;
+
     const updated = recomputeCFSDerivedFields({
       ...entry,
       updatedAt: new Date().toISOString(),
       dispatchedAt: new Date().toISOString(),
       actualStuffedPallets: (entry.actualStuffedPallets || 0) + newlyStuffedPallets,
       actualStuffedBatteries: (entry.actualStuffedBatteries || 0) + newlyStuffedBatteries,
-      containerNo: dispatchDetails.containerNo || entry.containerNo,
-      sealNo: dispatchDetails.sealNo || entry.sealNo,
+      containerNo: entryResolvedContainers || entry.containerNo,
+      sealNo: entryResolvedSeals || entry.sealNo,
       shippingBillNo: dispatchDetails.shippingBillNo || entry.shippingBillNo,
       shippingBillDate: dispatchDetails.shippingBillDate || entry.shippingBillDate,
       stuffingDate: dispatchDetails.stuffingDate || entry.stuffingDate || today,
@@ -2613,8 +2654,8 @@ export function executeWorkspaceDispatch(
         pallets: newlyStuffedPallets,
         batteries: newlyStuffedBatteries,
         grossWeightKg: grossKg,
-        containerNo: dispatchDetails.containerNo,
-        sealNo: dispatchDetails.sealNo,
+        containerNo: entryResolvedContainers,
+        sealNo: entryResolvedSeals,
         shippingBillNo: dispatchDetails.shippingBillNo || entry.shippingBillNo,
         shippingBillDate: dispatchDetails.shippingBillDate || entry.shippingBillDate,
         vehicleNo: dispatchDetails.vehicleNo || entry.vehicleNo,

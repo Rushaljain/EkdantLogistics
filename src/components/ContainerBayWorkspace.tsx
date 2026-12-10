@@ -15,7 +15,10 @@ import {
   Download,
   Scissors,
   Undo2,
-  Package
+  Package,
+  CheckCircle2,
+  Save,
+  AlertTriangle
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import type {
@@ -31,8 +34,9 @@ import {
   autoAllocate20GPContainers,
   normalizeShippingMarksWithPalletRanges
 } from '../utils/manifestKeywordReference.ts';
-import { toExactWeight, getFloorStockItems, recordMovementLog, formatToDDMMYYYY } from '../utils/inventoryStore.ts';
+import { toExactWeight, getFloorStockItems, recordMovementLog, formatToDDMMYYYY, syncStage2FieldsToLedger } from '../utils/inventoryStore.ts';
 import { saveDocumentToVault } from '../utils/documentVault.ts';
+import { DateInput } from './DateInput.tsx';
 
 export interface ContainerItem {
   id: string;
@@ -56,6 +60,8 @@ interface ContainerBayWorkspaceProps {
   onUpdateShipment: (updated: ExtractedShipmentJSON) => void;
   onSwitchTab?: (tab: 'dg_manifest' | 'bl_manifest' | 'container_bay') => void;
   registerSyncHandler?: (handler: () => void) => void;
+  highlightMissingSpecs?: boolean;
+  onClearMissingSpecsHighlight?: () => void;
 }
 
 function formatLoosePalletNumber(baseNum: string): string {
@@ -70,7 +76,9 @@ export function ContainerBayWorkspace({
   shipmentJson,
   onUpdateShipment,
   onSwitchTab: _onSwitchTab,
-  registerSyncHandler
+  registerSyncHandler,
+  highlightMissingSpecs = false,
+  onClearMissingSpecsHighlight
 }: ContainerBayWorkspaceProps): React.JSX.Element {
   // Hard-locked 20' GP container type and default tare
   const initialPallets: ExtractedPallet[] = useMemo(() => {
@@ -153,11 +161,19 @@ export function ContainerBayWorkspace({
     );
   };
 
-  // General shipment transport states
+  // General shipment transport & customs states
   const [carrierName, setCarrierName] = useState<string>(shipmentJson.carrierName || '');
   const [vesselName, setVesselName] = useState<string>(shipmentJson.vesselName || '');
   const [voyageNumber, setVoyageNumber] = useState<string>(shipmentJson.voyageNumber || '');
   const [bookingNumber, setBookingNumber] = useState<string>(sanitizeRef(shipmentJson.bookingNumber));
+  const [shippingBillNumbers, setShippingBillNumbers] = useState<string>(shipmentJson.shippingBillNumbers || '');
+  const [shippingBillDate, setShippingBillDate] = useState<string>(
+    shipmentJson.shippingBillDate || shipmentJson.invoiceDates?.[0] || ''
+  );
+  const [stuffingDate, setStuffingDate] = useState<string>(
+    shipmentJson.stuffingDate || getTodayFormattedDDMMYYYY()
+  );
+  const [portGateInDate, setPortGateInDate] = useState<string>(shipmentJson.portGateInDate || '');
 
   // Pallet allocation state: maps palletId / palletNumber -> containerId (or undefined if unallocated)
   const [pallets, setPallets] = useState<ExtractedPallet[]>(() =>
@@ -229,7 +245,7 @@ export function ContainerBayWorkspace({
     return initialSlotState;
   });
 
-  const [, setHasSynced] = useState<boolean>(false);
+  const [savedPlanSignature, setSavedPlanSignature] = useState<string | null>(null);
   const [showAddMenu, setShowAddMenu] = useState<boolean>(false);
 
   // Pallet Add / Edit modal state
@@ -1319,6 +1335,36 @@ export function ContainerBayWorkspace({
     });
   };
 
+  const currentPlanSignature = useMemo(() => {
+    return JSON.stringify({
+      containers: containers.map((c) => [c.id, c.containerNumber, c.sealNumber, c.tareWeightKg]),
+      pallets: pallets.map((p) => [p.id, p.palletNumber, p.boxCount, p.grossWeightKg, p.netWeightKg, p.modelCode]),
+      palletAllocationMap,
+      carrierName,
+      vesselName,
+      voyageNumber,
+      bookingNumber,
+      shippingBillNumbers,
+      shippingBillDate,
+      stuffingDate,
+      portGateInDate
+    });
+  }, [
+    containers,
+    pallets,
+    palletAllocationMap,
+    carrierName,
+    vesselName,
+    voyageNumber,
+    bookingNumber,
+    shippingBillNumbers,
+    shippingBillDate,
+    stuffingDate,
+    portGateInDate
+  ]);
+
+  const isSaved = savedPlanSignature !== null && savedPlanSignature === currentPlanSignature;
+
   // Save & Synchronize Equipment back to ExtractedShipmentJSON
   const handleApplyAndSync = () => {
     const contNums = containers.map((c) => c.containerNumber.trim()).filter(Boolean);
@@ -1377,6 +1423,10 @@ export function ContainerBayWorkspace({
       vesselName: vesselName.trim(),
       voyageNumber: voyageNumber.trim(),
       bookingNumber: bookingNumber.trim(),
+      shippingBillNumbers: shippingBillNumbers.trim(),
+      shippingBillDate: shippingBillDate.trim(),
+      stuffingDate: stuffingDate.trim(),
+      portGateInDate: portGateInDate.trim(),
       totalPallets: allAllocatedPallets.length > 0 ? allAllocatedPallets.length : shipmentJson.totalPallets,
       totalBoxes: totalAllBoxes > 0 ? totalAllBoxes : shipmentJson.totalBoxes,
       totalPackages: totalAllBoxes > 0 ? totalAllBoxes : shipmentJson.totalPackages,
@@ -1388,8 +1438,9 @@ export function ContainerBayWorkspace({
     };
 
     onUpdateShipment(updated);
-    setHasSynced(true);
-    setTimeout(() => setHasSynced(false), 3000);
+    syncStage2FieldsToLedger(updated);
+    setSavedPlanSignature(currentPlanSignature);
+    onClearMissingSpecsHighlight?.();
   };
 
   const syncRef = useRef(handleApplyAndSync);
@@ -2148,97 +2199,267 @@ export function ContainerBayWorkspace({
             </div>
           </div>
 
-          {/* Equipment Inputs for the Active Container (Auto-syncing to DG & BOL) */}
-          <div className="p-5 bg-surface border border-divider rounded-2xl space-y-3.5 shadow-sm">
+          {/* Equipment, Transport & Customs Inputs for the Active Container (Saved to DG, BL & Warehouse Ledger) */}
+          <div className={`p-5 bg-surface border rounded-2xl space-y-3.5 shadow-sm transition-colors ${
+            highlightMissingSpecs ? 'border-rose-400 ring-2 ring-rose-500/15' : 'border-divider'
+          }`}>
             <div className="flex items-center justify-between">
               <div className="flex items-center space-x-2">
                 <Scale className="w-4 h-4 text-brand-primary" />
                 <h3 className="text-xs font-bold text-content-primary uppercase tracking-wider">
-                  Active Container &amp; Haulier Specifications
+                  Container &amp; Dispatch Specifications
                 </h3>
               </div>
               <span className="text-[10px] font-mono text-content-muted">
-                Editing: {activeContainer.containerNumber || 'Container'}
+                Editing: {activeContainer.containerNumber || activeContainer.label}
               </span>
             </div>
 
+            {highlightMissingSpecs && (() => {
+              const missingList: string[] = [];
+              containers.forEach((c, idx) => {
+                const cLabel = c.label || `Container ${idx + 1}`;
+                const cMissing: string[] = [];
+                if (!c.containerNumber.trim() || /^Container\s+\d+$/i.test(c.containerNumber.trim())) {
+                  cMissing.push('Container No.');
+                }
+                if (!c.sealNumber.trim()) {
+                  cMissing.push('Seal No.');
+                }
+                if (cMissing.length > 0) {
+                  missingList.push(`${cLabel}: ${cMissing.join(', ')}`);
+                }
+              });
+              const sharedMissing: string[] = [];
+              if (!bookingNumber.trim()) sharedMissing.push('Booking No.');
+              if (!carrierName.trim()) sharedMissing.push('Carrier');
+              if (!vesselName.trim()) sharedMissing.push('Vessel');
+              if (sharedMissing.length > 0) {
+                missingList.push(`Shipment: ${sharedMissing.join(', ')}`);
+              }
+              if (missingList.length === 0) return null;
+              return (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] flex items-start space-x-2">
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Complete before Download / Dispatch:</strong> {missingList.join(' | ')}. Fill out all fields and click <strong>Save</strong> at the bottom.
+                  </span>
+                </div>
+              );
+            })()}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>
-                <label className="block text-[11px] font-medium text-content-secondary mb-1">
-                  Container Number
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[11px] font-medium text-content-secondary">
+                    Container Number *
+                  </label>
+                  <span className="text-[10px] text-brand-primary font-semibold">{activeContainer.label}</span>
+                </div>
                 <input
                   type="text"
                   value={activeContainer.containerNumber}
                   onChange={(e) => updateActiveContainer({ containerNumber: e.target.value.toUpperCase() })}
-                  className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary font-mono uppercase focus:outline-none focus:border-brand-primary"
+                  placeholder="e.g. MSKU1234567"
+                  className={`w-full bg-input-bg border rounded-lg px-3 py-2 text-content-primary font-mono uppercase focus:outline-none focus:border-brand-primary ${
+                    highlightMissingSpecs && (!activeContainer.containerNumber.trim() || /^Container\s+\d+$/i.test(activeContainer.containerNumber.trim()))
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-divider'
+                  }`}
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium text-content-secondary mb-1">
-                  Seal Number
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[11px] font-medium text-content-secondary">
+                    Seal Number *
+                  </label>
+                  <span className="text-[10px] text-brand-primary font-semibold">{activeContainer.label}</span>
+                </div>
                 <input
                   type="text"
                   value={activeContainer.sealNumber}
                   onChange={(e) => updateActiveContainer({ sealNumber: e.target.value.toUpperCase() })}
-                  className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary font-mono uppercase focus:outline-none focus:border-brand-primary"
+                  placeholder="e.g. SL987654"
+                  className={`w-full bg-input-bg border rounded-lg px-3 py-2 text-content-primary font-mono uppercase focus:outline-none focus:border-brand-primary ${
+                    highlightMissingSpecs && !activeContainer.sealNumber.trim()
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-divider'
+                  }`}
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium text-content-secondary mb-1">
-                  Container Tare Weight (kg)
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[11px] font-medium text-content-secondary">
+                    Container Tare Weight (kg)
+                  </label>
+                  <span className="text-[10px] text-brand-primary font-semibold">{activeContainer.label}</span>
+                </div>
                 <input
                   type="number"
                   value={activeContainer.tareWeightKg || ''}
                   onChange={(e) => updateActiveContainer({ tareWeightKg: Number(e.target.value) || 0 })}
+                  placeholder="e.g. 2200"
                   className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary font-mono focus:outline-none focus:border-brand-primary"
                 />
               </div>
 
               <div>
                 <label className="block text-[11px] font-medium text-content-secondary mb-1">
-                  Carrier Booking Reference
+                  Carrier Booking Reference *
                 </label>
                 <input
                   type="text"
                   value={bookingNumber}
                   onChange={(e) => setBookingNumber(e.target.value)}
-                  className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary font-mono focus:outline-none focus:border-brand-primary"
+                  placeholder="e.g. AMC2616964"
+                  className={`w-full bg-input-bg border rounded-lg px-3 py-2 text-content-primary font-mono focus:outline-none focus:border-brand-primary ${
+                    highlightMissingSpecs && !bookingNumber.trim()
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-divider'
+                  }`}
                 />
               </div>
 
               <div>
                 <label className="block text-[11px] font-medium text-content-secondary mb-1">
-                  Carrier / Shipping Line
+                  Carrier / Shipping Line *
                 </label>
                 <input
                   type="text"
                   value={carrierName}
                   onChange={(e) => setCarrierName(e.target.value)}
-                  className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary focus:outline-none focus:border-brand-primary"
+                  placeholder="e.g. CMA CGM / ONE LINE / MSC"
+                  className={`w-full bg-input-bg border rounded-lg px-3 py-2 text-content-primary focus:outline-none focus:border-brand-primary ${
+                    highlightMissingSpecs && !carrierName.trim()
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-divider'
+                  }`}
                 />
               </div>
 
               <div>
                 <label className="block text-[11px] font-medium text-content-secondary mb-1">
-                  Vessel Name &amp; Voyage Number
+                  Vessel Name * &amp; Voyage Number
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="text"
                     value={vesselName}
                     onChange={(e) => setVesselName(e.target.value)}
-                    className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary font-mono focus:outline-none focus:border-brand-primary"
+                    placeholder="e.g. BROOKLYN BRIDGE"
+                    className={`w-full bg-input-bg border rounded-lg px-3 py-2 text-content-primary font-mono focus:outline-none focus:border-brand-primary ${
+                      highlightMissingSpecs && !vesselName.trim()
+                        ? 'border-rose-400 bg-rose-50/40'
+                        : 'border-divider'
+                    }`}
                   />
                   <input
                     type="text"
                     value={voyageNumber}
                     onChange={(e) => setVoyageNumber(e.target.value)}
+                    placeholder="e.g. 0184E"
                     className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary font-mono focus:outline-none focus:border-brand-primary"
+                  />
+                </div>
+              </div>
+
+              {/* Customs & Dispatch Dates (Previously in Dispatch Popup) */}
+              <div className="sm:col-span-2 pt-2 border-t border-divider/60 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-[11px] font-medium text-content-secondary">
+                      Shipping Bill No.
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const current = shippingBillNumbers ? shippingBillNumbers.split(/[,/]/).map((s) => s.trim()) : [''];
+                        setShippingBillNumbers([...current, ''].join(', '));
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-primary hover:text-brand-primary/80 transition-colors px-1.5 py-0.5 rounded border border-brand-primary/30 hover:border-brand-primary/60 bg-brand-primary/5 cursor-pointer"
+                      title="Add another Shipping Bill No."
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add</span>
+                    </button>
+                  </div>
+                  {(() => {
+                    const bills = shippingBillNumbers
+                      ? shippingBillNumbers.split(/[,/]/).map((s) => s.trim())
+                      : [''];
+                    const list = bills.length > 0 ? bills : [''];
+
+                    const updateBillAtIndex = (idx: number, val: string) => {
+                      const next = [...list];
+                      next[idx] = val;
+                      setShippingBillNumbers(next.join(', '));
+                    };
+
+                    const removeBillAtIndex = (idx: number) => {
+                      const next = list.filter((_, i) => i !== idx);
+                      setShippingBillNumbers(next.length > 0 ? next.join(', ') : '');
+                    };
+
+                    return (
+                      <div className="space-y-1.5">
+                        {list.map((bill, idx) => (
+                          <div key={idx} className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={bill}
+                              onChange={(e) => updateBillAtIndex(idx, e.target.value)}
+                              placeholder={idx === 0 ? 'e.g. 5622160' : `SB #${idx + 1}`}
+                              className="w-full px-3 py-2 rounded-lg bg-input-bg border border-divider text-content-primary font-mono focus:outline-none focus:border-brand-primary"
+                            />
+                            {list.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => removeBillAtIndex(idx)}
+                                className="p-1.5 rounded-lg text-content-secondary hover:text-rose-500 hover:bg-rose-50 transition-colors border border-transparent hover:border-rose-200 cursor-pointer"
+                                title="Remove this shipping bill"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-content-secondary mb-1">
+                    Shipping Bill Date
+                  </label>
+                  <DateInput
+                    value={shippingBillDate}
+                    onChange={(val) => setShippingBillDate(val)}
+                    placeholder="DD/MM/YYYY"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-content-secondary mb-1">
+                    Stuffing Date
+                  </label>
+                  <DateInput
+                    value={stuffingDate}
+                    onChange={(val) => setStuffingDate(val)}
+                    placeholder="DD/MM/YYYY"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-content-secondary mb-1">
+                    Port Gate-in Date
+                  </label>
+                  <DateInput
+                    value={portGateInDate}
+                    onChange={(val) => setPortGateInDate(val)}
+                    placeholder="DD/MM/YYYY"
                   />
                 </div>
               </div>
@@ -2424,6 +2645,49 @@ export function ContainerBayWorkspace({
               </tr>
             </tfoot>
           </table>
+        </div>
+
+        {/* Bottom Persistent Save Action Bar */}
+        <div className="px-5 py-3.5 bg-surface-secondary/50 border-t border-divider flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-center space-x-2 text-xs">
+            {isSaved ? (
+              <>
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span className="text-emerald-700 font-medium">
+                  Container plan &amp; dispatch specifications saved and synced to DG, BL &amp; Warehouse Ledger.
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                <span className="text-content-secondary">
+                  Unsaved changes in container plan or specifications — click <strong className="text-content-primary">Save</strong> to sync.
+                </span>
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={handleApplyAndSync}
+            data-testid="container-plan-save-btn"
+            className={`inline-flex items-center justify-center space-x-2 px-5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
+              isSaved
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md shadow-emerald-600/25'
+            }`}
+          >
+            {isSaved ? (
+              <>
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Saved</span>
+              </>
+            ) : (
+              <>
+                <Save className="w-4 h-4" />
+                <span>Save</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 

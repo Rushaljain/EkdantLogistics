@@ -16,8 +16,7 @@ import {
   CheckCircle2,
   AlertTriangle,
   Save,
-  Plus,
-  Trash2
+  X
 } from 'lucide-react';
 import type {
   ExtractedShipmentJSON,
@@ -28,9 +27,13 @@ import type {
 import { DgDocumentCanvas } from './DgDocumentCanvas.tsx';
 import { BlDocumentCanvas } from './BlDocumentCanvas.tsx';
 import { ContainerBayWorkspace } from './ContainerBayWorkspace.tsx';
-import { DateInput } from './DateInput.tsx';
 import { AccountMenuButton } from './AccountMenuButton.tsx';
-import { normalizeShippingMarksWithPalletRanges } from '../utils/manifestKeywordReference.ts';
+import {
+  buildMappedManifest,
+  buildContainerScopedShipment,
+  buildSafeContainerOverrides,
+  validateShipmentSpecsForDispatch
+} from '../utils/manifestMatcher.ts';
 import {
   syncStage2FieldsToLedger,
   executeWorkspaceDispatch,
@@ -79,7 +82,7 @@ interface WorkspacePageProps {
 
   // Export actions
   onPrintPdf: (docType: FormatDocumentType) => void;
-  onDownloadDocx: (docType: FormatDocumentType, overrideShipment?: ExtractedShipmentJSON) => void;
+  onDownloadDocx: (docType: FormatDocumentType, overrideShipment?: ExtractedShipmentJSON) => Promise<void> | void;
   onDownloadHtml: (docType: FormatDocumentType) => void;
   onDownloadJson: (data: any, filename: string) => void;
   onDownloadZip: () => void;
@@ -132,16 +135,7 @@ export function WorkspacePage({
 
   // Synchronize handler for container bay
   const containerSyncRef = useRef<(() => void) | null>(null);
-  const [hasContainerSynced, setHasContainerSynced] = useState(false);
-
-  const handleContainerSync = () => {
-    if (containerSyncRef.current) {
-      containerSyncRef.current();
-      syncStage2FieldsToLedger(shipmentJson);
-      setHasContainerSynced(true);
-      setTimeout(() => setHasContainerSynced(false), 3000);
-    }
-  };
+  const [highlightMissingSpecs, setHighlightMissingSpecs] = useState(false);
 
   const handleCopyJson = () => {
     navigator.clipboard.writeText(JSON.stringify(shipmentJson, null, 2));
@@ -151,43 +145,34 @@ export function WorkspacePage({
 
   const calculatedVgm = (shipmentJson.grossWeightKg || 0) + (shipmentJson.tareWeightKg || 0);
 
-  // Sprint 6: Invoice Selection Modal & Closed-Loop Dispatch
+  // Sprint 6: Invoice Selection Modal, Closed-Loop Dispatch & Download Choice
   const [showInvoiceSelectorModal, setShowInvoiceSelectorModal] = useState(false);
-  const [showDispatchConfirmModal, setShowDispatchConfirmModal] = useState(false);
-  const [dispatchToast, setDispatchToast] = useState<string | null>(null);
+  const [showDownloadChoiceModal, setShowDownloadChoiceModal] = useState(false);
+  const [isBatchDownloading, setIsBatchDownloading] = useState(false);
+  const [dispatchToast, setDispatchToast] = useState<{ text: string; tone: 'success' | 'warning' } | null>(null);
   const [isVerifyingDispatch, setIsVerifyingDispatch] = useState(false);
   const [dispatchConflictError, setDispatchConflictError] = useState<string | null>(null);
 
-  // Pending export action to resume immediately once container specifications are confirmed
-  const [pendingExport, setPendingExport] = useState<{
-    actionType: 'PRINT_PDF' | 'DOWNLOAD_DOCX' | 'DOWNLOAD_HTML' | 'DOWNLOAD_ZIP';
-    docType?: FormatDocumentType;
-    overrideShipment?: ExtractedShipmentJSON;
-  } | null>(null);
-
-  const [dispatchDetails, setDispatchDetails] = useState(() => {
-    const today = formatToDDMMYYYY(new Date());
-    const vName = shipmentJson.vesselName || '';
-    const vVoy = shipmentJson.voyageNumber || '';
-    return {
-      containerNo: (shipmentJson.containerNumber && !shipmentJson.containerNumber.startsWith('Container ') ? shipmentJson.containerNumber : '') || shipmentJson.containers?.[0]?.containerNumber || '',
-      sealNo: (shipmentJson.sealNumber !== '---' ? shipmentJson.sealNumber : '') || shipmentJson.containers?.[0]?.sealNumber || '',
-      bookingNumber: shipmentJson.bookingNumber || '',
-      carrierName: shipmentJson.carrierName || '',
-      vesselName: vName,
-      voyageNumber: vVoy,
-      shippingBillNo: shipmentJson.shippingBillNumbers || '',
-      shippingBillDate: shipmentJson.invoiceDates?.[0] || today,
-      stuffingDate: today,
-      portGateInDate: today,
-      vehicleNo: ''
-    };
-  });
+  const notifyMissingContainerSpecs = (missingSummary?: string) => {
+    setHighlightMissingSpecs(true);
+    setActiveTab('container_bay');
+    setDispatchToast({
+      text: missingSummary
+        ? `Please fill out container dispatch details in Container Plan (${missingSummary}).`
+        : 'Please fill out container dispatch details in Container Plan.',
+      tone: 'warning'
+    });
+    setTimeout(() => setDispatchToast(null), 5500);
+  };
 
   const archiveWorkspaceDoc = (docType: FormatDocumentType, targetShipment: ExtractedShipmentJSON = shipmentJson) => {
     try {
       const format = docType === 'DG' ? activeDgFormat : activeBlFormat;
-      const fields = docType === 'DG' ? mappedDgFields : mappedBlFields;
+      const isMulti = (shipmentJson.containers?.length || 0) > 1;
+      const rawOverrides = docType === 'DG' ? dgCustomOverrides : blCustomOverrides;
+      const fields = targetShipment !== shipmentJson
+        ? buildMappedManifest(targetShipment, format, buildSafeContainerOverrides(rawOverrides || {}, isMulti))
+        : (docType === 'DG' ? mappedDgFields : mappedBlFields);
       const html = generateManifestHtml(targetShipment, format, fields);
       archiveGeneratedManifestToVault(docType, targetShipment, html);
     } catch (err) {
@@ -204,12 +189,12 @@ export function WorkspacePage({
     onPrintPdf(docType);
   };
 
-  const handleDownloadDocx = (docType: FormatDocumentType, overrideShipment?: ExtractedShipmentJSON) => {
+  const handleDownloadDocx = async (docType: FormatDocumentType, overrideShipment?: ExtractedShipmentJSON) => {
     if (shipmentJson.sourceLedgerIds && shipmentJson.sourceLedgerIds.length > 0) {
       markLedgerDocumentCreated(shipmentJson.sourceLedgerIds, docType);
     }
     archiveWorkspaceDoc(docType, overrideShipment || shipmentJson);
-    onDownloadDocx(docType, overrideShipment);
+    await onDownloadDocx(docType, overrideShipment);
   };
 
   const handleDownloadHtml = (docType: FormatDocumentType) => {
@@ -238,7 +223,7 @@ export function WorkspacePage({
     if (actionType === 'PRINT_PDF' && docType) {
       handlePrintPdf(docType);
     } else if (actionType === 'DOWNLOAD_DOCX' && docType) {
-      handleDownloadDocx(docType, overrideShipment);
+      void handleDownloadDocx(docType, overrideShipment);
     } else if (actionType === 'DOWNLOAD_HTML' && docType) {
       handleDownloadHtml(docType);
     } else if (actionType === 'DOWNLOAD_ZIP') {
@@ -252,122 +237,134 @@ export function WorkspacePage({
     docType?: FormatDocumentType,
     overrideShipment?: ExtractedShipmentJSON
   ) => {
-    const targetShipment = overrideShipment || shipmentJson;
-
-    const hasContainerNo = Boolean(
-      targetShipment.containerNumber?.trim() &&
-      targetShipment.containerNumber !== '---' &&
-      !targetShipment.containerNumber.startsWith('Container ')
-    );
-    const hasSealNo = Boolean(
-      targetShipment.sealNumber?.trim() &&
-      targetShipment.sealNumber !== '---'
-    );
-    const hasBookingNo = Boolean(
-      targetShipment.bookingNumber?.trim() &&
-      targetShipment.bookingNumber !== '---'
-    );
-    const hasCarrier = Boolean(
-      targetShipment.carrierName?.trim() &&
-      targetShipment.carrierName !== '---'
-    );
-    const hasVessel = Boolean(
-      targetShipment.vesselName?.trim() &&
-      targetShipment.vesselName !== '---'
-    );
-
-    if (!hasContainerNo || !hasSealNo || !hasBookingNo || !hasCarrier || !hasVessel) {
-      setPendingExport({ actionType, docType, overrideShipment });
-      const vName = targetShipment.vesselName || '';
-      const vVoy = targetShipment.voyageNumber || '';
-      setDispatchDetails((prev) => ({
-        ...prev,
-        containerNo: (targetShipment.containerNumber && !targetShipment.containerNumber.startsWith('Container ') ? targetShipment.containerNumber : prev.containerNo) || '',
-        sealNo: (targetShipment.sealNumber !== '---' ? targetShipment.sealNumber : prev.sealNo) || '',
-        bookingNumber: targetShipment.bookingNumber || prev.bookingNumber || '',
-        carrierName: targetShipment.carrierName || prev.carrierName || '',
-        vesselName: vName || prev.vesselName || '',
-        voyageNumber: vVoy || prev.voyageNumber || '',
-        shippingBillNo: targetShipment.shippingBillNumbers || prev.shippingBillNo || ''
-      }));
-      setShowDispatchConfirmModal(true);
+    const validation = validateShipmentSpecsForDispatch(shipmentJson);
+    if (!validation.ok) {
+      notifyMissingContainerSpecs(validation.missingSummary);
       return;
     }
 
     executeExportDirectly(actionType, docType, overrideShipment);
   };
 
+  const handleDownloadSidebarClick = () => {
+    const validation = validateShipmentSpecsForDispatch(shipmentJson);
+    if (!validation.ok) {
+      notifyMissingContainerSpecs(validation.missingSummary);
+      return;
+    }
+    setShowDownloadChoiceModal(true);
+  };
+
+  const handleDownloadCurrentDoc = async () => {
+    setShowDownloadChoiceModal(false);
+    const targetDoc: FormatDocumentType = activeTab === 'bl_manifest' ? 'BL' : 'DG';
+    await handleDownloadDocx(targetDoc, targetDoc === 'DG' ? activeFilteredDgShipment : undefined);
+  };
+
+  const handleDownloadAllDocs = async () => {
+    if (isBatchDownloading) return;
+    setIsBatchDownloading(true);
+    setShowDownloadChoiceModal(false);
+    try {
+      const pauseBetweenFiles = () => new Promise<void>((resolve) => setTimeout(resolve, 350));
+      const containers = shipmentJson.containers || [];
+      const includeBl = activeTab === 'bl_manifest' || containers.length <= 1;
+
+      if (includeBl) {
+        await handleDownloadDocx('BL');
+        await pauseBetweenFiles();
+      }
+
+      if (containers.length > 0) {
+        for (let i = 0; i < containers.length; i++) {
+          const scoped = buildContainerScopedShipment(shipmentJson, containers[i].id);
+          await handleDownloadDocx('DG', scoped);
+          if (i < containers.length - 1) {
+            await pauseBetweenFiles();
+          }
+        }
+      } else {
+        await handleDownloadDocx('DG', activeFilteredDgShipment);
+      }
+
+      const fileCount = (includeBl ? 1 : 0) + Math.max(1, containers.length);
+      setDispatchToast({
+        text: `Downloaded ${fileCount} individual document file${fileCount > 1 ? 's' : ''}.`,
+        tone: 'success'
+      });
+      setTimeout(() => setDispatchToast(null), 4000);
+    } finally {
+      setIsBatchDownloading(false);
+    }
+  };
+
   const handleExecuteWorkspaceDispatch = async () => {
     if (isVerifyingDispatch) return;
     setDispatchConflictError(null);
 
-    if (!dispatchDetails.containerNo.trim() || !dispatchDetails.sealNo.trim()) {
-      alert('Please enter Container Number and Seal Number before proceeding.');
-      return;
-    }
-    if (!dispatchDetails.bookingNumber.trim()) {
-      alert('Please enter Transport Document Number: BKG.NO. (Booking No.) before proceeding.');
-      return;
-    }
-    if (!dispatchDetails.carrierName.trim()) {
-      alert('Please enter Carrier Name before proceeding.');
-      return;
-    }
-    if (!dispatchDetails.vesselName.trim()) {
-      alert('Please enter Vessel Name before proceeding.');
+    const validation = validateShipmentSpecsForDispatch(shipmentJson);
+    if (!validation.ok) {
+      notifyMissingContainerSpecs(validation.missingSummary);
       return;
     }
 
-    const vName = dispatchDetails.vesselName.trim();
-    const vVoy = dispatchDetails.voyageNumber.trim();
+    const containers = shipmentJson.containers || [];
+    const combinedContainerNo = containers.length > 0
+      ? containers.map((c) => c.containerNumber.trim()).filter(Boolean).join(', ')
+      : shipmentJson.containerNumber.trim();
+    const combinedSealNo = containers.length > 0
+      ? containers.map((c) => c.sealNumber.trim()).filter(Boolean).join(', ')
+      : shipmentJson.sealNumber.trim();
+    const today = formatToDDMMYYYY(new Date());
 
     setIsVerifyingDispatch(true);
     try {
       const guard = await verifyPalletsAvailableForDispatch(shipmentJson);
       if (!guard.ok) {
         setDispatchConflictError(guard.conflictMessage);
+        setDispatchToast({
+          text: guard.conflictMessage,
+          tone: 'warning'
+        });
+        setTimeout(() => setDispatchToast(null), 6500);
         return;
       }
 
-      const { stuffedCount } = executeWorkspaceDispatch(shipmentJson, dispatchDetails);
-      const updatedContainers = (shipmentJson.containers && shipmentJson.containers.length > 0)
-        ? shipmentJson.containers.map((c, i) => i === 0 ? { ...c, containerNumber: dispatchDetails.containerNo, sealNumber: dispatchDetails.sealNo } : c)
-        : shipmentJson.containers;
+      const { stuffedCount } = executeWorkspaceDispatch(shipmentJson, {
+        containerNo: combinedContainerNo,
+        sealNo: combinedSealNo,
+        shippingBillNo: shipmentJson.shippingBillNumbers?.trim() || '',
+        shippingBillDate: shipmentJson.shippingBillDate?.trim() || shipmentJson.invoiceDates?.[0]?.trim() || today,
+        stuffingDate: shipmentJson.stuffingDate?.trim() || today,
+        portGateInDate: shipmentJson.portGateInDate?.trim() || today,
+        vehicleNo: shipmentJson.dispatchVehicleNo?.trim() || ''
+      });
 
       const updated: ExtractedShipmentJSON = {
         ...shipmentJson,
-        containerNumber: dispatchDetails.containerNo,
-        sealNumber: dispatchDetails.sealNo,
-        bookingNumber: dispatchDetails.bookingNumber,
-        carrierName: dispatchDetails.carrierName,
-        vesselName: vName,
-        voyageNumber: vVoy,
-        shippingBillNumbers: dispatchDetails.shippingBillNo || shipmentJson.shippingBillNumbers,
-        containers: updatedContainers,
+        containerNumber: combinedContainerNo,
+        sealNumber: combinedSealNo,
         isDispatched: true,
         dispatchedAt: new Date().toISOString()
       };
       onUpdateShipment(updated);
       syncStage2FieldsToLedger(updated);
-      archiveWorkspaceDoc('DG', updated);
+
+      if (updated.containers && updated.containers.length > 1) {
+        updated.containers.forEach((c) => {
+          archiveWorkspaceDoc('DG', buildContainerScopedShipment(updated, c.id));
+        });
+      } else {
+        archiveWorkspaceDoc('DG', updated);
+      }
       archiveWorkspaceDoc('BL', updated);
-      setShowDispatchConfirmModal(false);
 
       const totalUnits = shipmentJson.totalBoxes || 0;
-      setDispatchToast(`Specifications saved (${dispatchDetails.containerNo}) & ${totalUnits} units (${stuffedCount} pallets) dispatched!`);
-      setTimeout(() => setDispatchToast(null), 4000);
-
-      // If an export was waiting on specifications, trigger it immediately
-      if (pendingExport) {
-        const pending = pendingExport;
-        setPendingExport(null);
-        setTimeout(() => {
-          const shipmentForExport = (pending.docType === 'DG')
-            ? { ...updated, containerNumber: dispatchDetails.containerNo, sealNumber: dispatchDetails.sealNo }
-            : updated;
-          executeExportDirectly(pending.actionType, pending.docType, shipmentForExport);
-        }, 150);
-      }
+      setDispatchToast({
+        text: `Dispatched (${combinedContainerNo}) — ${totalUnits} units (${stuffedCount} pallets) deducted from inventory.`,
+        tone: 'success'
+      });
+      setTimeout(() => setDispatchToast(null), 4500);
     } finally {
       setIsVerifyingDispatch(false);
     }
@@ -428,39 +425,7 @@ export function WorkspacePage({
   }, [shipmentJson.containers, selectedContainerScope]);
 
   const scopedDgShipmentJson = useMemo(() => {
-    if (!shipmentJson.containers || shipmentJson.containers.length <= 1) {
-      return shipmentJson;
-    }
-    const cont = shipmentJson.containers.find((c) => c.id === activeScopedContainerId) || shipmentJson.containers[0];
-    if (!cont) return shipmentJson;
-
-    const scopedPallets = cont.palletIndices && cont.palletIndices.length > 0
-      ? cont.palletIndices.map((idx) => shipmentJson.pallets[idx]).filter(Boolean)
-      : shipmentJson.pallets;
-    const scopedBoxes = scopedPallets.reduce((s, p) => s + (p.boxCount || 0), 0);
-    const scopedGross = scopedPallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
-    const scopedNet = scopedPallets.reduce((s, p) => s + (p.netWeightKg || 0), 0);
-    const scopedMarks = normalizeShippingMarksWithPalletRanges(
-      shipmentJson.shippingMarks || '',
-      scopedPallets
-    );
-
-    return {
-      ...shipmentJson,
-      containerNumber: cont.containerNumber || '',
-      sealNumber: cont.sealNumber || '',
-      containerType: '20GP' as const,
-      tareWeightKg: cont.tareWeightKg || 0,
-      totalPallets: scopedPallets.length,
-      outerPackagingCount: scopedPallets.length,
-      totalBoxes: scopedBoxes,
-      totalPackages: scopedBoxes,
-      innerPackageCount: scopedBoxes,
-      grossWeightKg: scopedGross,
-      netWeightKg: scopedNet,
-      shippingMarks: scopedMarks,
-      pallets: scopedPallets
-    };
+    return buildContainerScopedShipment(shipmentJson, activeScopedContainerId);
   }, [shipmentJson, activeScopedContainerId]);
 
   // Scoped DG Shipment directly without item filtering dropdown
@@ -598,12 +563,15 @@ export function WorkspacePage({
           ) : (
             <button
               type="button"
-              onClick={() => setShowDispatchConfirmModal(true)}
-              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors flex items-center space-x-1.5 cursor-pointer"
+              disabled={isVerifyingDispatch}
+              onClick={() => {
+                void handleExecuteWorkspaceDispatch();
+              }}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors flex items-center space-x-1.5 cursor-pointer disabled:opacity-60"
               title="Confirm dispatch and automatically deduct from warehouse inventory"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Confirm Dispatch (Stock-Out)</span>
+              <span>{isVerifyingDispatch ? 'Verifying Stock...' : 'Confirm Dispatch (Stock-Out)'}</span>
             </button>
           )}
 
@@ -913,13 +881,15 @@ export function WorkspacePage({
         {activeTab === 'container_bay' && (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-app space-y-4">
             <ContainerBayWorkspace
-              key={shipmentJson.invoiceNumbers.join('-') + '-' + shipmentJson.pallets.length + '-' + (shipmentJson.containerNumber || '') + '-' + (shipmentJson.containerType || '')}
+              key={(shipmentJson.sourceLedgerIds?.join(',') || shipmentJson.invoiceNumbers.join('-') || 'workspace')}
               shipmentJson={shipmentJson}
               onUpdateShipment={onUpdateShipment}
               onSwitchTab={(tab) => setActiveTab(tab)}
               registerSyncHandler={(handler) => {
                 containerSyncRef.current = handler;
               }}
+              highlightMissingSpecs={highlightMissingSpecs}
+              onClearMissingSpecsHighlight={() => setHighlightMissingSpecs(false)}
             />
           </div>
         )}
@@ -1293,41 +1263,69 @@ export function WorkspacePage({
         <div className="p-4 space-y-3 mt-auto">
           <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">Actions &amp; Export</span>
           {activeTab === 'container_bay' ? (
-            <button
-              type="button"
-              onClick={handleContainerSync}
-              className={`w-full flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl text-xs font-semibold shadow-sm transition-all cursor-pointer ${
-                hasContainerSynced
-                  ? 'bg-state-success text-white'
-                  : 'bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text'
-              }`}
-            >
-              <Boxes className="w-4 h-4" />
-              <span>{hasContainerSynced ? '✓ Synced to Manifests!' : 'Apply & Sync to Manifests'}</span>
-            </button>
+            <div className="p-3 rounded-xl bg-surface-secondary/70 border border-divider text-[11px] text-content-secondary leading-relaxed">
+              Fill out per-container and shipment dispatch details in Container Plan and use the <strong className="text-content-primary">Save</strong> button at the bottom to update DG, BL &amp; Warehouse Ledger.
+            </div>
           ) : (
             <button
               type="button"
-              onClick={() => {
-                const targetDoc: FormatDocumentType = activeTab === 'bl_manifest' ? 'BL' : 'DG';
-                checkContainerSpecsAndExecute('DOWNLOAD_DOCX', targetDoc, targetDoc === 'DG' ? activeFilteredDgShipment : undefined);
-              }}
-              className="w-full flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text text-xs font-semibold shadow-sm transition-all cursor-pointer"
+              onClick={handleDownloadSidebarClick}
+              disabled={isBatchDownloading}
+              className="w-full flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text text-xs font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-60"
               title={`Download ${activeTab === 'bl_manifest' ? 'Bill of Lading' : 'DG Manifest'}`}
             >
               <Download className="w-4 h-4" />
-              <span>Download</span>
+              <span>{isBatchDownloading ? 'Downloading...' : 'Download'}</span>
             </button>
           )}
         </div>
       </aside>
     </div>
 
-      {/* Dispatch Confirmation Toast */}
+      {/* Dispatch & Validation Toast */}
       {dispatchToast && (
-        <div className="fixed top-16 right-6 z-50 bg-emerald-600 text-white px-4 py-2.5 rounded-lg shadow-xl text-xs font-semibold flex items-center space-x-2 animate-fade-in border border-emerald-400">
-          <CheckCircle2 className="w-4 h-4 text-white" />
-          <span>{dispatchToast}</span>
+        <div
+          role="status"
+          data-testid="workspace-toast"
+          className={`fixed top-16 right-6 z-50 px-4 py-2.5 rounded-xl shadow-xl text-xs font-semibold flex items-center space-x-2 animate-fade-in border max-w-md ${
+            dispatchToast.tone === 'warning'
+              ? 'bg-amber-600 text-white border-amber-400'
+              : 'bg-emerald-600 text-white border-emerald-400'
+          }`}
+        >
+          {dispatchToast.tone === 'warning' ? (
+            <AlertTriangle className="w-4 h-4 text-white shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-white shrink-0" />
+          )}
+          <span>{dispatchToast.text}</span>
+        </div>
+      )}
+
+      {/* Multi-PC Dispatch Conflict Alert Modal (when stock changed concurrently) */}
+      {dispatchConflictError && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            data-testid="dispatch-conflict-banner"
+            className="bg-surface border border-red-300 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl animate-fade-in"
+          >
+            <div className="flex items-start space-x-3 text-red-800">
+              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <div className="text-xs space-y-1">
+                <h3 className="font-bold text-sm text-red-900">Live Multi-PC Dispatch Conflict Detected</h3>
+                <p className="leading-relaxed">{dispatchConflictError}</p>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setDispatchConflictError(null)}
+                className="px-4 py-1.5 rounded-lg bg-surface-secondary hover:bg-surface border border-divider text-xs font-semibold text-content-primary cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1351,272 +1349,90 @@ export function WorkspacePage({
         </div>
       )}
 
-      {/* Modal: Confirm Dispatch & Update Inventory (Stock-Out) */}
-      {showDispatchConfirmModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface border border-divider rounded-2xl max-w-xl w-full p-5 space-y-4 shadow-2xl animate-fade-in max-h-[90vh] flex flex-col">
-            <div className="flex items-center justify-between pb-2 border-b border-divider shrink-0">
-              <div className="flex items-center space-x-2 text-sm font-bold text-content-primary">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>Container &amp; Transport Specifications</span>
-              </div>
-              <button
-                onClick={() => {
-                  setShowDispatchConfirmModal(false);
-                  setPendingExport(null);
-                  setDispatchConflictError(null);
-                }}
-                className="text-content-muted hover:text-content-primary cursor-pointer text-sm"
-              >
-                ✕
-              </button>
-            </div>
+      {/* Modal: Download Scope Choice (Current Document vs All Documents as individual files) */}
+      {showDownloadChoiceModal && (() => {
+        const containers = shipmentJson.containers || [];
+        const isDgView = activeTab !== 'bl_manifest';
+        const includeBlInAll = !isDgView || containers.length <= 1;
+        const containerLabels = containers.map((c, idx) => c.containerNumber?.trim() || c.label || `Container ${idx + 1}`);
+        const allDocsCount = (includeBlInAll ? 1 : 0) + Math.max(1, containers.length);
+        const currentLabel = isDgView
+          ? `Current DG Manifest (${activeFilteredDgShipment.containerNumber || 'Container 1'})`
+          : `Bill of Lading (${shipmentJson.bookingNumber || shipmentJson.invoiceNumbers[0] || 'Shipment'})`;
+        const allDocsSummary = isDgView && containers.length > 1
+          ? `Downloads ${containers.length} separate DG files (${containerLabels.join(', ')})`
+          : `Downloads ${allDocsCount} separate files: Bill of Lading + ${Math.max(1, containers.length)} Container DG${containers.length > 1 ? 's' : ''}`;
 
-            {/* Notice if triggered as requirement before download */}
-            {pendingExport ? (
-              <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-900 dark:text-amber-200 text-xs flex items-start space-x-2 font-sans shrink-0">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <span>
-                  <strong>Required for Download:</strong> Container Number, Seal Number, Transport Document Number (Booking No.), Carrier, Vessel &amp; Voy, and Forwarder's Ref are mandatory before generating {pendingExport.docType ? `${pendingExport.docType} manifest` : 'manifest documents'}.
-                </span>
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div
+              data-testid="download-choice-modal"
+              className="bg-surface border border-divider rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl animate-fade-in"
+            >
+              <div className="flex items-center justify-between pb-2.5 border-b border-divider">
+                <div className="flex items-center space-x-2 text-sm font-bold text-content-primary">
+                  <Download className="w-4 h-4 text-brand-primary" />
+                  <span>Download Documents</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDownloadChoiceModal(false)}
+                  className="text-content-muted hover:text-content-primary cursor-pointer p-1"
+                  aria-label="Close download options"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            ) : (
-              <p className="text-xs text-content-secondary leading-relaxed shrink-0">
-                Save container equipment specifications and transport details for <strong className="text-content-primary">{shipmentJson.consigneeName}</strong>.
+
+              <p className="text-xs text-content-secondary leading-relaxed">
+                Choose whether to download only the document currently open or all shipment documents as separate individual files.
               </p>
-            )}
 
-            <div className="space-y-4 text-xs overflow-y-auto pr-1 flex-1">
-              {/* Mandatory Section 1: Container Equipment */}
-              <div className="bg-surface-secondary/40 p-3 rounded-xl border border-divider/60">
-                <span className="text-[11px] font-bold text-content-primary uppercase tracking-wider block mb-2.5 text-slate-700 dark:text-slate-200">
-                  1. Container Equipment Specifications
-                </span>
-                <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  data-testid="download-current-doc-btn"
+                  onClick={() => {
+                    void handleDownloadCurrentDoc();
+                  }}
+                  className="w-full text-left p-3.5 rounded-xl bg-surface-secondary/60 hover:bg-brand-primary-soft/50 border border-divider hover:border-brand-primary transition-all cursor-pointer flex items-start space-x-3"
+                >
+                  <FileText className="w-4 h-4 text-brand-primary shrink-0 mt-0.5" />
                   <div>
-                    <label className="block text-content-secondary mb-1 font-medium">Container Number *</label>
-                    <input
-                      type="text"
-                      value={dispatchDetails.containerNo}
-                      onChange={(e) => setDispatchDetails({ ...dispatchDetails, containerNo: e.target.value.toUpperCase() })}
-                      placeholder="e.g. MSKU1234567"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono focus:outline-none focus:border-brand-primary"
-                    />
+                    <div className="text-xs font-bold text-content-primary">Download Current Document</div>
+                    <div className="text-[11px] text-content-secondary mt-0.5">{currentLabel}</div>
                   </div>
+                </button>
 
+                <button
+                  type="button"
+                  data-testid="download-all-docs-btn"
+                  onClick={() => {
+                    void handleDownloadAllDocs();
+                  }}
+                  className="w-full text-left p-3.5 rounded-xl bg-surface-secondary/60 hover:bg-emerald-50 border border-divider hover:border-emerald-400 transition-all cursor-pointer flex items-start space-x-3"
+                >
+                  <Boxes className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                   <div>
-                    <label className="block text-content-secondary mb-1 font-medium">Seal Number *</label>
-                    <input
-                      type="text"
-                      value={dispatchDetails.sealNo}
-                      onChange={(e) => setDispatchDetails({ ...dispatchDetails, sealNo: e.target.value.toUpperCase() })}
-                      placeholder="e.g. SL987654"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono focus:outline-none focus:border-brand-primary"
-                    />
+                    <div className="text-xs font-bold text-content-primary">Download All Documents</div>
+                    <div className="text-[11px] text-content-secondary mt-0.5">{allDocsSummary}</div>
                   </div>
-                </div>
+                </button>
               </div>
 
-              {/* Mandatory Section 2: Transport & Booking Specifications */}
-              <div className="bg-surface-secondary/40 p-3 rounded-xl border border-divider/60">
-                <span className="text-[11px] font-bold text-content-primary uppercase tracking-wider block mb-2.5 text-slate-700 dark:text-slate-200">
-                  2. Transport &amp; Carrier Details (Manifest Header)
-                </span>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-content-secondary mb-1 font-medium">Transport Doc / Booking No. *</label>
-                    <input
-                      type="text"
-                      value={dispatchDetails.bookingNumber}
-                      onChange={(e) => setDispatchDetails({ ...dispatchDetails, bookingNumber: e.target.value })}
-                      placeholder="e.g. AMC2616964"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono focus:outline-none focus:border-brand-primary"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-content-secondary mb-1 font-medium">Carrier Name *</label>
-                    <input
-                      type="text"
-                      value={dispatchDetails.carrierName}
-                      onChange={(e) => setDispatchDetails({ ...dispatchDetails, carrierName: e.target.value })}
-                      placeholder="e.g. CMA CGM / ONE LINE / MSC"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono focus:outline-none focus:border-brand-primary"
-                    />
-                  </div>
-
-                  <div className="col-span-2 grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-content-secondary mb-1 font-medium">Vessel Name *</label>
-                      <input
-                        type="text"
-                        value={dispatchDetails.vesselName}
-                        onChange={(e) => setDispatchDetails({ ...dispatchDetails, vesselName: e.target.value })}
-                        placeholder="e.g. BROOKLYN BRIDGE"
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono focus:outline-none focus:border-brand-primary"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-content-secondary mb-1 font-medium">Voyage No.</label>
-                      <input
-                        type="text"
-                        value={dispatchDetails.voyageNumber}
-                        onChange={(e) => setDispatchDetails({ ...dispatchDetails, voyageNumber: e.target.value })}
-                        placeholder="e.g. 0184E"
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono focus:outline-none focus:border-brand-primary"
-                      />
-                    </div>
-                  </div>
-                </div>
+              <div className="flex justify-end pt-2 border-t border-divider">
+                <button
+                  type="button"
+                  onClick={() => setShowDownloadChoiceModal(false)}
+                  className="px-3.5 py-1.5 rounded-lg bg-surface hover:bg-surface-secondary text-content-primary border border-divider text-xs transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
               </div>
-
-              {/* Section 3: Customs & Dispatch Dates */}
-              <div className="bg-surface-secondary/40 p-3 rounded-xl border border-divider/60">
-                <span className="text-[11px] font-bold text-content-primary uppercase tracking-wider block mb-2.5 text-slate-700 dark:text-slate-200">
-                  3. Customs &amp; Dispatch Dates (Optional)
-                </span>
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <label className="block text-content-secondary font-medium">Shipping Bill No.</label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const current = dispatchDetails.shippingBillNo ? dispatchDetails.shippingBillNo.split(/[,/]/).map(s => s.trim()) : [''];
-                          const updated = [...current, ''].join(', ');
-                          setDispatchDetails({ ...dispatchDetails, shippingBillNo: updated });
-                        }}
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-primary hover:text-brand-primary/80 transition-colors px-1.5 py-0.5 rounded border border-brand-primary/30 hover:border-brand-primary/60 bg-brand-primary/5"
-                        title="Add another Shipping Bill No."
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Add</span>
-                      </button>
-                    </div>
-
-                    {(() => {
-                      const bills = dispatchDetails.shippingBillNo
-                        ? dispatchDetails.shippingBillNo.split(/[,/]/).map(s => s.trim())
-                        : [''];
-                      const list = bills.length > 0 ? bills : [''];
-
-                      const updateBillAtIndex = (idx: number, val: string) => {
-                        const next = [...list];
-                        next[idx] = val;
-                        setDispatchDetails({
-                          ...dispatchDetails,
-                          shippingBillNo: next.join(', ')
-                        });
-                      };
-
-                      const removeBillAtIndex = (idx: number) => {
-                        const next = list.filter((_, i) => i !== idx);
-                        setDispatchDetails({
-                          ...dispatchDetails,
-                          shippingBillNo: next.length > 0 ? next.join(', ') : ''
-                        });
-                      };
-
-                      return (
-                        <div className="space-y-1.5">
-                          {list.map((bill, idx) => (
-                            <div key={idx} className="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                value={bill}
-                                onChange={(e) => updateBillAtIndex(idx, e.target.value)}
-                                placeholder={idx === 0 ? "e.g. 5622160" : `SB #${idx + 1}`}
-                                className="w-full px-2.5 py-1.5 rounded-lg bg-input-bg border border-divider text-content-primary font-mono focus:outline-none focus:border-brand-primary"
-                              />
-                              {list.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => removeBillAtIndex(idx)}
-                                  className="p-1.5 rounded-lg text-content-secondary hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors border border-transparent hover:border-rose-200"
-                                  title="Remove this shipping bill"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      );
-                    })()}
-                  </div>
-
-                  <div>
-                    <label className="block text-content-secondary mb-1 font-medium">Shipping Bill Date</label>
-                    <DateInput
-                      value={dispatchDetails.shippingBillDate}
-                      onChange={(val) => setDispatchDetails({ ...dispatchDetails, shippingBillDate: val })}
-                      placeholder="DD/MM/YYYY"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-content-secondary mb-1 font-medium">Stuffing Date</label>
-                    <DateInput
-                      value={dispatchDetails.stuffingDate}
-                      onChange={(val) => setDispatchDetails({ ...dispatchDetails, stuffingDate: val })}
-                      placeholder="DD/MM/YYYY"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-content-secondary mb-1 font-medium">Port Gate-in Date</label>
-                    <DateInput
-                      value={dispatchDetails.portGateInDate}
-                      onChange={(val) => setDispatchDetails({ ...dispatchDetails, portGateInDate: val })}
-                      placeholder="DD/MM/YYYY"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {dispatchConflictError && (
-              <div
-                data-testid="dispatch-conflict-banner"
-                className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-start space-x-2 shrink-0"
-              >
-                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-bold block mb-0.5">Live Multi-PC Dispatch Conflict Detected</span>
-                  <span>{dispatchConflictError}</span>
-                </div>
-              </div>
-            )}
-
-            <div className="flex justify-end space-x-2 pt-3 border-t border-divider shrink-0">
-              <button
-                disabled={isVerifyingDispatch}
-                onClick={() => {
-                  setShowDispatchConfirmModal(false);
-                  setPendingExport(null);
-                  setDispatchConflictError(null);
-                }}
-                className="px-3.5 py-1.5 rounded-lg bg-surface hover:bg-surface-secondary text-content-primary border border-divider text-xs transition-colors cursor-pointer disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                disabled={isVerifyingDispatch}
-                onClick={() => {
-                  void handleExecuteWorkspaceDispatch();
-                }}
-                className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer disabled:opacity-60"
-              >
-                {isVerifyingDispatch
-                  ? 'Verifying live stock...'
-                  : pendingExport
-                    ? `Save Specs & Download ${pendingExport.docType || 'Manifest'}`
-                    : 'Confirm & Save Specifications'}
-              </button>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }
