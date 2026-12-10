@@ -976,7 +976,9 @@ export type VaultDocSlot =
   | 'SHIPPING_BILL'
   | 'DG_DECLARATION'
   | 'BILL_OF_LADING'
-  | 'LOADING_SHEET';
+  | 'LOADING_SHEET'
+  | 'CLP'
+  | 'VGM';
 
 export type VaultDocScope = 'INVOICE' | 'CONTAINER';
 

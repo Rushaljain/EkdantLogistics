@@ -7,6 +7,8 @@ import {
   resolveFieldValueByKeywords,
   buildCombinedDgCargoBlock,
   normalizeShippingMarksWithPalletRanges,
+  sanitizeDgCargoOverride,
+  resolveShipmentBrandsLabel,
   normalizeShipmentState,
   IMDG_UN_LOOKUP
 } from './manifestKeywordReference.ts';
@@ -325,8 +327,12 @@ export function buildMappedManifest(
 
     if (isPureShippingMarksField && customOverrides[field.fieldId] === undefined) {
       resolvedValue = deduplicateMultiLineText(shipment.shippingMarks || '');
-    } else if (isCombinedDgCargoBox && customOverrides[field.fieldId] === undefined) {
-      resolvedValue = deduplicateMultiLineText(buildCombinedDgCargoBlock(shipment, false));
+    } else if (isCombinedDgCargoBox) {
+      const cleanCombined = deduplicateMultiLineText(buildCombinedDgCargoBlock(shipment, false));
+      resolvedValue =
+        customOverrides[field.fieldId] === undefined
+          ? cleanCombined
+          : sanitizeDgCargoOverride(resolvedValue, cleanCombined);
     }
 
     // 8. Strict Proper Shipping Name field (Box 15b): strictly official IMDG PSN, never the long commercial description
@@ -386,8 +392,9 @@ export function buildMappedManifest(
       }
       const existingText = descLines.join(' ');
       const hasBrandMention = /brand\s*name|brand\s*:/i.test(existingText);
-      if (shipment.brandName && shipment.brandName.trim() && !hasBrandMention && !/dynex|matrix|max/i.test(shipment.brandName) && !existingText.toLowerCase().includes(shipment.brandName.toLowerCase())) {
-        descLines.push(`BRAND: ${shipment.brandName.trim()}`);
+      const resolvedBrandLabel = resolveShipmentBrandsLabel(shipment);
+      if (resolvedBrandLabel && !hasBrandMention && !existingText.toLowerCase().includes(resolvedBrandLabel.toLowerCase())) {
+        descLines.push(`BRAND: ${resolvedBrandLabel}`);
       }
       if (shipment.hsnCode && shipment.hsnCode.trim()) {
         const hsnClean = shipment.hsnCode.trim();
@@ -437,14 +444,15 @@ export function buildMappedManifest(
       }
     }
 
-    // Append synthesized pallet number ranges from shipment.pallets[] into Marks and Numbers when present
+    // Append synthesized pallet number ranges from shipment.pallets[] into Marks and Numbers ONLY for BL formats (never in DG)
     const isMarksField =
-      field.mappedShipmentKey === 'shippingMarks' ||
-      fieldIdLower.includes('shipping_marks') ||
-      fieldIdLower.includes('marks_and_numbers') ||
-      labelLower.includes('shipping marks') ||
-      labelLower.includes('marks & nos') ||
-      labelLower.includes('marks and numbers');
+      format.documentType !== 'DG' &&
+      (field.mappedShipmentKey === 'shippingMarks' ||
+        fieldIdLower.includes('shipping_marks') ||
+        fieldIdLower.includes('marks_and_numbers') ||
+        labelLower.includes('shipping marks') ||
+        labelLower.includes('marks & nos') ||
+        labelLower.includes('marks and numbers'));
 
     if (isMarksField) {
       resolvedValue = normalizeShippingMarksWithPalletRanges(

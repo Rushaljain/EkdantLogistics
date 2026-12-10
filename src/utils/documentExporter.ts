@@ -10,7 +10,8 @@ import { groupManifestFieldsBySection, deduplicateMultiLineText, deduplicateToke
 import {
   normalizeShippingMarksWithPalletRanges,
   buildStandardDgCargoDescription,
-  sanitizeDgCargoOverride
+  sanitizeDgCargoOverride,
+  resolveShipmentBrandsLabel
 } from './manifestKeywordReference.ts';
 import {
   type DgTemplateId,
@@ -196,7 +197,9 @@ function generateDgManifestHtml(
   const box12Pod = val((id, lbl) => id.includes('box_12') || lbl.includes('port of discharge')) || shipment.portOfDischarge || '';
   const box13Dest = val((id, lbl) => id.includes('box_13') || lbl.includes('destination')) || shipment.finalDestination || shipment.portOfDischarge || '';
 
-  const box14CargoBlock = buildTemplateCargoBlock(tmplId, shipment);
+  const generatedBox14 = buildTemplateCargoBlock(tmplId, shipment);
+  const rawBox14Override = val((id) => id.includes('box_14'));
+  const box14CargoBlock = sanitizeDgCargoOverride(rawBox14Override, generatedBox14);
 
   const box16Gross = formatWeightWithKgs(val((id, lbl) => id.includes('box_16') || lbl.includes('gross mass')), shipment.grossWeightKg);
   const box17Net = formatWeightWithKgs(val((id, lbl) => id.includes('box_17') || lbl.includes('net mass')), shipment.netWeightKg);
@@ -722,7 +725,7 @@ function generateDgManifestHtml(
 function buildStandardBlCargoDescription(s: ExtractedShipmentJSON): string {
   const contCount = s.containers && s.containers.length > 0 ? s.containers.length : 1;
   const pCount = s.pallets?.length || s.totalPallets || 0;
-  const brand = s.brandName || (s.pallets && s.pallets[0]?.brand);
+  const brand = resolveShipmentBrandsLabel(s);
 
   const sections: string[] = [];
 
@@ -736,7 +739,7 @@ function buildStandardBlCargoDescription(s: ExtractedShipmentJSON): string {
 
   sections.push(cleanTechnicalName(s.productDescription) || 'LEAD ACID STORAGE BATTERIES');
 
-  if (brand && !/dynex|matrix|max/i.test(brand)) {
+  if (brand) {
     sections.push(`BRAND: ${brand}`);
   }
   const hs = s.hsnCode || (s as any).hsCode || '85071000';

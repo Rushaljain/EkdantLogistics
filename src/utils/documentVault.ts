@@ -122,6 +122,22 @@ export const VAULT_DOC_SLOTS: VaultSlotDefinition[] = [
     scope: 'CONTAINER',
     accept: '.xlsx,.xls,.pdf,.html,.htm,.csv,.doc,.docx',
     description: 'Container Bay Plan / Stuffing Loading Sheet (shared per container)'
+  },
+  {
+    slot: 'CLP',
+    label: 'Container Load Plan (CLP)',
+    shortLabel: 'CLP',
+    scope: 'CONTAINER',
+    accept: '.pdf,.xlsx,.xls,.doc,.docx,.html,.htm,.csv,.jpg,.jpeg,.png',
+    description: 'Container Load Plan / stuffing sheet (shared per container)'
+  },
+  {
+    slot: 'VGM',
+    label: 'Verified Gross Mass (VGM)',
+    shortLabel: 'VGM',
+    scope: 'CONTAINER',
+    accept: '.pdf,.xlsx,.xls,.doc,.docx,.html,.htm,.jpg,.jpeg,.png',
+    description: 'SOLAS Verified Gross Mass certificate (shared per container)'
   }
 ];
 

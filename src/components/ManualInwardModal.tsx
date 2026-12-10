@@ -653,6 +653,45 @@ function buildInitialModalValues(
       };
     });
 
+    // Reconstruct full-pallet (mode: 'PALLET') shortfalls that weren't placed in floor pallets
+    // so re-opening & saving Edit Inward preserves full-pallet Shortfalls cleanly.
+    const rowPalletKeys = new Set(rows.map((r) => cleanPalletNumber(r.palletNumber).toUpperCase()));
+    (editingEntry.shortfalls || []).forEach((sf, sfIdx) => {
+      if (sf.status === 'CLEARED' || sf.status === 'FULFILLED') return;
+      const sfKey = cleanPalletNumber(sf.palletNumber).toUpperCase();
+      if (sf.mode === 'PALLET' && sfKey && !rowPalletKeys.has(sfKey)) {
+        const srcPlt = srcPltMap.get(sfKey);
+        const billedU = sf.billedUnits || sf.shortfallUnits || 0;
+        const sfGross = srcPlt?.grossWeightKg ?? 0;
+        const sfNet = srcPlt?.netWeightKg ?? 0;
+        rows.push({
+          id: `${generateRuntimeToken('plt_row')}_sf_${sfIdx}`,
+          palletNumber: String(sf.palletNumber),
+          model: 'STANDARD',
+          billedUnits: billedU,
+          grossWeightKg: sfGross,
+          netWeightKg: sfNet,
+          baseBilledUnits: billedU || undefined,
+          baseGrossWeightKg: sfGross,
+          baseNetWeightKg: sfNet,
+          receiptStatus: 'SHORTFALL',
+          partialReceipts: [],
+          currentReceivedUnits: 0,
+          currentArrivalDate: editingEntry.cartingInDate || '',
+          isFullMissing: true,
+          shortfallUnits: sf.shortfallUnits,
+          priorInvoiceNo: '',
+          priorShortfallPalletNumber: '',
+          shortfillEntirePallet: true,
+          shortfillUnits: '',
+          regularUnits: 0,
+          palletNumberChanged: false,
+          arrivedPalletNumber: '',
+          isSaved: true
+        });
+      }
+    });
+
     return {
       inwardBatchId: editingEntry.inwardBatchId || `inw_batch_${editingEntry.id}`,
       inwardRefNo: editingEntry.inwardRefNo || '',
@@ -1706,17 +1745,17 @@ export function ManualInwardModal({
         if (r.id !== rowId) return r;
         const updated = { ...r, ...updates };
 
-        // If status switches to SHORTFALL: default to partial unless specified
+        // If status switches to SHORTFALL: default to partial unless pre-populated by Final Invoice comparison
         if (updates.receiptStatus === 'SHORTFALL' && r.receiptStatus !== 'SHORTFALL') {
-          updated.isFullMissing = false;
-          updated.shortfallUnits = '';
+          updated.isFullMissing = updates.isFullMissing ?? false;
+          updated.shortfallUnits = updates.shortfallUnits !== undefined ? updates.shortfallUnits : '';
         }
 
         // If toggling full pallet missing
         if (updates.isFullMissing !== undefined) {
           if (updates.isFullMissing) {
             updated.shortfallUnits = updated.billedUnits;
-          } else {
+          } else if (updates.shortfallUnits === undefined) {
             updated.shortfallUnits = '';
           }
         }
@@ -2055,7 +2094,7 @@ export function ManualInwardModal({
         shortfallInputs: shortfallInputs.length > 0 ? shortfallInputs : undefined,
         shortFillInputs: shortFillInputs.length > 0 ? shortFillInputs : undefined,
         remarks: draft.remarks.trim(),
-        finalInvoiceUploaded: editingEntry ? Boolean(finalInvoiceData) : undefined,
+        finalInvoiceUploaded: editingEntry ? Boolean(finalInvoiceData || editingEntry.finalInvoiceUploaded) : undefined,
         finalInvoice: editingEntry && finalInvoiceData ? finalInvoiceData : undefined
       }
     };

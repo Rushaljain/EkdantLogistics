@@ -30,7 +30,8 @@ import { CONTAINER_SPECS, createEmptyShipmentJSON } from '../types/index.ts';
 import {
   autoAllocate20GPContainers,
   synthesizePalletRanges,
-  cleanTechnicalName
+  cleanTechnicalName,
+  resolveShipmentBrandsLabel
 } from './manifestKeywordReference.ts';
 import { supabase, isSupabaseConfigured } from './supabaseClient.ts';
 import { getCurrentOperatorName, recordUserActivity } from './authStore.ts';
@@ -2281,7 +2282,18 @@ export function buildShipmentFromStockPallets(
     placeOfDelivery: destinationPort || src?.placeOfDelivery || '',
     finalDestination: destinationPort || src?.finalDestination || '',
     productDescription: cleanTechnicalName(src?.productDescription),
-    brandName: src?.brandName || (palletItems[0]?.brand || ''),
+    brandName: resolveShipmentBrandsLabel({
+      brandName: matchedEntries
+        .map((e) =>
+          (e.finalInvoiceUploaded && e.finalInvoice?.sourceShipmentJson?.brandName) ||
+          e.sourceShipmentJson?.brandName ||
+          ''
+        )
+        .concat(src?.brandName || '')
+        .filter(Boolean)
+        .join(', '),
+      pallets: palletItems
+    }),
     hsnCode: src?.hsnCode || '85071000',
     properShippingName: 'BATTERIES, WET, FILLED WITH ACID',
     unNumber: '2794',
@@ -4993,7 +5005,25 @@ export function getInvoiceMissingUnits(entry: CFSLedgerEntry): {
     });
   }
 
-  // Note: suppress fallback rawDiff if entry explicitly converted all pending inward to COMPLETED shortfall
+  const hasShortfallAccounted =
+    (entry.shortfallBatteries || 0) > 0 ||
+    (entry.shortfallPallets || 0) > 0 ||
+    Boolean(entry.shortfalls && entry.shortfalls.some((s) => (s.shortfallUnits || 0) > 0)) ||
+    Boolean(entry.pallets && entry.pallets.some((p) => p.receiptStatus === 'SHORTFALL'));
+
+  // Note: when all pallet rows are reconciled (no unreceived / pending pallet rows) and Shortfall or COMPLETED inward is recorded,
+  // header-level count rounding variances must not falsely regress Carting Status back to Partially Received.
+  if (
+    entry.inwardStatus === 'COMPLETED' &&
+    entry.pallets &&
+    entry.pallets.length > 0 &&
+    adjustedPalletMissingBat === 0 &&
+    adjustedPalletMissingPlt === 0 &&
+    (hasShortfallAccounted || rawDiffBat === 0)
+  ) {
+    return { missingBatteries: 0, missingPallets: 0, hasMissingStock: false };
+  }
+
   const missingBatteries = (entry.inwardStatus === 'COMPLETED' && rawDiffBat === 0)
     ? adjustedPalletMissingBat
     : Math.max(adjustedPalletMissingBat, rawDiffBat);
@@ -5364,23 +5394,42 @@ export function convertPendingInwardToShortfall(
     addedShortfallBatteries = customShortfallUnits;
     addedShortfallPallets = customShortfallPallets ?? (sMode === 'PALLET' ? 1 : 0);
 
-    // Only convert unreceived 0-unit pallets if explicit pallet-mode shortfall was chosen
+    // Only convert unreceived 0-unit pallets if explicit pallet-mode shortfall was chosen;
+    // in unit-mode, clear pendingUnits on reconciled partial pallets and mark SHORTFALL cleanly.
     let palletsToConvert = sMode === 'PALLET' ? addedShortfallPallets : 0;
+    let unitsToSettle = sMode === 'UNITS' ? addedShortfallBatteries : 0;
     const updatedPallets = (entry.pallets || []).map((p) => {
       const recU = p.receivedBatteries || 0;
+      const pendU = p.pendingUnits || 0;
       if (recU === 0 && (p.receiptStatus === 'NOT_RECEIVED' || p.status === 'PENDING_GATE_IN') && palletsToConvert > 0) {
         palletsToConvert--;
         return {
           ...p,
+          pendingUnits: 0,
           receiptStatus: 'SHORTFALL' as const,
           status: 'PENDING_GATE_IN' as const
         };
+      }
+      if (sMode === 'UNITS' && unitsToSettle > 0 && (pendU > 0 || p.receiptStatus === 'PARTIALLY_RECEIVED' || p.receiptStatus === 'NOT_RECEIVED')) {
+        const invU = p.invoicedBatteries || 0;
+        const missingHere = pendU > 0 ? pendU : Math.max(0, invU - recU);
+        if (missingHere > 0) {
+          const settledHere = Math.min(unitsToSettle, missingHere);
+          unitsToSettle -= settledHere;
+          const remainingPend = Math.max(0, missingHere - settledHere);
+          return {
+            ...p,
+            pendingUnits: remainingPend,
+            receiptStatus: remainingPend === 0 ? ('SHORTFALL' as const) : p.receiptStatus,
+            status: recU > 0 ? ('IN_WAREHOUSE' as const) : ('PENDING_GATE_IN' as const)
+          };
+        }
       }
       return p;
     });
 
     const hasRemainingPending = updatedPallets.some(
-      (p) => p.status === 'PENDING_GATE_IN' && p.receiptStatus === 'NOT_RECEIVED'
+      (p) => (p.pendingUnits || 0) > 0 || (p.status === 'PENDING_GATE_IN' && p.receiptStatus === 'NOT_RECEIVED')
     );
 
     const finalShortfallBat = (entry.shortfallBatteries || 0) + addedShortfallBatteries;
@@ -5456,7 +5505,7 @@ export function convertPendingInwardToShortfall(
       return {
         ...p,
         pendingUnits: 0,
-        receiptStatus: recU > 0 ? ('PARTIALLY_RECEIVED' as const) : ('SHORTFALL' as const),
+        receiptStatus: 'SHORTFALL' as const,
         status: recU > 0 ? ('IN_WAREHOUSE' as const) : ('PENDING_GATE_IN' as const)
       };
     }

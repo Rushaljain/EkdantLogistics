@@ -34,7 +34,7 @@ import type {
 import type { PageId } from './NavigationSidebar.tsx';
 import { AccountMenuButton } from './AccountMenuButton.tsx';
 import { logAppActivity } from '../utils/activityLogger.ts';
-import { isAdminActive, isAdminOrITActive } from '../utils/authStore.ts';
+import { isAdminActive } from '../utils/authStore.ts';
 import { getCFSLedgerEntries, getInvoiceCartingStatus } from '../utils/inventoryStore.ts';
 import {
   VAULT_DOC_SLOTS,
@@ -94,7 +94,6 @@ export function DocumentVaultPage({
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [previewState, setPreviewState] = useState<PreviewModalState | null>(null);
-  const [canAdminActions, setCanAdminActions] = useState<boolean>(() => isAdminOrITActive());
   const [isAdminOnly, setIsAdminOnly] = useState<boolean>(() => isAdminActive());
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -110,7 +109,6 @@ export function DocumentVaultPage({
       setCloudStatus(getVaultCloudStatus());
     };
     const refreshAuthRole = () => {
-      setCanAdminActions(isAdminOrITActive());
       setIsAdminOnly(isAdminActive());
     };
     window.addEventListener('ekdant-ledger-updated', refreshLedger);
@@ -333,10 +331,7 @@ export function DocumentVaultPage({
   };
 
   const handleDeleteDoc = async (rec: VaultDocumentRecord) => {
-    if (!isAdminOrITActive()) {
-      setErrorMsg('Only Admin / IT can remove documents from Vault.');
-      return;
-    }
+    setErrorMsg(null);
     try {
       await deleteVaultDocument(rec.id);
       showToast(`Removed "${rec.fileName}" from Vault.`);
@@ -531,9 +526,9 @@ export function DocumentVaultPage({
           </div>
         </div>
 
-        {/* Expanded 8-Document Vault Grid */}
+        {/* Expanded 10-Document Vault Grid */}
         {isExpanded && (
-          <div className="px-4 py-3.5 bg-surface-secondary/30 border-t border-divider grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="px-4 py-3.5 bg-surface-secondary/30 border-t border-divider grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             {resolvedSlots.map(({ definition, document: docRec, sharedViaContainer }) => {
               const isBusy = busySlotKey === `${entry.id}_${definition.slot}`;
               const linkedInvoiceSourceSlot = docRec && definition.slot === 'PACKING_LIST'
@@ -548,6 +543,7 @@ export function DocumentVaultPage({
               return (
                 <div
                   key={definition.slot}
+                  data-testid={`vault-slot-card-${definition.slot}`}
                   className={`p-3 rounded-xl border flex flex-col justify-between gap-2.5 transition-all ${
                     docRec
                       ? 'bg-surface border-emerald-200 shadow-2xs'
@@ -622,7 +618,7 @@ export function DocumentVaultPage({
 
                   {/* Slot Actions */}
                   {docRec ? (
-                    <div className="pt-2 border-t border-divider/60 flex items-center justify-between gap-1">
+                    <div className="pt-2 border-t border-divider/60 flex flex-wrap items-center justify-between gap-1.5">
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
@@ -661,26 +657,26 @@ export function DocumentVaultPage({
                         >
                           <Upload className="w-3 h-3" />
                         </button>
-                        {canAdminActions && (
-                          <button
-                            type="button"
-                            data-testid="vault-delete-doc-btn"
-                            onClick={() => void handleDeleteDoc(docRec)}
-                            className="p-1.5 rounded-md text-content-muted hover:text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors"
-                            title="Remove from Vault"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          data-testid="vault-delete-doc-btn"
+                          onClick={() => void handleDeleteDoc(docRec)}
+                          className="px-2 py-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-semibold flex items-center space-x-1 cursor-pointer transition-colors"
+                          title="Remove from Vault"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Remove</span>
+                        </button>
                       </div>
                     </div>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleOpenUploadPicker(entry, definition.slot)}
-                      className="w-full py-1.5 px-2.5 rounded-lg bg-surface-secondary hover:bg-brand-primary/10 text-content-primary hover:text-brand-primary border border-divider hover:border-brand-primary/40 text-[11px] font-semibold flex items-center justify-center space-x-1.5 cursor-pointer transition-colors"
-                    >
+                      <button
+                        type="button"
+                        data-testid={`vault-upload-${definition.slot}`}
+                        disabled={isBusy}
+                        onClick={() => handleOpenUploadPicker(entry, definition.slot)}
+                        className="w-full py-1.5 px-2.5 rounded-lg bg-surface-secondary hover:bg-brand-primary/10 text-content-primary hover:text-brand-primary border border-divider hover:border-brand-primary/40 text-[11px] font-semibold flex items-center justify-center space-x-1.5 cursor-pointer transition-colors"
+                      >
                       <Upload className="w-3 h-3" />
                       <span>{isBusy ? 'Compressing...' : 'Upload'}</span>
                     </button>
@@ -860,7 +856,7 @@ export function DocumentVaultPage({
             >
               <option value="ALL">All Invoices ({entries.length})</option>
               <option value="INCOMPLETE">Missing Docs</option>
-              <option value="COMPLETE">Complete (8/8 Docs)</option>
+              <option value="COMPLETE">Complete (10/10 Docs)</option>
             </select>
           </div>
 
@@ -900,7 +896,7 @@ export function DocumentVaultPage({
             <FolderOpen className="w-10 h-10 text-content-muted mx-auto mb-3 opacity-60" />
             <p className="text-sm font-semibold text-content-primary">No matching invoices found</p>
             <p className="text-xs text-content-secondary mt-1">
-              Record an inward in Warehouse or adjust your search filter to manage its 8-document checklist.
+              Record an inward in Warehouse or adjust your search filter to manage its 10-document checklist.
             </p>
           </div>
         ) : groupMode === 'INVOICE' ? (
@@ -917,7 +913,7 @@ export function DocumentVaultPage({
                     <span>{grp.displayContainer}</span>
                   </div>
                   <span className="text-[11px] font-mono font-semibold">
-                    {grp.rows.length} {grp.rows.length === 1 ? 'Invoice' : 'Invoices'} (DG / BL / Loading Sheet shared)
+                    {grp.rows.length} {grp.rows.length === 1 ? 'Invoice' : 'Invoices'} (DG / BL / Loading Sheet / CLP / VGM shared)
                   </span>
                 </div>
                 <div className="space-y-2.5 pl-2 sm:pl-4 border-l-2 border-indigo-200">

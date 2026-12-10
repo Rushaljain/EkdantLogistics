@@ -3,13 +3,16 @@ import { Plus, Trash2 } from 'lucide-react';
 import type { ExtractedShipmentJSON, ExtractedPallet } from '../types/index.ts';
 import { EditableDocCell } from './EditableDocCell.tsx';
 import { cleanTechnicalName } from '../utils/dgTemplates.ts';
-import { normalizeShippingMarksWithPalletRanges } from '../utils/manifestKeywordReference.ts';
+import {
+  normalizeShippingMarksWithPalletRanges,
+  resolveShipmentBrandsLabel
+} from '../utils/manifestKeywordReference.ts';
 
 // Builds the standard clean BL commodity & package description without hardcoded values
 const buildStandardBlCargoDescription = (s: ExtractedShipmentJSON): string => {
   const contCount = s.containers && s.containers.length > 0 ? s.containers.length : 1;
   const pCount = s.pallets?.length || s.totalPallets || 0;
-  const brand = s.brandName || (s.pallets && s.pallets[0]?.brand);
+  const brand = resolveShipmentBrandsLabel(s);
 
   const sections: string[] = [];
 
@@ -23,7 +26,7 @@ const buildStandardBlCargoDescription = (s: ExtractedShipmentJSON): string => {
 
   sections.push(cleanTechnicalName(s.productDescription) || 'LEAD ACID STORAGE BATTERIES');
 
-  if (brand && !/dynex|matrix|max/i.test(brand)) {
+  if (brand) {
     sections.push(`BRAND: ${brand}`);
   }
   const hs = s.hsnCode || (s as any).hsCode || '85071000';
@@ -369,11 +372,10 @@ export function BlDocumentCanvas({
                 label="Container Nos. Marks & Numbers"
                 value={(() => {
                   if (customOverrides['marks_and_numbers'] !== undefined) {
-                    const cName = (shipmentJson.consigneeName || '').trim().toLowerCase();
                     return customOverrides['marks_and_numbers']
                       .split(/\r?\n/)
                       .map((l) => l.replace(/^\s*PALLET\s*NOS?:\s*/i, '').trim())
-                      .filter((l) => l && (!cName || l.toLowerCase() !== cName))
+                      .filter(Boolean)
                       .join('\n');
                   }
                   return normalizeShippingMarksWithPalletRanges(

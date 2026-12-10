@@ -180,14 +180,16 @@ export function synthesizePalletRanges(pallets: ExtractedPallet[]): string[] {
 
 /**
  * Strips any legacy "PALLET NOS:" prefixes/lines and stale cross-invoice range lines,
+ * ensures `includeConsigneeName` (when provided for BL formats) is present without duplicating,
  * and appends clean per-packing-list pallet ranges (one range per line, without "PALLET NOS:").
  */
 export function normalizeShippingMarksWithPalletRanges(
   rawMarks: string,
   pallets?: ExtractedPallet[],
-  stripConsigneeName?: string
+  includeConsigneeName?: string
 ): string {
-  const cleanedConsignee = (stripConsigneeName || '').trim().toLowerCase();
+  const cleanConsignee = (includeConsigneeName || '').trim();
+  const normalizedConsignee = cleanConsignee.replace(/\s+/g, ' ').toLowerCase();
   const palletIdSet = new Set(
     (pallets || [])
       .map((p) => (p.palletNumber || '').trim().toUpperCase())
@@ -222,12 +224,24 @@ export function normalizeShippingMarksWithPalletRanges(
     .map((line) => line.replace(/^\s*PALLET\s*NOS?:\s*/i, '').trim())
     .filter((line) => {
       if (!line) return false;
-      if (cleanedConsignee && line.toLowerCase() === cleanedConsignee) return false;
       if (isStandalonePalletRangeLine(line)) return false;
       return true;
     });
 
-  const combined = [...baseLines, ...synthesizedRanges];
+  const meaningfulBaseLines =
+    cleanConsignee || synthesizedRanges.length > 0
+      ? baseLines.filter((l) => !/^(?:N\/?M|NIL|NONE|NO\s*MARKS?)$/i.test(l))
+      : baseLines;
+
+  const hasConsigneeAlready =
+    Boolean(normalizedConsignee) &&
+    meaningfulBaseLines.some((line) => line.replace(/\s+/g, ' ').toLowerCase().includes(normalizedConsignee));
+
+  const combined = [
+    ...(cleanConsignee && !hasConsigneeAlready ? [cleanConsignee] : []),
+    ...meaningfulBaseLines,
+    ...synthesizedRanges
+  ];
   const seen = new Set<string>();
   const deduped: string[] = [];
   for (const line of combined) {
@@ -237,6 +251,37 @@ export function normalizeShippingMarksWithPalletRanges(
     deduped.push(line.trim());
   }
   return deduped.join('\n');
+}
+
+/**
+ * Aggregates all distinct product brands from shipment.brandName and pallet rows,
+ * splitting delimited brand lists cleanly and filtering placeholder/sub-brand noise.
+ */
+export function resolveShipmentBrandsLabel(
+  shipment: Pick<ExtractedShipmentJSON, 'brandName' | 'pallets'>
+): string {
+  const candidates: string[] = [];
+  if (shipment.brandName && shipment.brandName.trim()) {
+    candidates.push(...shipment.brandName.split(/[,;\r\n]+|\s+\/\s+/));
+  }
+  (shipment.pallets || []).forEach((p) => {
+    if (p.brand && p.brand.trim()) {
+      candidates.push(...p.brand.split(/[,;\r\n]+|\s+\/\s+/));
+    }
+  });
+
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const raw of candidates) {
+    const clean = raw.trim();
+    if (!clean || /^(?:N\/?A|NIL|NONE|-|—)$/i.test(clean)) continue;
+    if (/dynex|matrix|\bmax\b/i.test(clean)) continue;
+    const key = clean.toUpperCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(clean);
+  }
+  return unique.join(', ');
 }
 
 /**
@@ -361,12 +406,26 @@ export function sanitizeDgCargoOverride(rawVal: string | undefined, fallbackClea
   ) {
     return fallbackCleanBlock;
   }
+  const isPalletRangeLine = (trimmed: string): boolean => {
+    if (/^PALLET\s*NOS?:?\b/i.test(trimmed)) return true;
+    if (/^[A-Z0-9_/-]*\d+[A-Z0-9_/-]*\s+(?:TO|-)\s+[A-Z0-9_/-]*\d+[A-Z0-9_/-]*$/i.test(trimmed)) return true;
+    const commaParts = trimmed.split(',').map((p) => p.trim()).filter(Boolean);
+    if (
+      commaParts.length >= 2 &&
+      commaParts.every((p) => /^[A-Z0-9_/-]*\d+[A-Z0-9_/-]*(?:\s+(?:TO|-)\s+[A-Z0-9_/-]*\d+[A-Z0-9_/-]*)?$/i.test(p))
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   const seen = new Set<string>();
   return val
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => {
       if (!l) return false;
+      if (isPalletRangeLine(l)) return false;
       const k = l.toUpperCase();
       if (seen.has(k)) return false;
       seen.add(k);
