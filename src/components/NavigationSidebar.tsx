@@ -3,7 +3,6 @@ import {
   Layers,
   ChevronLeft,
   ChevronRight,
-  Boxes,
   Warehouse,
   ShieldCheck
 } from 'lucide-react';
@@ -62,15 +61,17 @@ export function NavigationSidebar({
       <div>
         <div className="h-14 border-b border-white/10 flex items-center justify-between px-3.5">
           <div className="flex items-center space-x-2.5 overflow-hidden">
-            <div className="w-8 h-8 rounded-lg bg-brand-primary flex items-center justify-center shrink-0 shadow-md">
-              <Boxes className="w-4 h-4 text-white" />
-            </div>
+            <img
+              src="/favicon.png"
+              alt="Aqua Total Logistics"
+              className="w-8 h-8 object-contain shrink-0"
+            />
             {!isCollapsed && (
               <div className="truncate">
                 <span className="text-sm font-bold tracking-tight text-content-on-dark block truncate leading-tight">
-                  EKDANT
+                  AQUA TOTAL
                 </span>
-                <span className="text-[10px] font-mono tracking-wider text-content-on-dark-muted block uppercase">
+                <span className="text-[10px] font-medium tracking-wider text-content-on-dark-muted block uppercase">
                   LOGISTICS
                 </span>
               </div>

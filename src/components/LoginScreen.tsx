@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Boxes, Eye, EyeOff, Lock, LogIn, Mail, AlertCircle } from 'lucide-react';
+import { Eye, EyeOff, Lock, LogIn, Mail, AlertCircle } from 'lucide-react';
 import { authenticateUser } from '../utils/authStore.ts';
 
 interface LoginScreenProps {
@@ -34,18 +34,16 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps): React.JSX.El
     <div className="min-h-screen bg-app text-content-primary flex items-center justify-center p-4 font-sans">
       <div className="w-full max-w-sm bg-surface border border-divider rounded-2xl shadow-xl overflow-hidden">
         {/* Top Brand Banner */}
-        <div className="px-6 py-5 bg-surface-secondary border-b border-divider flex items-center space-x-3">
-          <div className="w-10 h-10 rounded-xl bg-brand-primary flex items-center justify-center shadow-sm shrink-0">
-            <Boxes className="w-5 h-5 text-white" />
-          </div>
-          <div>
-            <h1 className="text-base font-bold text-content-primary tracking-tight">
-              EKDANT LOGISTICS
-            </h1>
-            <p className="text-[11px] text-content-secondary font-medium">
-              Sign in to continue
-            </p>
-          </div>
+        <div className="px-6 py-4 bg-white border-b border-divider flex flex-col items-center text-center">
+          <img
+            src="/logo.png"
+            alt="Aqua Total Logistics Services"
+            className="h-16 w-auto object-contain"
+          />
+          <h1 className="sr-only">AQUA TOTAL LOGISTICS</h1>
+          <p className="text-[11px] text-content-secondary font-medium mt-1">
+            Sign in to continue
+          </p>
         </div>
 
         {/* Form Body */}

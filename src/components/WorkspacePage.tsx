@@ -28,6 +28,7 @@ import { DgDocumentCanvas } from './DgDocumentCanvas.tsx';
 import { BlDocumentCanvas } from './BlDocumentCanvas.tsx';
 import { ContainerBayWorkspace } from './ContainerBayWorkspace.tsx';
 import { AccountMenuButton } from './AccountMenuButton.tsx';
+import { BrandLogo } from './BrandLogo.tsx';
 import {
   buildMappedManifest,
   buildContainerScopedShipment,
@@ -525,15 +526,7 @@ export function WorkspacePage({
       <header className="h-12 px-4 sm:px-6 border-b border-divider bg-surface flex items-center justify-between shrink-0 z-30 shadow-xs">
         {/* Left: Brand & Navigation Dropdown */}
         <div className="flex items-center space-x-3 shrink-0">
-          <div className="flex items-center space-x-2 shrink-0">
-            <div className="w-7 h-7 rounded-lg bg-brand-primary flex items-center justify-center shadow-xs">
-              <Package className="w-4 h-4 text-white" />
-            </div>
-            <div className="flex flex-col">
-              <span className="text-xs font-bold tracking-tight text-content-primary">EKDANT</span>
-              <span className="text-[8px] font-mono tracking-wider text-content-muted -mt-0.5">LOGISTICS</span>
-            </div>
-          </div>
+          <BrandLogo />
 
           <div className="h-4 w-px bg-divider" />
 

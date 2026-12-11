@@ -8,10 +8,10 @@ import {
   ChevronDown,
   Download,
   FolderOpen,
-  Package,
   RefreshCw,
   Search
 } from 'lucide-react';
+import { BrandLogo } from './BrandLogo.tsx';
 import type { PageId } from './NavigationSidebar.tsx';
 import { AccountMenuButton } from './AccountMenuButton.tsx';
 import {
@@ -206,14 +206,7 @@ export function ActivityLogsPage({ onNavigatePage }: ActivityLogsPageProps): Rea
       <header className="bg-surface border-b border-divider shrink-0 z-20 shadow-xs">
         <div className="h-12 px-4 sm:px-6 flex items-center justify-between border-b border-divider/60">
           <div className="flex items-center space-x-3">
-            <div className="flex items-center space-x-2 shrink-0">
-              <div className="w-7 h-7 rounded-lg bg-brand-primary flex items-center justify-center shadow-xs">
-                <Package className="w-4 h-4 text-white" />
-              </div>
-              <span className="text-sm font-bold tracking-tight text-content-primary hidden sm:inline">
-                EKDANT <span className="text-content-muted font-normal text-xs ml-0.5">LOGISTICS</span>
-              </span>
-            </div>
+            <BrandLogo />
 
             <div className="h-4 w-px bg-divider" />
 

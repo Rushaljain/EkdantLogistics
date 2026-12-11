@@ -25,13 +25,20 @@ export default {
           'sans-serif'
         ],
         mono: [
-          '"JetBrains Mono"',
-          'ui-monospace',
-          'SFMono-Regular',
-          'Menlo',
-          'Monaco',
-          'Consolas',
-          'monospace'
+          'Inter',
+          '"Noto Sans Devanagari"',
+          '"Noto Sans Gujarati"',
+          '"Noto Sans Tamil"',
+          '"Noto Sans Telugu"',
+          '"Noto Sans Bengali"',
+          '"Noto Sans Kannada"',
+          '"Noto Sans Malayalam"',
+          'system-ui',
+          '-apple-system',
+          'BlinkMacSystemFont',
+          '"Segoe UI"',
+          'Roboto',
+          'sans-serif'
         ],
       },
       boxShadow: {

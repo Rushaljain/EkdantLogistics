@@ -17,7 +17,6 @@ import {
   FolderOpen,
   HardDrive,
   Layers,
-  Package,
   Printer,
   RefreshCw,
   Search,
@@ -26,6 +25,7 @@ import {
   Upload,
   X
 } from 'lucide-react';
+import { BrandLogo } from './BrandLogo.tsx';
 import type {
   CFSLedgerEntry,
   VaultDocSlot,
@@ -731,15 +731,7 @@ export function DocumentVaultPage({
       <header className="bg-surface border-b border-divider shrink-0 z-20 shadow-xs">
         <div className="h-12 px-4 sm:px-6 flex items-center justify-between border-b border-divider/60">
           <div className="flex items-center space-x-3">
-            <div className="flex items-center space-x-2 shrink-0">
-              <div className="w-7 h-7 rounded-lg bg-brand-primary flex items-center justify-center shadow-xs">
-                <Package className="w-4 h-4 text-white" />
-              </div>
-              <div className="flex flex-col">
-                <span className="text-xs font-bold tracking-tight text-content-primary">EKDANT</span>
-                <span className="text-[8px] font-mono tracking-wider text-content-muted -mt-0.5">LOGISTICS</span>
-              </div>
-            </div>
+            <BrandLogo />
 
             <div className="h-4 w-px bg-divider" />
 
