@@ -2454,7 +2454,11 @@ export function WarehouseInventoryHub({
                               {!isCleared && (
                                 <button
                                   type="button"
-                                  onClick={() => setShowManualInwardModal(true)}
+                                  onClick={() => {
+                                    setEditingInwardEntry(null);
+                                    setShortfallTargetInvoiceNo(item.customInvoiceNo);
+                                    setShowManualInwardModal(true);
+                                  }}
                                   className="px-2.5 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-semibold transition-colors cursor-pointer"
                                   title="Record incoming shortfill for this item"
                                 >
@@ -2516,7 +2520,7 @@ export function WarehouseInventoryHub({
                   <tbody className="divide-y divide-divider/60 tabular-nums">
                     {filteredStatusLogInvoices.length === 0 ? (
                       <tr>
-                        <td colSpan={16} className="p-12 text-center text-content-muted">
+                        <td colSpan={17} className="p-12 text-center text-content-muted">
                           <History className="w-8 h-8 mx-auto mb-2 opacity-50" />
                           <p>No invoices match the selected filter criteria.</p>
                         </td>
@@ -2769,7 +2773,7 @@ export function WarehouseInventoryHub({
                             {/* DROPDOWN SUB-TABLE: Chronological Tracks (Latest First) & Shortfall/Shortfill Details */}
                             {isExpanded && (
                               <tr className="bg-surface-secondary/40 border-b border-divider">
-                                <td colSpan={16} className="p-4">
+                                <td colSpan={17} className="p-4">
                                   {(() => {
                                     // Generate chronological tracks for this invoice
                                     const cleanDateStr = (d?: string | null): string => {

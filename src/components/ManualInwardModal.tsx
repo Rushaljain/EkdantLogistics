@@ -2107,6 +2107,7 @@ export function ManualInwardModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setErrorMsg(null);
 
     const currentDraft = captureCurrentFormIntoDraft();
@@ -2967,22 +2968,45 @@ export function ManualInwardModal({
               </div>
 
               <div>
-                <label className="block text-content-secondary font-medium truncate mb-1" title="Manual Net Weight (kg)">
-                  Net Wt (kg)
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  min="0"
-                  inputMode="decimal"
-                  value={effectiveNetWeightKgStr}
-                  onChange={(e) => setManualNetWeightKgStr(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
-                  }}
-                  onWheel={(e) => e.currentTarget.blur()}
-                  className="w-full px-2.5 py-2 rounded-lg bg-surface border border-divider focus:border-brand-primary text-content-primary font-mono outline-none transition-colors [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                />
+                {(() => {
+                  const isNetWeightAutoSummed = palletRows.length > 0 && summaryMetrics.totalNetWeightSum > 0;
+                  return (
+                    <>
+                      <label
+                        className="block text-content-secondary font-medium truncate mb-1"
+                        title={
+                          isNetWeightAutoSummed
+                            ? 'Automatically summed from pallet Net Wt column'
+                            : 'Manual Net Weight (kg)'
+                        }
+                      >
+                        Net Wt (kg){isNetWeightAutoSummed ? ' (Auto)' : ''}
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        inputMode="decimal"
+                        readOnly={isNetWeightAutoSummed}
+                        value={effectiveNetWeightKgStr}
+                        onChange={(e) => {
+                          if (!isNetWeightAutoSummed) {
+                            setManualNetWeightKgStr(e.target.value);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
+                        }}
+                        onWheel={(e) => e.currentTarget.blur()}
+                        className={`w-full px-2.5 py-2 rounded-lg border border-divider font-mono outline-none transition-colors [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                          isNetWeightAutoSummed
+                            ? 'bg-surface-secondary/70 text-content-secondary cursor-not-allowed'
+                            : 'bg-surface text-content-primary focus:border-brand-primary'
+                        }`}
+                      />
+                    </>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -3430,6 +3454,7 @@ export function ManualInwardModal({
                       {row.receiptStatus === 'PARTIALLY_RECEIVED' && (() => {
                         const pastReceipts = row.partialReceipts || [];
                         const pastTotalUnits = pastReceipts.reduce((s, r) => s + (r.unitsReceived || 0), 0);
+                        const remainingBeforeBatch = Math.max(0, bUnits - pastTotalUnits);
                         const totalLandedUnits = pastReceipts.length > 0 ? pastTotalUnits : (typeof row.currentReceivedUnits === 'number' ? row.currentReceivedUnits : 0);
                         const pendingUnits = Math.max(0, bUnits - totalLandedUnits);
 
@@ -3490,10 +3515,10 @@ export function ManualInwardModal({
                                     <input
                                       type="number"
                                       min="1"
-                                      max={pendingUnits > 0 ? pendingUnits : bUnits}
+                                      max={remainingBeforeBatch > 0 ? remainingBeforeBatch : bUnits}
                                       step="1"
                                       value={row.currentReceivedUnits !== undefined ? row.currentReceivedUnits : ''}
-                                      placeholder={pendingUnits > 0 ? `Max ${pendingUnits}` : 'Units'}
+                                      placeholder={remainingBeforeBatch > 0 ? `Max ${remainingBeforeBatch}` : 'Units'}
                                       onChange={(e) => {
                                         const val = e.target.value === '' ? '' : Math.max(1, parseInt(e.target.value, 10) || 1);
                                         handleUpdatePalletRow(row.id, { currentReceivedUnits: val });
@@ -3512,8 +3537,8 @@ export function ManualInwardModal({
                                           setErrorMsg(`Pallet ${row.palletNumber}: Please enter Quantity Received greater than 0.`);
                                           return;
                                         }
-                                        if (val > pendingUnits && pastReceipts.length > 0) {
-                                          setErrorMsg(`Pallet ${row.palletNumber}: Received units cannot exceed remaining pending ${pendingUnits} units.`);
+                                        if (bUnits > 0 && val > remainingBeforeBatch) {
+                                          setErrorMsg(`Pallet ${row.palletNumber}: Received units (${val}) cannot exceed remaining pending ${remainingBeforeBatch} units.`);
                                           return;
                                         }
                                         const arrDate = row.currentArrivalDate || cartingInDate || formatToDDMMYYYY(new Date());

@@ -86,6 +86,7 @@ export function DocumentVaultPage({
   const [groupMode, setGroupMode] = useState<'INVOICE' | 'CONTAINER'>('INVOICE');
   const [completionFilter, setCompletionFilter] = useState<'ALL' | 'INCOMPLETE' | 'COMPLETE'>('ALL');
   const [expandedInvoiceIds, setExpandedInvoiceIds] = useState<Set<string>>(() => new Set());
+  const [searchCollapsedIds, setSearchCollapsedIds] = useState<Set<string>>(() => new Set());
   const [uploadTarget, setUploadTarget] = useState<{
     entry: CFSLedgerEntry;
     slot: VaultDocSlot;
@@ -112,10 +113,14 @@ export function DocumentVaultPage({
       setIsAdminOnly(isAdminActive());
     };
     window.addEventListener('ekdant-ledger-updated', refreshLedger);
+    window.addEventListener('cfs_ledger_updated', refreshLedger);
+    window.addEventListener('storage', refreshLedger);
     window.addEventListener('ekdant-vault-updated', refreshVault);
     window.addEventListener('ekdant-auth-updated', refreshAuthRole);
     return () => {
       window.removeEventListener('ekdant-ledger-updated', refreshLedger);
+      window.removeEventListener('cfs_ledger_updated', refreshLedger);
+      window.removeEventListener('storage', refreshLedger);
       window.removeEventListener('ekdant-vault-updated', refreshVault);
       window.removeEventListener('ekdant-auth-updated', refreshAuthRole);
     };
@@ -167,11 +172,16 @@ export function DocumentVaultPage({
       ignoreWidth: false,
       ignoreHeight: false,
       breakPages: true
-    }).then(() => {
-      if (previewState.autoPrint) {
-        setTimeout(() => handleTriggerPreviewPrint(), 250);
-      }
-    });
+    })
+      .then(() => {
+        if (previewState.autoPrint) {
+          setTimeout(() => handleTriggerPreviewPrint(), 250);
+        }
+      })
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : 'Unable to render DOCX preview.';
+        setErrorMsg(`DOCX preview error: ${msg}`);
+      });
   }, [previewState, handleTriggerPreviewPrint]);
 
   // Cleanup blob object URL on close
@@ -260,6 +270,15 @@ export function DocumentVaultPage({
   }, [invoiceRows]);
 
   const toggleExpandInvoice = (entryId: string) => {
+    if (searchQuery.trim()) {
+      setSearchCollapsedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(entryId)) next.delete(entryId);
+        else next.add(entryId);
+        return next;
+      });
+      return;
+    }
     setExpandedInvoiceIds((prev) => {
       const next = new Set(prev);
       if (next.has(entryId)) next.delete(entryId);
@@ -437,7 +456,9 @@ export function DocumentVaultPage({
 
   const renderInvoiceCard = (item: (typeof invoiceRows)[number]) => {
     const { entry, resolvedSlots, presentCount, totalSlots, containers, cartingStatus } = item;
-    const isExpanded = expandedInvoiceIds.has(entry.id) || Boolean(searchQuery.trim());
+    const isExpanded = searchQuery.trim()
+      ? !searchCollapsedIds.has(entry.id)
+      : expandedInvoiceIds.has(entry.id);
     const completeRatio = Math.round((presentCount / totalSlots) * 100);
 
     return (
@@ -805,14 +826,20 @@ export function DocumentVaultPage({
               <input
                 type="text"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setSearchCollapsedIds(new Set());
+                }}
                 placeholder="Search invoice #, buyer, container, file..."
                 className="w-full pl-8 pr-7 py-1.5 bg-surface-secondary/50 border border-divider rounded-lg text-xs text-content-primary placeholder-content-muted focus:outline-none focus:border-brand-primary"
               />
               {searchQuery && (
                 <button
                   type="button"
-                  onClick={() => setSearchQuery('')}
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSearchCollapsedIds(new Set());
+                  }}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-content-muted hover:text-content-primary cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />

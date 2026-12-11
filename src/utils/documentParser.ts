@@ -3,7 +3,12 @@
 
 import type { ExtractedPallet, ExtractedShipmentJSON, UploadMode } from '../types/index.ts';
 import { createEmptyShipmentJSON } from '../types/index.ts';
-import { preFilterWorkbook, type PreFilterResult, type SheetPalletQtyHint } from './spreadsheetPreFilter.ts';
+import {
+  preFilterWorkbook,
+  tryExtractDeterministicSpreadsheetInvoice,
+  type PreFilterResult,
+  type SheetPalletQtyHint
+} from './spreadsheetPreFilter.ts';
 import { IMDG_UN_LOOKUP, normalizeShipmentState } from './manifestKeywordReference.ts';
 
 export interface ParseSessionProgress {
@@ -93,6 +98,22 @@ CRITICAL EXTRACTION RULES:
  * Converts a File into Base64 using a safe chunked reader to prevent call-stack limits
  */
 export async function fileToBase64(file: File): Promise<string> {
+  if (typeof FileReader !== 'undefined') {
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
+        reader.readAsDataURL(file);
+      });
+      const commaIdx = dataUrl.indexOf(',');
+      if (commaIdx !== -1) {
+        return dataUrl.slice(commaIdx + 1);
+      }
+    } catch {
+      // Fall through to chunked ArrayBuffer encoder
+    }
+  }
   const buffer = await file.arrayBuffer();
   const bytes = new Uint8Array(buffer);
   const CHUNK_SIZE = 0x8000; // 32KB chunking
@@ -182,78 +203,89 @@ async function prepareMultimodalPayload(
 ): Promise<{
   multimodalParts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }>;
   refInjectionBlock: string;
+  partsByFile: Array<Array<{ inlineData?: { mimeType: string; data: string }; text?: string }>>;
+  filterByFile: Array<PreFilterResult | null>;
 }> {
   onProgress?.({
     stage: 'reading',
-    message: `Reading ${files.length} uploaded files...`,
+    message: `Reading ${files.length} uploaded files in parallel...`,
     processedFiles: 0,
     totalFiles: files.length,
     filterLogs: [],
     percent: 5
   });
 
-  const multimodalParts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }> = [];
+  const fileOutputs = await Promise.all(
+    files.map(async (file, i) => {
+      const ext = file.name.split('.').pop()?.toLowerCase() || '';
+      const parts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }> = [];
+      const fileLogs: string[] = [];
+      let filterRes: PreFilterResult | null = null;
 
-  for (let i = 0; i < files.length; i++) {
-    const file = files[i];
-    const ext = file.name.split('.').pop()?.toLowerCase() || '';
-    const readPercent = Math.min(30, Math.round(5 + ((i + 1) / files.length) * 25));
+      if (ext === 'xlsx' || ext === 'xls' || ext === 'csv') {
+        const buffer = await file.arrayBuffer();
+        filterRes = preFilterWorkbook(buffer, file.name);
+        fileLogs.push(...filterRes.filterLog.map((l) => `[${file.name}] ${l}`));
 
-    if (ext === 'xlsx' || ext === 'xls' || ext === 'csv') {
-      onProgress?.({
-        stage: 'prefiltering',
-        message: `Processing spreadsheet coordinate grid: ${file.name}`,
-        processedFiles: i + 1,
-        totalFiles: files.length,
-        filterLogs: logs,
-        percent: readPercent
-      });
-
-      const buffer = await file.arrayBuffer();
-      const filterRes = preFilterWorkbook(buffer, file.name);
-      filterResults.push(filterRes);
-      logs.push(...filterRes.filterLog.map(l => `[${file.name}] ${l}`));
-
-      if (filterRes.combinedText) {
-        multimodalParts.push({ text: `--- START OF SPREADSHEET FILE (${i + 1}/${files.length}): ${file.name} ---` });
-        multimodalParts.push({ text: filterRes.combinedText });
-        multimodalParts.push({ text: `--- END OF SPREADSHEET FILE (${i + 1}/${files.length}): ${file.name} ---` });
-      }
-    } else if (ext === 'pdf') {
-      onProgress?.({
-        stage: 'reading',
-        message: `Encoding visual layout for PDF: ${file.name}`,
-        processedFiles: i + 1,
-        totalFiles: files.length,
-        filterLogs: logs,
-        percent: readPercent
-      });
-
-      const base64Data = await fileToBase64(file);
-      multimodalParts.push({ text: `--- START OF UPLOADED PDF FILE (${i + 1}/${files.length}): ${file.name} ---` });
-      multimodalParts.push({
-        inlineData: {
-          mimeType: 'application/pdf',
-          data: base64Data
+        if (filterRes.combinedText) {
+          parts.push({ text: `--- START OF SPREADSHEET FILE (${i + 1}/${files.length}): ${file.name} ---` });
+          parts.push({ text: filterRes.combinedText });
+          parts.push({ text: `--- END OF SPREADSHEET FILE (${i + 1}/${files.length}): ${file.name} ---` });
         }
-      });
-      multimodalParts.push({ text: `--- END OF UPLOADED PDF FILE (${i + 1}/${files.length}): ${file.name} ---` });
-      logs.push(`[${file.name}] Attached visual PDF layout`);
-    } else {
-      const text = await file.text();
-      multimodalParts.push({ text: `--- START OF DOCUMENT (${i + 1}/${files.length}): ${file.name} ---\n${text}\n--- END OF DOCUMENT (${i + 1}/${files.length}): ${file.name} ---` });
-      logs.push(`[${file.name}] Attached text file`);
+      } else if (ext === 'pdf') {
+        const base64Data = await fileToBase64(file);
+        parts.push({ text: `--- START OF UPLOADED PDF FILE (${i + 1}/${files.length}): ${file.name} ---` });
+        parts.push({
+          inlineData: {
+            mimeType: 'application/pdf',
+            data: base64Data
+          }
+        });
+        parts.push({ text: `--- END OF UPLOADED PDF FILE (${i + 1}/${files.length}): ${file.name} ---` });
+        fileLogs.push(`[${file.name}] Attached visual PDF layout`);
+      } else {
+        const text = await file.text();
+        parts.push({
+          text: `--- START OF DOCUMENT (${i + 1}/${files.length}): ${file.name} ---\n${text}\n--- END OF DOCUMENT (${i + 1}/${files.length}): ${file.name} ---`
+        });
+        fileLogs.push(`[${file.name}] Attached text file`);
+      }
+
+      return { parts, fileLogs, filterRes };
+    })
+  );
+
+  const multimodalParts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }> = [];
+  const partsByFile: Array<Array<{ inlineData?: { mimeType: string; data: string }; text?: string }>> = [];
+  const filterByFile: Array<PreFilterResult | null> = [];
+
+  fileOutputs.forEach((out) => {
+    multimodalParts.push(...out.parts);
+    partsByFile.push(out.parts);
+    filterByFile.push(out.filterRes);
+    logs.push(...out.fileLogs);
+    if (out.filterRes) {
+      filterResults.push(out.filterRes);
     }
-  }
+  });
+
+  onProgress?.({
+    stage: 'prefiltering',
+    message: `Prepared ${files.length} file(s) for extraction`,
+    processedFiles: files.length,
+    totalFiles: files.length,
+    filterLogs: logs,
+    percent: 30
+  });
 
   if (multimodalParts.length === 0) {
     throw new Error('No valid content could be extracted from the uploaded files.');
   }
 
   const allExtractedRefs: string[] = [];
-  filterResults.forEach(fr => {
+  filterResults.forEach((fr) => {
     if (fr.extractedReferences && fr.extractedReferences.length > 0) {
-      fr.extractedReferences.forEach(ref => {
+      fr.extractedReferences.forEach((ref) => {
         if (!allExtractedRefs.includes(ref)) {
           allExtractedRefs.push(ref);
         }
@@ -265,7 +297,7 @@ async function prepareMultimodalPayload(
     ? `\n\n[DETERMINISTIC BATCH REFERENCES]:\nThe following purchase order / export references were identified across the batch sheets: ${allExtractedRefs.join(', ')}.\nEnsure all distinct buyer's order or exporter references are captured in "shipperReference" (joined by comma/space).`
     : '';
 
-  return { multimodalParts, refInjectionBlock };
+  return { multimodalParts, refInjectionBlock, partsByFile, filterByFile };
 }
 
 interface DetectedSpreadsheetInvoice {
@@ -490,6 +522,58 @@ function countMissingWeightPalletsInRawJson(rawJson: any): number {
   return countInInv(rawJson);
 }
 
+const FAST_MODEL_CACHE_KEY = 'ekdant_fast_gemini_model_v1';
+const unsupportedThinkingModels = new Set<string>();
+const BASE_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-flash-lite-latest',
+  'gemini-flash-latest'
+];
+
+function getOrderedGeminiModels(apiKey: string): string[] {
+  const keyTag = apiKey.slice(-6);
+  let cached = '';
+  try {
+    if (typeof window !== 'undefined') {
+      const stored = window.sessionStorage.getItem(FAST_MODEL_CACHE_KEY);
+      if (stored && stored.startsWith(`${keyTag}:`)) {
+        cached = stored.slice(keyTag.length + 1);
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+  if (!cached || !BASE_GEMINI_MODELS.includes(cached)) {
+    return [...BASE_GEMINI_MODELS];
+  }
+  return [cached, ...BASE_GEMINI_MODELS.filter((m) => m !== cached)];
+}
+
+function recordWorkingGeminiModel(apiKey: string, model: string): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.setItem(FAST_MODEL_CACHE_KEY, `${apiKey.slice(-6)}:${model}`);
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+function buildGeminiGenerationConfig(model: string, allowThinkingConfig = true): Record<string, any> {
+  const supportsMinimalThinking = /^gemini-3\.[58]-/.test(model) && !unsupportedThinkingModels.has(model);
+  if (supportsMinimalThinking && allowThinkingConfig) {
+    return {
+      responseMimeType: 'application/json',
+      thinkingConfig: { thinkingLevel: 'minimal' }
+    };
+  }
+  return {
+    temperature: 0,
+    responseMimeType: 'application/json'
+  };
+}
+
 async function invokeGeminiJson(
   apiKey: string,
   multimodalParts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }>,
@@ -497,50 +581,54 @@ async function invokeGeminiJson(
   logs: string[],
   timeoutMs = 45000
 ): Promise<any> {
-  const requestBody = {
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          { text: SYSTEM_PROMPT },
-          ...multimodalParts,
-          { text: userPrompt }
-        ]
-      }
-    ],
-    generationConfig: {
-      temperature: 0,
-      responseMimeType: 'application/json'
+  const contents = [
+    {
+      role: 'user',
+      parts: [
+        { text: SYSTEM_PROMPT },
+        ...multimodalParts,
+        { text: userPrompt }
+      ]
     }
-  };
-
-  const models = [
-    'gemini-3.5-flash-lite',
-    'gemini-flash-lite-latest',
-    'gemini-3.5-flash',
-    'gemini-flash-latest',
-    'gemini-3.8-flash'
   ];
+
+  const models = getOrderedGeminiModels(apiKey);
   let lastError: Error | null = null;
   let parsedRawJson: any = null;
   let bestFallbackJson: any = null;
   let bestFallbackMissingCount = Number.POSITIVE_INFINITY;
   let bestFallbackModel = '';
 
-  for (const model of models) {
+  for (let idx = 0; idx < models.length; idx++) {
+    const model = models[idx];
     const { endpoint, headers: modelHeaders } = buildGeminiRequestConfig(apiKey, model);
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    const runAttempt = async (allowThinking: boolean) => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(endpoint, {
+          method: 'POST',
+          headers: modelHeaders,
+          body: JSON.stringify({
+            contents,
+            generationConfig: buildGeminiGenerationConfig(model, allowThinking)
+          }),
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    };
 
     try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: modelHeaders,
-        body: JSON.stringify(requestBody),
-        signal: controller.signal
-      });
-      clearTimeout(timeoutId);
+      let res = await runAttempt(true);
+
+      // Graceful fallback if endpoint rejects thinkingConfig on an alias
+      if (res.status === 400 && /^gemini-3\.[58]-/.test(model) && !unsupportedThinkingModels.has(model)) {
+        unsupportedThinkingModels.add(model);
+        res = await runAttempt(false);
+      }
 
       if (!res.ok) {
         const errorText = await res.text();
@@ -549,7 +637,7 @@ async function invokeGeminiJson(
             `Gemini API Authentication Failed (HTTP ${res.status} on ${model}): Please update VITE_GEMINI_API_KEY or enter an active Custom Key in the header. Details: ${errorText}`
           );
         }
-        if ((res.status === 404 || res.status === 503 || res.status === 429) && models.indexOf(model) < models.length - 1) {
+        if ((res.status === 404 || res.status === 503 || res.status === 429) && idx < models.length - 1) {
           console.warn(`Model ${model} returned HTTP ${res.status}, attempting next model candidate...`);
           lastError = new Error(`Gemini API Error (HTTP ${res.status} on ${model}): ${errorText}`);
           continue;
@@ -574,12 +662,18 @@ async function invokeGeminiJson(
           bestFallbackMissingCount = missingWtCount;
           bestFallbackModel = model;
         }
-        if (missingWtCount > 0 && model.includes('lite') && models.indexOf(model) < models.length - 1) {
-          logs.push(`Model ${model} left ${missingWtCount} pallet row(s) with 0 kg weight; retrying with stronger model...`);
-          continue;
+        if (missingWtCount > 0 && model.includes('lite')) {
+          const nextStrongIdx = models.findIndex((m, mIdx) => mIdx > idx && !m.includes('lite'));
+          if (nextStrongIdx !== -1) {
+            logs.push(`Model ${model} left ${missingWtCount} pallet row(s) with 0 kg weight; retrying directly with ${models[nextStrongIdx]}...`);
+            idx = nextStrongIdx - 1;
+            continue;
+          }
         }
+        const chosenModel = missingWtCount <= bestFallbackMissingCount ? model : bestFallbackModel;
         parsedRawJson = missingWtCount <= bestFallbackMissingCount ? candidateJson : bestFallbackJson;
-        logs.push(`Successfully extracted structured JSON via Gemini (${missingWtCount <= bestFallbackMissingCount ? model : bestFallbackModel})`);
+        recordWorkingGeminiModel(apiKey, chosenModel);
+        logs.push(`Successfully extracted structured JSON via Gemini (${chosenModel})`);
         lastError = null;
         break;
       } catch (jsonErr: any) {
@@ -587,12 +681,11 @@ async function invokeGeminiJson(
         throw new Error(`Failed to parse JSON from Gemini (${model}): ${jsonErr?.message}\nRaw Text:\n${rawText.slice(0, 300)}`);
       }
     } catch (fetchErr: any) {
-      clearTimeout(timeoutId);
       lastError = fetchErr;
       if (/Authentication Failed \(HTTP (?:401|403)/i.test(fetchErr?.message || '')) {
         break;
       }
-      if (models.indexOf(model) < models.length - 1) {
+      if (idx < models.length - 1) {
         console.warn(`Model ${model} failed (${fetchErr?.name || fetchErr?.message}), attempting next model candidate...`);
         continue;
       }
@@ -650,22 +743,34 @@ export async function parseDocumentsToJSON(
   resolveGeminiKeyCandidates(apiKeyOverride);
   const { multimodalParts, refInjectionBlock } = await prepareMultimodalPayload(files, logs, filterResults, onProgress);
 
-  onProgress?.({
-    stage: 'ai_extracting',
-    message: `Executing Gemini Multimodal Structured Extraction (${mode})...`,
-    processedFiles: files.length,
-    totalFiles: files.length,
-    filterLogs: logs,
-    percent: 35
-  });
+  // Zero-AI fast path for a single completely structured Excel workbook
+  let parsedRawJson: any = null;
+  if (mode === 'SINGLE_INVOICE' && files.length === 1 && filterResults.length === 1) {
+    const det = tryExtractDeterministicSpreadsheetInvoice(filterResults[0]);
+    if (det) {
+      parsedRawJson = det;
+      logs.push(`[Fast-Path] Deterministically extracted complete spreadsheet ${files[0].name} without LLM latency`);
+    }
+  }
 
-  const modeInstruction = mode === 'SINGLE_INVOICE'
-    ? 'Upload Mode is SINGLE_INVOICE. All provided files belong to 1 single shipment. Merge commercial invoice, packing list, and companion sheets into one combined shipment JSON.'
-    : 'Upload Mode is BATCH_UPLOAD. The provided files may contain companion documents for the same shipment (e.g. Commercial Invoice + Packing List) OR multiple distinct commercial invoices. If files share the same invoice number or represent an Invoice + Packing List pair for the same job, MERGE their commercial details and pallet packing tables into that single invoice. If documents contain multiple distinct commercial invoice numbers, extract all distinct invoice numbers and map each pallet to its respective invoice.';
+  if (!parsedRawJson) {
+    onProgress?.({
+      stage: 'ai_extracting',
+      message: `Executing Gemini Multimodal Structured Extraction (${mode})...`,
+      processedFiles: files.length,
+      totalFiles: files.length,
+      filterLogs: logs,
+      percent: 35
+    });
 
-  const userPrompt = `${modeInstruction}${refInjectionBlock}\n\nReturn strict JSON adhering to the ExtractedShipmentJSON schema with all fields populated strictly as stated in the documents. If a field is not found in the documents, return "" for string or 0 for number.`;
+    const modeInstruction = mode === 'SINGLE_INVOICE'
+      ? 'Upload Mode is SINGLE_INVOICE. All provided files belong to 1 single shipment. Merge commercial invoice, packing list, and companion sheets into one combined shipment JSON.'
+      : 'Upload Mode is BATCH_UPLOAD. The provided files may contain companion documents for the same shipment (e.g. Commercial Invoice + Packing List) OR multiple distinct commercial invoices. If files share the same invoice number or represent an Invoice + Packing List pair for the same job, MERGE their commercial details and pallet packing tables into that single invoice. If documents contain multiple distinct commercial invoice numbers, extract all distinct invoice numbers and map each pallet to its respective invoice.';
 
-  const parsedRawJson = await invokeGeminiJsonWithFallback(apiKeyOverride, multimodalParts, userPrompt, logs, 45000);
+    const userPrompt = `${modeInstruction}${refInjectionBlock}\n\nReturn strict JSON adhering to the ExtractedShipmentJSON schema with all fields populated strictly as stated in the documents. If a field is not found in the documents, return "" for string or 0 for number.`;
+
+    parsedRawJson = await invokeGeminiJsonWithFallback(apiKeyOverride, multimodalParts, userPrompt, logs, 45000);
+  }
 
   // Step 3: Normalize and validate JSON against universal truth schema
   const cleanShipment = normalizeExtractedJSON(parsedRawJson, mode, files.map(f => f.name));
@@ -716,6 +821,24 @@ export async function parseDocumentsToJSON(
   };
 }
 
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const runWorker = async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  };
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () => runWorker());
+  await Promise.all(workers);
+  return results;
+}
+
 /**
  * Multi-Invoice Inward Extraction:
  * Extracts EACH distinct commercial invoice into its own isolated ExtractedShipmentJSON object
@@ -731,28 +854,35 @@ export async function parseMultiInvoiceDocuments(
   const warnings: string[] = [];
 
   resolveGeminiKeyCandidates(apiKeyOverride);
-  const { multimodalParts, refInjectionBlock } = await prepareMultimodalPayload(files, logs, filterResults, onProgress);
+  const { multimodalParts, refInjectionBlock, partsByFile, filterByFile } = await prepareMultimodalPayload(
+    files,
+    logs,
+    filterResults,
+    onProgress
+  );
   const detectedSpreadsheetInvoices = scanSpreadsheetInvoices(filterResults);
 
-  const detectedInvoicesBlock = detectedSpreadsheetInvoices.length > 0
-    ? `\n\n[DETERMINISTIC SPREADSHEET INVOICE SCAN]:\nThe following distinct commercial invoice(s) were detected across the uploaded spreadsheet sheets:\n${detectedSpreadsheetInvoices
-        .map(
-          (d) =>
-            `- ${d.invoiceNo}${d.invoiceDate ? ` (Date: ${d.invoiceDate})` : ''} | Invoice Sheet: ${d.hasCommercialInvoice ? 'Found' : 'Not explicitly labeled'} | Packing List Sheet: ${d.hasPackingList ? 'Found' : 'NOT FOUND'} | Source: ${d.sourceFiles.join(', ')}`
-        )
-        .join('\n')}\nMANDATORY COMPLETENESS & ISOLATION RULES:\n- You MUST output one object inside "invoices" for EVERY distinct commercial invoice listed above (including invoices whose Packing List Sheet is NOT FOUND, such as repeated summary-only invoice sheets).\n- Deduplicate identical invoice numbers appearing in multiple workbooks into ONE object in "invoices".\n- If an invoice's Packing List Sheet is NOT FOUND, set "pallets": [] (DO NOT synthesize fake numbered pallets from a summary count and DO NOT borrow pallets or weights from another invoice's packing list), and keep only totals printed on that invoice's own sheet.`
-    : '';
+  // Split complete standalone Excel workbooks for fast parallel / zero-AI extraction;
+  // keep PDFs and paired/incomplete spreadsheets together to preserve companion linking.
+  const canSplitAllSpreadsheets =
+    files.length > 1 &&
+    filterByFile.every((fr) => {
+      if (!fr) return false;
+      const detected = scanSpreadsheetInvoices([fr]);
+      return detected.length >= 1 && detected.every((d) => d.hasCommercialInvoice && d.hasPackingList);
+    });
 
-  onProgress?.({
-    stage: 'ai_extracting',
-    message: `Extracting ${files.length} document(s) into separate invoice records...`,
-    processedFiles: files.length,
-    totalFiles: files.length,
-    filterLogs: logs,
-    percent: 38
-  });
+  const buildMultiInvoicePrompt = (detected: DetectedSpreadsheetInvoice[], refsBlock: string) => {
+    const detectedBlock = detected.length > 0
+      ? `\n\n[DETERMINISTIC SPREADSHEET INVOICE SCAN]:\nThe following distinct commercial invoice(s) were detected across the uploaded spreadsheet sheets:\n${detected
+          .map(
+            (d) =>
+              `- ${d.invoiceNo}${d.invoiceDate ? ` (Date: ${d.invoiceDate})` : ''} | Invoice Sheet: ${d.hasCommercialInvoice ? 'Found' : 'Not explicitly labeled'} | Packing List Sheet: ${d.hasPackingList ? 'Found' : 'NOT FOUND'} | Source: ${d.sourceFiles.join(', ')}`
+          )
+          .join('\n')}\nMANDATORY COMPLETENESS & ISOLATION RULES:\n- You MUST output one object inside "invoices" for EVERY distinct commercial invoice listed above (including invoices whose Packing List Sheet is NOT FOUND, such as repeated summary-only invoice sheets).\n- Deduplicate identical invoice numbers appearing in multiple workbooks into ONE object in "invoices".\n- If an invoice's Packing List Sheet is NOT FOUND, set "pallets": [] (DO NOT synthesize fake numbered pallets from a summary count and DO NOT borrow pallets or weights from another invoice's packing list), and keep only totals printed on that invoice's own sheet.`
+      : '';
 
-  const multiInvoicePrompt = `
+    return `
 MULTI-INVOICE INWARD SEPARATION MODE:
 You are extracting cargo inward documents for warehouse stock-in. The uploaded files may contain:
 - Multiple separate commercial invoices (in separate files OR multiple pages inside one file), OR
@@ -769,27 +899,84 @@ CRITICAL ISOLATION RULES:
    - "totalPallets", "totalBoxes", "grossWeightKg", "netWeightKg": totals for ONLY that invoice.
    - "pallets": array containing ONLY the pallet rows belonging to that invoice, with each pallet's "invoiceNumber" set to that invoice number and "sourceFile" set to the exact filename it came from.
    - If NO individual pallet-by-pallet table / Packing List exists for an invoice, return "pallets": [] for that invoice.
-6. If a field is not present for an invoice, return "" for string or 0 for number.${detectedInvoicesBlock}${refInjectionBlock}
+6. If a field is not present for an invoice, return "" for string or 0 for number.${detectedBlock}${refsBlock}
 
 Return strict JSON matching { "invoices": ExtractedShipmentJSON[] }.
 `;
+  };
 
-  const parsedRaw = await invokeGeminiJsonWithFallback(apiKeyOverride, multimodalParts, multiInvoicePrompt, logs, 60000);
+  let rawList: any[] = [];
 
-  onProgress?.({
-    stage: 'consolidating',
-    message: 'Normalizing and verifying each extracted invoice independently...',
-    processedFiles: files.length,
-    totalFiles: files.length,
-    filterLogs: logs,
-    percent: 90
-  });
+  if (canSplitAllSpreadsheets) {
+    onProgress?.({
+      stage: 'ai_extracting',
+      message: `Extracting ${files.length} workbooks in parallel...`,
+      processedFiles: files.length,
+      totalFiles: files.length,
+      filterLogs: logs,
+      percent: 40
+    });
 
-  const rawList: any[] = Array.isArray(parsedRaw?.invoices)
-    ? parsedRaw.invoices
-    : Array.isArray(parsedRaw)
-    ? parsedRaw
-    : [parsedRaw];
+    const perFileRawLists = await mapWithConcurrency(files, 4, async (file, idx) => {
+      const fr = filterByFile[idx];
+      if (fr) {
+        const det = tryExtractDeterministicSpreadsheetInvoice(fr);
+        if (det) {
+          logs.push(`[Fast-Path] Deterministically extracted complete spreadsheet ${file.name} without LLM latency`);
+          return [det];
+        }
+        const singleDetected = scanSpreadsheetInvoices([fr]);
+        const singleRefs = fr.extractedReferences && fr.extractedReferences.length > 0
+          ? `\n\n[DETERMINISTIC BATCH REFERENCES]:\n${fr.extractedReferences.join(', ')}`
+          : '';
+        const parsed = await invokeGeminiJsonWithFallback(
+          apiKeyOverride,
+          partsByFile[idx],
+          buildMultiInvoicePrompt(singleDetected, singleRefs),
+          logs,
+          45000
+        );
+        return Array.isArray(parsed?.invoices) ? parsed.invoices : Array.isArray(parsed) ? parsed : [parsed];
+      }
+      return [];
+    });
+    rawList = perFileRawLists.flat();
+  } else {
+    let deterministicSingle: any = null;
+    if (files.length === 1 && filterByFile[0]) {
+      deterministicSingle = tryExtractDeterministicSpreadsheetInvoice(filterByFile[0]);
+      if (deterministicSingle) {
+        logs.push(`[Fast-Path] Deterministically extracted complete spreadsheet ${files[0].name} without LLM latency`);
+      }
+    }
+
+    if (deterministicSingle) {
+      rawList = [deterministicSingle];
+    } else {
+      onProgress?.({
+        stage: 'ai_extracting',
+        message: `Extracting ${files.length} document(s) into separate invoice records...`,
+        processedFiles: files.length,
+        totalFiles: files.length,
+        filterLogs: logs,
+        percent: 38
+      });
+
+      const parsedRaw = await invokeGeminiJsonWithFallback(
+        apiKeyOverride,
+        multimodalParts,
+        buildMultiInvoicePrompt(detectedSpreadsheetInvoices, refInjectionBlock),
+        logs,
+        60000
+      );
+
+      rawList = Array.isArray(parsedRaw?.invoices)
+        ? parsedRaw.invoices
+        : Array.isArray(parsedRaw)
+        ? parsedRaw
+        : [parsedRaw];
+    }
+  }
 
   const allFileNames = files.map((f) => f.name);
   const invoicesByKey = new Map<string, ExtractedShipmentJSON>();

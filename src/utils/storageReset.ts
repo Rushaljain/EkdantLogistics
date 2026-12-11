@@ -119,6 +119,7 @@ export async function purgeAllWorkspaceStorage(): Promise<void> {
       const preservedCfsMovementLogs = window.localStorage.getItem('ekdant_cha_cfs_movement_logs_v1');
       const preservedMovementLogs = window.localStorage.getItem('ekdant_cha_movement_logs_v1');
       const preservedDeletedLogs = window.localStorage.getItem('ekdant_cfs_deleted_logs_v1');
+      const preservedTrashBin = window.localStorage.getItem('ekdant_cha_cfs_trash_bin_v1');
       const preservedVaultIndex = window.localStorage.getItem('ekdant_document_vault_index_v1');
       const preservedAuthSession = window.localStorage.getItem('ekdant_auth_session_v1');
       const preservedAuthMeta = window.localStorage.getItem('ekdant_auth_meta_v1');
@@ -154,6 +155,9 @@ export async function purgeAllWorkspaceStorage(): Promise<void> {
       }
       if (preservedDeletedLogs) {
         window.localStorage.setItem('ekdant_cfs_deleted_logs_v1', preservedDeletedLogs);
+      }
+      if (preservedTrashBin) {
+        window.localStorage.setItem('ekdant_cha_cfs_trash_bin_v1', preservedTrashBin);
       }
       if (preservedVaultIndex) {
         window.localStorage.setItem('ekdant_document_vault_index_v1', preservedVaultIndex);

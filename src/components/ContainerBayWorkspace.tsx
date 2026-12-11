@@ -361,13 +361,15 @@ export function ContainerBayWorkspace({
     destinationMode: 'SEPARATE_SPLIT' | 'TOP_UP_MERGE';
     targetContainerId: string;
     targetPalletId: string;
+    errorMessage?: string;
   }>({
     isOpen: false,
     sourcePallet: null,
     unitsToMove: 1,
     destinationMode: 'SEPARATE_SPLIT',
     targetContainerId: activeContainer.id,
-    targetPalletId: ''
+    targetPalletId: '',
+    errorMessage: ''
   });
 
   const handleOpenSplitMove = (pallet: ExtractedPallet) => {
@@ -378,8 +380,17 @@ export function ContainerBayWorkspace({
       unitsToMove: Math.max(1, Math.min(Math.floor((pallet.boxCount || 0) / 2) || 1, Math.max(1, (pallet.boxCount || 1) - 1))),
       destinationMode: 'SEPARATE_SPLIT',
       targetContainerId: activeContainer.id,
-      targetPalletId: otherPallets[0]?.id || otherPallets[0]?.palletNumber || ''
+      targetPalletId: otherPallets[0]?.id || otherPallets[0]?.palletNumber || '',
+      errorMessage: ''
     });
+  };
+
+  const getNextContainerNum = (list: ContainerItem[]): number => {
+    const maxExisting = list.reduce((max, c) => {
+      const m = c.id.match(/(\d+)$/);
+      return Math.max(max, m ? Number(m[1]) : 0);
+    }, list.length);
+    return maxExisting + 1;
   };
 
   const handleExecuteSplitMove = () => {
@@ -389,7 +400,10 @@ export function ContainerBayWorkspace({
     const units = splitMoveState.unitsToMove;
 
     if (units <= 0 || units >= source.boxCount) {
-      alert(`Units to move must be between 1 and ${source.boxCount - 1}.`);
+      setSplitMoveState((prev) => ({
+        ...prev,
+        errorMessage: `Units to move must be between 1 and ${Math.max(1, source.boxCount - 1)}.`
+      }));
       return;
     }
 
@@ -426,7 +440,7 @@ export function ContainerBayWorkspace({
 
       let targetContId = splitMoveState.targetContainerId;
       if (targetContId === '+new') {
-        const nextContNum = containers.length + 1;
+        const nextContNum = getNextContainerNum(containers);
         targetContId = `container-${nextContNum}`;
         const newCont: ContainerItem = {
           id: targetContId,
@@ -487,7 +501,10 @@ export function ContainerBayWorkspace({
       const targetKey = splitMoveState.targetPalletId;
       const target = pallets.find((p) => (p.id || p.palletNumber) === targetKey);
       if (!target) {
-        alert('Please select a valid target pallet to top-up.');
+        setSplitMoveState((prev) => ({
+          ...prev,
+          errorMessage: 'Please select a valid target pallet to top-up.'
+        }));
         return;
       }
 
@@ -761,54 +778,56 @@ export function ContainerBayWorkspace({
     const targetPallet = pallets.find((p) => p.palletNumber === palletNumber);
     const targetGross = targetPallet?.grossWeightKg || 0;
 
-    setPalletAllocationMap((prev) => {
-      const next = { ...prev };
-      if (next[palletNumber] === activeContainer.id) {
+    if (palletAllocationMap[palletNumber] === activeContainer.id) {
+      setPalletAllocationMap((prev) => {
+        const next = { ...prev };
         delete next[palletNumber];
         return next;
-      }
+      });
+      return;
+    }
 
-      // Check active container capacity (Max 34 Pallets / 25,000 kg payload)
-      const currentInActive = pallets.filter((p) => next[p.palletNumber] === activeContainer.id && p.palletNumber !== palletNumber);
-      const activeGross = currentInActive.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
+    const currentInActive = pallets.filter(
+      (p) => palletAllocationMap[p.palletNumber] === activeContainer.id && p.palletNumber !== palletNumber
+    );
+    const activeGross = currentInActive.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
 
-      if (currentInActive.length + 1 <= specs.maxPallets && activeGross + targetGross <= specs.maxPayloadKg) {
-        next[palletNumber] = activeContainer.id;
-        return next;
-      }
+    if (currentInActive.length + 1 <= specs.maxPallets && activeGross + targetGross <= specs.maxPayloadKg) {
+      setPalletAllocationMap((prev) => ({ ...prev, [palletNumber]: activeContainer.id }));
+      return;
+    }
 
-      // Active container is full -> spill into next available container or spawn new 20' GP container
-      let targetContId = '';
-      for (const cont of containers) {
-        if (cont.id === activeContainer.id) continue;
-        const cSpecs = CONTAINER_SPECS[cont.containerType || '20GP'] || GP_SPECS;
-        const inCont = pallets.filter((p) => next[p.palletNumber] === cont.id && p.palletNumber !== palletNumber);
-        const contGross = inCont.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
-        if (inCont.length + 1 <= cSpecs.maxPallets && contGross + targetGross <= cSpecs.maxPayloadKg) {
-          targetContId = cont.id;
-          break;
-        }
+    // Active container is full -> spill into next available container or spawn new 20' GP container
+    let targetContId = '';
+    for (const cont of containers) {
+      if (cont.id === activeContainer.id) continue;
+      const cSpecs = CONTAINER_SPECS[cont.containerType || '20GP'] || GP_SPECS;
+      const inCont = pallets.filter((p) => palletAllocationMap[p.palletNumber] === cont.id && p.palletNumber !== palletNumber);
+      const contGross = inCont.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
+      if (inCont.length + 1 <= cSpecs.maxPallets && contGross + targetGross <= cSpecs.maxPayloadKg) {
+        targetContId = cont.id;
+        break;
       }
+    }
 
-      if (targetContId) {
-        next[palletNumber] = targetContId;
-      } else {
-        const newContNum = containers.length + 1;
-        const newId = `container-${newContNum}`;
-        const newCont: ContainerItem = {
-          id: newId,
-          label: `Container ${newContNum}`,
-          containerNumber: '',
-          sealNumber: '',
-          containerType: '20GP',
-          tareWeightKg: 0,
-          bookingNumber
-        };
-        setContainers((cList) => [...cList, newCont]);
-        next[palletNumber] = newId;
-      }
-      return next;
-    });
+    if (targetContId) {
+      setPalletAllocationMap((prev) => ({ ...prev, [palletNumber]: targetContId }));
+      return;
+    }
+
+    const newContNum = getNextContainerNum(containers);
+    const newId = `container-${newContNum}`;
+    const newCont: ContainerItem = {
+      id: newId,
+      label: `Container ${newContNum}`,
+      containerNumber: '',
+      sealNumber: '',
+      containerType: '20GP',
+      tareWeightKg: 0,
+      bookingNumber
+    };
+    setContainers((cList) => [...cList, newCont]);
+    setPalletAllocationMap((prev) => ({ ...prev, [palletNumber]: newId }));
   };
 
   const handleSelectAllPallets = () => {
@@ -1301,7 +1320,7 @@ export function ContainerBayWorkspace({
   };
 
   const handleSaveContainerForm = () => {
-    const nextIdx = containers.length + 1;
+    const nextIdx = getNextContainerNum(containers);
     const newId = `container-${nextIdx}`;
     const newCont: ContainerItem = {
       id: newId,
@@ -1309,7 +1328,7 @@ export function ContainerBayWorkspace({
       containerNumber: containerForm.containerNumber.trim(),
       sealNumber: containerForm.sealNumber.trim(),
       containerType: '20GP',
-      tareWeightKg: Number(containerForm.tareWeightKg) || 0,
+      tareWeightKg: Math.max(0, Number(containerForm.tareWeightKg) || 0),
       bookingNumber
     };
     setContainers((prev) => [...prev, newCont]);
@@ -1630,6 +1649,7 @@ export function ContainerBayWorkspace({
                         <input
                           type="checkbox"
                           checked={isAllocated}
+                          onClick={(e) => e.stopPropagation()}
                           onChange={() => togglePalletAllocation(p.palletNumber)}
                           className="rounded border-divider bg-input-bg text-brand-primary focus:ring-0 cursor-pointer shrink-0"
                         />
@@ -2298,8 +2318,9 @@ export function ContainerBayWorkspace({
                 </div>
                 <input
                   type="number"
+                  min={0}
                   value={activeContainer.tareWeightKg || ''}
-                  onChange={(e) => updateActiveContainer({ tareWeightKg: Number(e.target.value) || 0 })}
+                  onChange={(e) => updateActiveContainer({ tareWeightKg: Math.max(0, Number(e.target.value) || 0) })}
                   placeholder="e.g. 2200"
                   className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary font-mono focus:outline-none focus:border-brand-primary"
                 />
@@ -2768,8 +2789,9 @@ export function ContainerBayWorkspace({
                   <label className="block text-[11px] font-medium text-content-secondary mb-1">Boxes</label>
                   <input
                     type="number"
+                    min={0}
                     value={palletForm.boxCount || ''}
-                    onChange={(e) => setPalletForm((prev) => ({ ...prev, boxCount: Number(e.target.value) || 0 }))}
+                    onChange={(e) => setPalletForm((prev) => ({ ...prev, boxCount: Math.max(0, Number(e.target.value) || 0) }))}
                     className="w-full bg-input-bg border border-divider rounded-lg px-2.5 py-2 text-content-primary font-mono focus:outline-none focus:border-brand-primary"
                   />
                 </div>
@@ -2778,8 +2800,9 @@ export function ContainerBayWorkspace({
                   <label className="block text-[11px] font-medium text-content-secondary mb-1">Gross (kg)</label>
                   <input
                     type="number"
+                    min={0}
                     value={palletForm.grossWeightKg || ''}
-                    onChange={(e) => setPalletForm((prev) => ({ ...prev, grossWeightKg: Number(e.target.value) || 0 }))}
+                    onChange={(e) => setPalletForm((prev) => ({ ...prev, grossWeightKg: Math.max(0, Number(e.target.value) || 0) }))}
                     className="w-full bg-input-bg border border-divider rounded-lg px-2.5 py-2 text-content-primary font-mono focus:outline-none focus:border-brand-primary"
                   />
                 </div>
@@ -2788,13 +2811,21 @@ export function ContainerBayWorkspace({
                   <label className="block text-[11px] font-medium text-content-secondary mb-1">Net (kg)</label>
                   <input
                     type="number"
+                    min={0}
                     value={palletForm.netWeightKg || ''}
-                    onChange={(e) => setPalletForm((prev) => ({ ...prev, netWeightKg: Number(e.target.value) || 0 }))}
+                    onChange={(e) => setPalletForm((prev) => ({ ...prev, netWeightKg: Math.max(0, Number(e.target.value) || 0) }))}
                     className="w-full bg-input-bg border border-divider rounded-lg px-2.5 py-2 text-content-primary font-mono focus:outline-none focus:border-brand-primary"
                   />
                 </div>
               </div>
             </div>
+
+            {splitMoveState.errorMessage && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center space-x-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{splitMoveState.errorMessage}</span>
+              </div>
+            )}
 
             <div className="flex justify-end space-x-2 pt-2 border-t border-divider">
               <button
@@ -2878,12 +2909,20 @@ export function ContainerBayWorkspace({
                 </label>
                 <input
                   type="number"
+                  min={0}
                   value={containerForm.tareWeightKg || ''}
-                  onChange={(e) => setContainerForm((prev) => ({ ...prev, tareWeightKg: Number(e.target.value) || 0 }))}
+                  onChange={(e) => setContainerForm((prev) => ({ ...prev, tareWeightKg: Math.max(0, Number(e.target.value) || 0) }))}
                   className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary font-mono focus:outline-none focus:border-brand-primary"
                 />
               </div>
             </div>
+
+            {splitMoveState.errorMessage && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center space-x-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{splitMoveState.errorMessage}</span>
+              </div>
+            )}
 
             <div className="flex justify-end space-x-2 pt-2 border-t border-divider">
               <button
@@ -3130,6 +3169,13 @@ export function ContainerBayWorkspace({
                 </div>
               );
             })()}
+
+            {splitMoveState.errorMessage && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center space-x-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{splitMoveState.errorMessage}</span>
+              </div>
+            )}
 
             <div className="flex justify-end space-x-2 pt-2 border-t border-divider">
               <button

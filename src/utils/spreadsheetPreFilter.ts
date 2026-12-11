@@ -459,3 +459,331 @@ export function preFilterWorkbook(buffer: ArrayBuffer, fileName: string): PreFil
     extractedReferences
   };
 }
+
+export interface DeterministicSpreadsheetInvoice {
+  invoiceNumbers: string[];
+  invoiceDates: string[];
+  shipperName: string;
+  shipperAddress: string;
+  shipperIec: string;
+  shipperGstin: string;
+  shipperPan: string;
+  onBehalfOf: string;
+  consigneeName: string;
+  consigneeAddress: string;
+  notifyPartyName: string;
+  notifyPartyAddress: string;
+  portOfLoading: string;
+  portOfDischarge: string;
+  incoterm: string;
+  brandName: string;
+  hsnCode: string;
+  productDescription: string;
+  properShippingName: string;
+  unNumber: string;
+  imoClass: string;
+  shippingMarks: string;
+  shipperReference: string;
+  currency: string;
+  totalInvoiceValue: number;
+  grossWeightKg: number;
+  netWeightKg: number;
+  pallets: Array<{
+    palletNumber: string;
+    modelCode: string;
+    brand: string;
+    invoiceNumber: string;
+    boxCount: number;
+    netWeightKg: number;
+    grossWeightKg: number;
+    sourceFile: string;
+  }>;
+}
+
+/**
+ * Attempts a zero-AI deterministic extraction on clean, single-invoice Excel workbooks
+ * containing both Commercial Invoice header metadata and a complete Pallet Packing List.
+ * Returns null immediately if any required field or weight total is ambiguous so AI handles it.
+ */
+export function tryExtractDeterministicSpreadsheetInvoice(
+  fr: PreFilterResult
+): DeterministicSpreadsheetInvoice | null {
+  const activeSheets = fr.sheets.filter((s) => s.isKept && s.cleanGridText);
+  if (activeSheets.length === 0) return null;
+
+  const parseGridLines = (text: string): Array<Array<{ col: string; val: string; merged: boolean }>> =>
+    text
+      .split('\n')
+      .filter((line) => line.startsWith('Row '))
+      .map((line) => {
+        const cells: Array<{ col: string; val: string; merged: boolean }> = [];
+        const cellRegex = /\[([A-Z]+)(?:\s*\((MERGED_[^)]+)\))?\]:\s*([^|]*?)(?=\s*\|\s*\[|$)/g;
+        let m: RegExpExecArray | null;
+        while ((m = cellRegex.exec(line)) !== null) {
+          cells.push({ col: m[1], val: m[3].trim(), merged: Boolean(m[2]) });
+        }
+        return cells;
+      });
+
+  const allText = activeSheets.map((s) => s.cleanGridText).join('\n');
+
+  // Ensure workbook represents at most 1 distinct commercial invoice
+  const invSet = new Set<string>();
+  const invDates: string[] = [];
+  const invRegex = /\b([A-Z]{2,6}\d{4,}[A-Z0-9]*)\s+(?:DTD|DT|DATED)\s*[:.]?\s*(\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\b/gi;
+  let invM: RegExpExecArray | null;
+  while ((invM = invRegex.exec(allText)) !== null) {
+    const code = invM[1].toUpperCase();
+    const charBefore = invM.index > 0 ? allText[invM.index - 1] : ' ';
+    if (charBefore === '/') continue;
+    invSet.add(code);
+    if (!invDates.includes(invM[2])) invDates.push(invM[2]);
+  }
+  if (invSet.size !== 1) return null;
+  const invoiceNo = Array.from(invSet)[0];
+
+  const invSheet = activeSheets.find((s) => /\b(?:CUSTOM|COMMERCIAL|TAX|EXPORT)\s+INVOICE\b/i.test(s.cleanGridText));
+  const pkgSheet = activeSheets.find(
+    (s) =>
+      /\bPACKING\s+LIST\b/i.test(s.cleanGridText) ||
+      (/\bPALLET\s*NOS?\b/i.test(s.cleanGridText) && /\b(?:NT|NET)\.?\s*(?:WT|WEIGHT)\b/i.test(s.cleanGridText))
+  );
+  if (!invSheet || !pkgSheet) return null;
+
+  const invRows = parseGridLines(invSheet.cleanGridText);
+  let shipperName = '';
+  let shipperAddress = '';
+  let consigneeName = '';
+  let consigneeAddress = '';
+  let notifyPartyName = '';
+  let notifyPartyAddress = '';
+  let portOfLoading = '';
+  let portOfDischarge = '';
+  let incoterm = '';
+  let brandName = '';
+  let hsnCode = '';
+  let productDescription = '';
+  let grossWeightKg = 0;
+  let netWeightKg = 0;
+  let currency = '';
+  let totalInvoiceValue = 0;
+  const descLines: string[] = [];
+
+  const readRightNumeric = (row: Array<{ col: string; val: string; merged: boolean }>, cellIdx: number): number => {
+    const rightCell = row.slice(cellIdx + 1).find((c) => /^[\d,.]+$/.test(c.val));
+    const fallbackCell = rightCell || row.find((c, i) => i !== cellIdx && /^[\d,.]+$/.test(c.val));
+    const parsed = fallbackCell ? parseFloat(fallbackCell.val.replace(/,/g, '')) : 0;
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+
+  for (let r = 0; r < invRows.length; r++) {
+    const row = invRows[r];
+    const nextRow = invRows[r + 1] || [];
+    for (let cIdx = 0; cIdx < row.length; cIdx++) {
+      const cell = row[cIdx];
+      if (/^Exporter\b/i.test(cell.val) && !shipperName) {
+        const s = nextRow.find((c) => c.col === cell.col) || nextRow[0];
+        if (s) {
+          shipperName = s.val;
+          const lines: string[] = [];
+          for (let ar = r + 2; ar < Math.min(r + 8, invRows.length); ar++) {
+            const ac = invRows[ar].find((c) => c.col === s.col);
+            if (!ac || !ac.val || /^(?:Consignee|Buyer|Exporter|IEC|GSTIN|Invoice)/i.test(ac.val)) break;
+            lines.push(ac.val);
+          }
+          shipperAddress = lines.join('\n');
+        }
+      }
+      if (/^Consignee\b/i.test(cell.val) && !consigneeName) {
+        const s = nextRow.find((c) => c.col === cell.col) || nextRow[0];
+        if (s) {
+          consigneeName = s.val;
+          const lines: string[] = [];
+          for (let ar = r + 2; ar < Math.min(r + 8, invRows.length); ar++) {
+            const ac = invRows[ar].find((c) => c.col === s.col);
+            if (!ac || !ac.val || /^(?:Notify\s*Party|Pre-?Carriage|Vessel|Port\s+of)/i.test(ac.val)) break;
+            lines.push(ac.val);
+          }
+          consigneeAddress = lines.join('\n');
+        }
+      }
+      if (/^Notify\s*Party\b/i.test(cell.val) && !notifyPartyName) {
+        const s = nextRow.find((c) => c.col === cell.col) || nextRow[0];
+        if (s) {
+          notifyPartyName = s.val;
+          const lines: string[] = [];
+          for (let ar = r + 2; ar < Math.min(r + 7, invRows.length); ar++) {
+            const ac = invRows[ar].find((c) => c.col === s.col);
+            if (!ac || !ac.val || /^(?:Pre-?Carriage|Vessel|Port\s+of|Country)/i.test(ac.val)) break;
+            lines.push(ac.val);
+          }
+          notifyPartyAddress = lines.join('\n');
+        }
+      }
+      if (/Port of Loading/i.test(cell.val) && !portOfLoading) {
+        const s = nextRow.find((c) => c.col === cell.col);
+        if (s) portOfLoading = s.val;
+      }
+      if (/Port of Discharge/i.test(cell.val) && !portOfDischarge) {
+        const s = nextRow.find((c) => c.col === cell.col);
+        if (s) portOfDischarge = s.val;
+      }
+      if (/Terms\s+of\s+Delivery/i.test(cell.val) && !incoterm) {
+        const s = nextRow.find((c) => c.col === cell.col) || row.find((c) => c.col !== cell.col && /\b(?:CFR|CIF|FOB|EXW|FCA)\b/i.test(c.val));
+        if (s) incoterm = s.val;
+      }
+      if (/GROSS\s+WEIGHT/i.test(cell.val)) {
+        const val = readRightNumeric(row, cIdx);
+        if (val > grossWeightKg) grossWeightKg = val;
+      }
+      if (/NET\s+WEIGHT/i.test(cell.val)) {
+        const val = readRightNumeric(row, cIdx);
+        if (val > netWeightKg) netWeightKg = val;
+      }
+      if (/\bTOTAL\s+(?:CFR|CIF|FOB|EXW|INVOICE)?\s*(?:AMOUNT|VALUE)\b/i.test(cell.val)) {
+        const val = readRightNumeric(row, cIdx);
+        if (val > 0) totalInvoiceValue = val;
+      }
+    }
+  }
+
+  const hsnMatch = allText.match(/\bH\.?S\.?\s*(?:CODE)?\s*(?:NO\.?)?[:.\-\s]*(\d{6,10})\b/i);
+  if (hsnMatch) hsnCode = hsnMatch[1];
+
+  const brandMatch = allText.match(/\bBRAND\s*[:-]\s*([A-Z0-9 &_-]{2,30})/i);
+  if (brandMatch) brandName = brandMatch[1].trim();
+
+  const currMatch = allText.match(/\b(USD|EUR|INR|GBP|SGD)\b/i);
+  if (currMatch) currency = currMatch[1].toUpperCase();
+
+  for (const row of invRows) {
+    const joined = row.map((c) => c.val).join(' ');
+    if (/\b(?:LEAD ACID|STORAGE BATTERIES|BATTERIES,\s*WET)\b/i.test(joined) && !descLines.includes(joined.trim())) {
+      descLines.push(joined.trim());
+    }
+  }
+  productDescription = descLines[0] || '';
+
+  const iecMatch = allText.match(/\bIEC\s*(?:NO\.?|CODE)?\s*[:.\-\s]*([A-Z0-9]{8,15})\b/i);
+  const gstMatch = allText.match(/\bGSTIN\s*(?:NO\.?)?\s*[:.\-\s]*([A-Z0-9]{15})\b/i);
+  const panMatch = allText.match(/\bPAN\s*(?:NO\.?)?\s*[:.\-\s]*([A-Z]{5}\d{4}[A-Z])\b/i);
+  const unMatch = allText.match(/\bUN\s*(?:NO\.?)?\s*[:.\-\s]*(\d{4})\b/i);
+  const imoMatch = allText.match(/\b(?:IMO|IMCO)\s*(?:CLASS)?\s*[:.\-\s]*(\d(?:\.\d)?)\b/i);
+
+  // Extract individual pallet rows deterministically from Packing List sheet
+  const pkgRows = parseGridLines(pkgSheet.cleanGridText);
+  let hdrIdx = -1;
+  let pCol = '';
+  let mCol = '';
+  let qCol = '';
+  let nCol = '';
+  let gCol = '';
+
+  for (let i = 0; i < pkgRows.length; i++) {
+    const map = new Map<string, string>();
+    pkgRows[i].forEach((c) => map.set(c.col, c.val));
+    if (i + 1 < pkgRows.length) {
+      pkgRows[i + 1].forEach((c) => map.set(c.col, `${map.get(c.col) || ''} ${c.val}`.trim()));
+    }
+    let tp = '';
+    let tm = '';
+    let tq = '';
+    let tn = '';
+    let tg = '';
+    map.forEach((lbl, col) => {
+      if (!tp && (/\bpallet\s*(?:no|nos|number|#)\b/i.test(lbl) || /\bplt\.?\s*(?:no|nos|#)\b/i.test(lbl)) && !/qty|wt|weight|kgs/i.test(lbl)) tp = col;
+      else if (!tm && /\b(?:type|model|item|code|sku|description)\b/i.test(lbl)) tm = col;
+      else if (!tq && /\b(?:qty|quantity|pcs|units|boxes)\b/i.test(lbl) && !/wt|weight|kgs|cbm|net|gross/i.test(lbl)) tq = col;
+      else if (!tn && /\b(?:net|nt)\b.*\b(?:wt|weight|kgs?)\b/i.test(lbl)) tn = col;
+      else if (!tg && /\b(?:gross|gr)\b.*\b(?:wt|weight|kgs?)\b/i.test(lbl)) tg = col;
+    });
+    if (tp && tq && tn && tg) {
+      hdrIdx = i;
+      pCol = tp;
+      mCol = tm;
+      qCol = tq;
+      nCol = tn;
+      gCol = tg;
+      break;
+    }
+  }
+
+  if (hdrIdx === -1) return null;
+
+  const pallets: DeterministicSpreadsheetInvoice['pallets'] = [];
+  for (let i = hdrIdx + 1; i < pkgRows.length; i++) {
+    const row = pkgRows[i];
+    const rowText = row.map((c) => c.val).join(' ').toUpperCase();
+    if (/^\s*(?:GRAND\s*)?TOTAL\b/.test(rowText)) break;
+    const pCell = row.find((c) => c.col === pCol);
+    if (!pCell) continue;
+    const pNum = pCell.val.trim().replace(/^#/, '');
+    if (!pNum || /^(?:pallet|plt|sr\.?\s*no|total|sub\s*total)/i.test(pNum) || pNum.length > 24) continue;
+    const qVal = parseNumericCell(row.find((c) => c.col === qCol)?.val || '');
+    const nVal = parseNumericCell(row.find((c) => c.col === nCol)?.val || '');
+    const gVal = parseNumericCell(row.find((c) => c.col === gCol)?.val || '');
+    if (qVal <= 0 || nVal <= 0 || gVal <= 0) return null;
+
+    pallets.push({
+      palletNumber: pNum,
+      modelCode: mCol ? (row.find((c) => c.col === mCol)?.val || '').trim() : '',
+      brand: brandName,
+      invoiceNumber: invoiceNo,
+      boxCount: qVal,
+      netWeightKg: nVal,
+      grossWeightKg: gVal,
+      sourceFile: fr.fileName
+    });
+  }
+
+  // Strictly bail to Gemini unless ALL essential invoice + verified pallet totals match cleanly
+  if (
+    !shipperName ||
+    !consigneeName ||
+    !consigneeAddress ||
+    !productDescription ||
+    !hsnCode ||
+    pallets.length === 0 ||
+    grossWeightKg <= 0 ||
+    netWeightKg <= 0
+  ) {
+    return null;
+  }
+
+  const sumNet = pallets.reduce((s, p) => s + p.netWeightKg, 0);
+  const sumGross = pallets.reduce((s, p) => s + p.grossWeightKg, 0);
+  if (Math.abs(sumNet - netWeightKg) > 1.5 || Math.abs(sumGross - grossWeightKg) > 1.5) {
+    return null;
+  }
+
+  return {
+    invoiceNumbers: [invoiceNo],
+    invoiceDates: invDates,
+    shipperName,
+    shipperAddress,
+    shipperIec: iecMatch ? iecMatch[1].toUpperCase() : '',
+    shipperGstin: gstMatch ? gstMatch[1].toUpperCase() : '',
+    shipperPan: panMatch ? panMatch[1].toUpperCase() : '',
+    onBehalfOf: '',
+    consigneeName,
+    consigneeAddress,
+    notifyPartyName,
+    notifyPartyAddress,
+    portOfLoading,
+    portOfDischarge,
+    incoterm,
+    brandName,
+    hsnCode,
+    productDescription,
+    properShippingName: /\bBATTERIES,\s*WET/i.test(productDescription) ? 'BATTERIES, WET, FILLED WITH ACID' : '',
+    unNumber: unMatch ? unMatch[1] : '',
+    imoClass: imoMatch ? imoMatch[1] : '',
+    shippingMarks: '',
+    shipperReference: (fr.extractedReferences || []).join(', '),
+    currency,
+    totalInvoiceValue,
+    grossWeightKg,
+    netWeightKg,
+    pallets
+  };
+}

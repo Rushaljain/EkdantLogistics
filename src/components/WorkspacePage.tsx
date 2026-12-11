@@ -135,12 +135,40 @@ export function WorkspacePage({
 
   // Synchronize handler for container bay
   const containerSyncRef = useRef<(() => void) | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const [highlightMissingSpecs, setHighlightMissingSpecs] = useState(false);
 
-  const handleCopyJson = () => {
-    navigator.clipboard.writeText(JSON.stringify(shipmentJson, null, 2));
-    setCopiedJson(true);
-    setTimeout(() => setCopiedJson(false), 2000);
+  const showWorkspaceToast = (text: string, tone: 'success' | 'warning', durationMs = 4500) => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setDispatchToast({ text, tone });
+    toastTimerRef.current = window.setTimeout(() => {
+      setDispatchToast(null);
+      toastTimerRef.current = null;
+    }, durationMs);
+  };
+
+  const handleCopyJson = async () => {
+    const jsonText = JSON.stringify(shipmentJson, null, 2);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(jsonText);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = jsonText;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedJson(true);
+      setTimeout(() => setCopiedJson(false), 2000);
+    } catch {
+      showWorkspaceToast('Clipboard access unavailable in this browser context.', 'warning', 3500);
+    }
   };
 
   const calculatedVgm = (shipmentJson.grossWeightKg || 0) + (shipmentJson.tareWeightKg || 0);
@@ -156,13 +184,13 @@ export function WorkspacePage({
   const notifyMissingContainerSpecs = (missingSummary?: string) => {
     setHighlightMissingSpecs(true);
     setActiveTab('container_bay');
-    setDispatchToast({
-      text: missingSummary
+    showWorkspaceToast(
+      missingSummary
         ? `Please fill out container dispatch details in Container Plan (${missingSummary}).`
         : 'Please fill out container dispatch details in Container Plan.',
-      tone: 'warning'
-    });
-    setTimeout(() => setDispatchToast(null), 5500);
+      'warning',
+      5500
+    );
   };
 
   const archiveWorkspaceDoc = (docType: FormatDocumentType, targetShipment: ExtractedShipmentJSON = shipmentJson) => {
@@ -288,11 +316,11 @@ export function WorkspacePage({
       }
 
       const fileCount = (includeBl ? 1 : 0) + Math.max(1, containers.length);
-      setDispatchToast({
-        text: `Downloaded ${fileCount} individual document file${fileCount > 1 ? 's' : ''}.`,
-        tone: 'success'
-      });
-      setTimeout(() => setDispatchToast(null), 4000);
+      showWorkspaceToast(
+        `Downloaded ${fileCount} individual document file${fileCount > 1 ? 's' : ''}.`,
+        'success',
+        4000
+      );
     } finally {
       setIsBatchDownloading(false);
     }
@@ -322,11 +350,7 @@ export function WorkspacePage({
       const guard = await verifyPalletsAvailableForDispatch(shipmentJson);
       if (!guard.ok) {
         setDispatchConflictError(guard.conflictMessage);
-        setDispatchToast({
-          text: guard.conflictMessage,
-          tone: 'warning'
-        });
-        setTimeout(() => setDispatchToast(null), 6500);
+        showWorkspaceToast(guard.conflictMessage, 'warning', 6500);
         return;
       }
 
@@ -360,11 +384,11 @@ export function WorkspacePage({
       archiveWorkspaceDoc('BL', updated);
 
       const totalUnits = shipmentJson.totalBoxes || 0;
-      setDispatchToast({
-        text: `Dispatched (${combinedContainerNo}) — ${totalUnits} units (${stuffedCount} pallets) deducted from inventory.`,
-        tone: 'success'
-      });
-      setTimeout(() => setDispatchToast(null), 4500);
+      showWorkspaceToast(
+        `Dispatched (${combinedContainerNo}) — ${totalUnits} units (${stuffedCount} pallets) deducted from inventory.`,
+        'success',
+        4500
+      );
     } finally {
       setIsVerifyingDispatch(false);
     }
