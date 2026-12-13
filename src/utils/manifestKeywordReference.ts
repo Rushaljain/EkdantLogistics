@@ -489,76 +489,32 @@ export function autoAllocate20GPContainers(
     ];
   }
 
-  const result: ContainerAllocation[] = [];
-  let currentContIndex = 0;
-  let currentPalletIndices: number[] = [];
-  let currentPayloadGrossKg = 0;
+  const resolveInvoiceGroupKey = (p: ExtractedPallet): string => {
+    const directInv = (p.invoiceNumber || '').trim().toUpperCase();
+    if (directInv) return directInv;
+    const sf = (p.sourceFile || '').trim().toUpperCase();
+    return sf || '__DEFAULT_GROUP__';
+  };
 
-  for (let i = 0; i < pallets.length; i++) {
-    const p = pallets[i];
-    const palletGross = p.grossWeightKg || 0;
-
-    // Check if adding this pallet exceeds maxPallets OR maxPayloadKg
-    const wouldExceedCount = currentPalletIndices.length + 1 > maxPallets;
-    const wouldExceedWeight = currentPayloadGrossKg + palletGross > maxPayloadKg;
-
-    if (currentPalletIndices.length > 0 && (wouldExceedCount || wouldExceedWeight)) {
-      // Close current container
-      const existing = existingContainers?.[currentContIndex];
-      const cPallets = currentPalletIndices.map((idx) => pallets[idx]).filter(Boolean);
-      const gross = cPallets.reduce((s, cp) => s + (cp.grossWeightKg || 0), 0);
-      const net = cPallets.reduce((s, cp) => s + (cp.netWeightKg || 0), 0);
-      const boxes = cPallets.reduce((s, cp) => s + (cp.boxCount || 0), 0);
-
-      result.push({
-        id: `container-${currentContIndex + 1}`,
-        label: `Container ${currentContIndex + 1}`,
-        containerNumber: existing?.containerNumber || rawConts[currentContIndex] || '',
-        sealNumber: existing?.sealNumber || rawSeals[currentContIndex] || '',
-        containerType: '20GP',
-        tareWeightKg: existing?.tareWeightKg || defaultTareKg,
-        bookingNumber: existing?.bookingNumber,
-        palletIndices: currentPalletIndices,
-        maxPayloadKg,
-        maxPallets,
-        pallets: cPallets as any,
-        assignedPalletIds: cPallets.map((cp) => cp.palletNumber),
-        totalGrossWeightKg: gross,
-        totalNetWeightKg: net,
-        totalPackages: boxes,
-        totalPallets: cPallets.length,
-        isOverweight: gross > maxPayloadKg,
-        isOverCapacity: cPallets.length > maxPallets,
-        hasDangerousGoods: false
-      });
-
-      // Start next container
-      currentContIndex++;
-      currentPalletIndices = [i];
-      currentPayloadGrossKg = palletGross;
-    } else {
-      currentPalletIndices.push(i);
-      currentPayloadGrossKg += palletGross;
-    }
-  }
-
-  // Push final container
-  if (currentPalletIndices.length > 0 || result.length === 0) {
-    const existing = existingContainers?.[currentContIndex];
-    const cPallets = currentPalletIndices.map((idx) => pallets[idx]).filter(Boolean);
-    const gross = cPallets.reduce((s, cp) => s + (cp.grossWeightKg || 0), 0);
-    const net = cPallets.reduce((s, cp) => s + (cp.netWeightKg || 0), 0);
+  const buildContainerAlloc = (
+    cIdx: number,
+    indices: number[],
+    existing?: ContainerAllocation
+  ): ContainerAllocation => {
+    const cPallets = indices.map((idx) => pallets[idx]).filter(Boolean);
+    const gross = Number(cPallets.reduce((s, cp) => s + (cp.grossWeightKg || 0), 0).toFixed(3));
+    const net = Number(cPallets.reduce((s, cp) => s + (cp.netWeightKg || 0), 0).toFixed(3));
     const boxes = cPallets.reduce((s, cp) => s + (cp.boxCount || 0), 0);
 
-    result.push({
-      id: `container-${currentContIndex + 1}`,
-      label: `Container ${currentContIndex + 1}`,
-      containerNumber: existing?.containerNumber || rawConts[currentContIndex] || '',
-      sealNumber: existing?.sealNumber || rawSeals[currentContIndex] || '',
+    return {
+      id: existing?.id || `container-${cIdx + 1}`,
+      label: existing?.label || `Container ${cIdx + 1}`,
+      containerNumber: existing?.containerNumber || rawConts[cIdx] || '',
+      sealNumber: existing?.sealNumber || rawSeals[cIdx] || '',
       containerType: '20GP',
       tareWeightKg: existing?.tareWeightKg || defaultTareKg,
       bookingNumber: existing?.bookingNumber,
-      palletIndices: currentPalletIndices,
+      palletIndices: indices,
       maxPayloadKg,
       maxPallets,
       pallets: cPallets as any,
@@ -570,10 +526,85 @@ export function autoAllocate20GPContainers(
       isOverweight: gross > maxPayloadKg,
       isOverCapacity: cPallets.length > maxPallets,
       hasDangerousGoods: false
-    });
+    };
+  };
+
+  // Group pallet indices by invoiceNumber so all pallets of the same invoice stay in one container whenever <= 25,000 kg & <= 34 pallets
+  const invoiceGroups: Array<{ key: string; indices: number[]; totalGross: number }> = [];
+  const groupIdxByKey = new Map<string, number>();
+
+  for (let i = 0; i < pallets.length; i++) {
+    const key = resolveInvoiceGroupKey(pallets[i]);
+    let gIdx = groupIdxByKey.get(key);
+    if (gIdx === undefined) {
+      gIdx = invoiceGroups.length;
+      groupIdxByKey.set(key, gIdx);
+      invoiceGroups.push({ key, indices: [], totalGross: 0 });
+    }
+    invoiceGroups[gIdx].indices.push(i);
+    invoiceGroups[gIdx].totalGross += pallets[i].grossWeightKg || 0;
   }
 
-  return result;
+  const bins: Array<{ indices: number[]; grossKg: number }> = [];
+
+  for (const grp of invoiceGroups) {
+    const grpFitsSingleContainer = grp.indices.length <= maxPallets && grp.totalGross <= maxPayloadKg;
+
+    if (grpFitsSingleContainer) {
+      // Try placing the entire invoice intact into the first existing container with enough capacity
+      const existingBin = bins.find(
+        (b) => b.indices.length + grp.indices.length <= maxPallets && b.grossKg + grp.totalGross <= maxPayloadKg
+      );
+      if (existingBin) {
+        existingBin.indices.push(...grp.indices);
+        existingBin.grossKg += grp.totalGross;
+      } else {
+        // Spawn a dedicated new container so all pallets of this invoice stay together
+        bins.push({
+          indices: [...grp.indices],
+          grossKg: grp.totalGross
+        });
+      }
+      continue;
+    }
+
+    // Invoice itself exceeds 34 pallets or 25,000 kg -> start a fresh container (or reuse one if empty) and pack pallet-by-pallet strictly within caps
+    let activeBin = bins.find((b) => b.indices.length === 0);
+    if (!activeBin) {
+      activeBin = { indices: [], grossKg: 0 };
+      bins.push(activeBin);
+    }
+
+    for (const pIdx of grp.indices) {
+      const pGross = pallets[pIdx].grossWeightKg || 0;
+      const fitsActive =
+        activeBin.indices.length === 0 ||
+        (activeBin.indices.length + 1 <= maxPallets && activeBin.grossKg + pGross <= maxPayloadKg);
+
+      if (!fitsActive) {
+        // Check if another already-open bin can absorb this pallet cleanly before opening another container
+        const fallbackBin = bins.find(
+          (b) => b.indices.length + 1 <= maxPallets && b.grossKg + pGross <= maxPayloadKg
+        );
+        if (fallbackBin) {
+          fallbackBin.indices.push(pIdx);
+          fallbackBin.grossKg += pGross;
+          continue;
+        }
+        activeBin = { indices: [], grossKg: 0 };
+        bins.push(activeBin);
+      }
+
+      activeBin.indices.push(pIdx);
+      activeBin.grossKg += pGross;
+    }
+  }
+
+  if (bins.length === 0) {
+    return [buildContainerAlloc(0, [], existingContainers?.[0])];
+  }
+
+  return bins.map((b, cIdx) => buildContainerAlloc(cIdx, b.indices, existingContainers?.[cIdx]));
 }
 
 /**

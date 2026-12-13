@@ -417,8 +417,11 @@ export async function saveDocumentToVault(params: SaveVaultDocParams): Promise<V
       if (rec.slot !== params.slot) return true;
       if (scope === 'INVOICE') {
         const recKey = cleanCode(rec.invoiceNo);
-        const matches = Boolean(cleanPrimaryInv && recKey === cleanPrimaryInv);
-        if (matches) {
+        const recCont = cleanCode(rec.containerNo);
+        const sameInvoice = Boolean(cleanPrimaryInv && recKey === cleanPrimaryInv);
+        const sameBlContainer =
+          params.slot === 'BILL_OF_LADING' && Boolean(cleanContainer && recCont && recCont === cleanContainer);
+        if (sameInvoice || sameBlContainer) {
           candidateDeleteRecords.push(rec);
           return false;
         }
@@ -1311,7 +1314,8 @@ export function archiveGeneratedManifestToVault(
     containerNumber?: string;
     consigneeName?: string;
   },
-  html: string
+  html: string,
+  appendContainerToFileName = false
 ): void {
   const invList = (targetShipment.invoiceNumbers || [])
     .map((n) => String(n || '').trim())
@@ -1321,6 +1325,10 @@ export function archiveGeneratedManifestToVault(
   const blob = new Blob([html], { type: 'text/html' });
   const cleanCont = (targetShipment.containerNumber || '').trim();
   const safeInv = primaryInv.replace(/[^a-zA-Z0-9-_]/g, '_');
+  const safeContSuffix =
+    appendContainerToFileName && docType === 'DG' && cleanCont && cleanCont !== '---'
+      ? `_${cleanCont.replace(/[^a-zA-Z0-9-_]/g, '_')}`
+      : '';
   void saveDocumentToVault({
     slot: docType === 'DG' ? 'DG_DECLARATION' : 'BILL_OF_LADING',
     invoiceNo: primaryInv,
@@ -1328,7 +1336,7 @@ export function archiveGeneratedManifestToVault(
     containerNo: cleanCont && cleanCont !== '---' ? cleanCont : undefined,
     customer: targetShipment.consigneeName,
     fileOrBlob: blob,
-    fileName: `${docType}_Manifest_${safeInv}.html`,
+    fileName: `${docType}_Manifest_${safeInv}${safeContSuffix}.html`,
     mimeType: 'text/html',
     source: 'GENERATED',
     suppressActivityLog: true

@@ -53,6 +53,7 @@ import {
 import { normalizeShippingMarksWithPalletRanges, resolveShipmentBrandsLabel } from '../utils/manifestKeywordReference.ts';
 import { generateManifestHtml } from '../utils/documentExporter.ts';
 import { archiveGeneratedManifestToVault } from '../utils/documentVault.ts';
+import { saveDispatchedContainersFromShipment } from '../utils/dispatchedContainersStore.ts';
 import { InventoryStockSelector } from './InventoryStockSelector.tsx';
 
 export type WorkspaceTab = 'dg_manifest' | 'bl_manifest' | 'container_bay' | 'extracted_data' | 'export_center';
@@ -164,6 +165,12 @@ export function WorkspacePage({
 
   // Synchronize handler for container bay
   const containerSyncRef = useRef<(() => void) | null>(null);
+  const handleSwitchWorkspaceTab = (nextTab: WorkspaceTab) => {
+    if (activeTab === 'container_bay' && nextTab !== 'container_bay') {
+      containerSyncRef.current?.();
+    }
+    setActiveTab(nextTab);
+  };
   const toastTimerRef = useRef<number | null>(null);
   const [highlightMissingSpecs, setHighlightMissingSpecs] = useState(false);
 
@@ -237,7 +244,7 @@ export function WorkspacePage({
         ? buildMappedManifest(targetShipment, format, buildSafeContainerOverrides(rawOverrides || {}, isMulti))
         : (docType === 'DG' ? mappedDgFields : mappedBlFields);
       const html = generateManifestHtml(targetShipment, format, fields);
-      archiveGeneratedManifestToVault(docType, targetShipment, html);
+      archiveGeneratedManifestToVault(docType, targetShipment, html, docType === 'DG' && isMulti);
     } catch (err) {
       console.warn('[WorkspacePage] Failed to archive doc to Vault:', err);
     }
@@ -248,7 +255,7 @@ export function WorkspacePage({
     if (shipmentJson.sourceLedgerIds && shipmentJson.sourceLedgerIds.length > 0) {
       markLedgerDocumentCreated(shipmentJson.sourceLedgerIds, docType);
     }
-    archiveWorkspaceDoc(docType, shipmentJson);
+    archiveWorkspaceDoc(docType, docType === 'DG' ? activeFilteredDgShipment : shipmentJson);
     onPrintPdf(docType);
   };
 
@@ -264,7 +271,7 @@ export function WorkspacePage({
     if (shipmentJson.sourceLedgerIds && shipmentJson.sourceLedgerIds.length > 0) {
       markLedgerDocumentCreated(shipmentJson.sourceLedgerIds, docType);
     }
-    archiveWorkspaceDoc(docType, shipmentJson);
+    archiveWorkspaceDoc(docType, docType === 'DG' ? activeFilteredDgShipment : shipmentJson);
     onDownloadHtml(docType);
   };
 
@@ -273,7 +280,13 @@ export function WorkspacePage({
       markLedgerDocumentCreated(shipmentJson.sourceLedgerIds, 'DG');
       markLedgerDocumentCreated(shipmentJson.sourceLedgerIds, 'BL');
     }
-    archiveWorkspaceDoc('DG', shipmentJson);
+    if (shipmentJson.containers && shipmentJson.containers.length > 1) {
+      shipmentJson.containers.forEach((c) => {
+        archiveWorkspaceDoc('DG', buildContainerScopedShipment(shipmentJson, c.id));
+      });
+    } else {
+      archiveWorkspaceDoc('DG', shipmentJson);
+    }
     archiveWorkspaceDoc('BL', shipmentJson);
     onDownloadZip();
   };
@@ -401,6 +414,7 @@ export function WorkspacePage({
         dispatchedAt: new Date().toISOString()
       };
       syncStage2FieldsToLedger(dispatchedDocPayload);
+      saveDispatchedContainersFromShipment(dispatchedDocPayload);
 
       if (dispatchedDocPayload.containers && dispatchedDocPayload.containers.length > 1) {
         dispatchedDocPayload.containers.forEach((c) => {
@@ -750,14 +764,19 @@ export function WorkspacePage({
 
         {/* Right: Header Utilities */}
         <div className="flex items-center space-x-2 shrink-0">
-          {/* Save Work Button (Saves BL, DG, layouts, and truth JSON for files repository) */}
+          {/* Save Work Button (Saves BL, per-container DGs, layouts, and truth JSON for files repository) */}
           {onSaveWork && (
             <button
               type="button"
-              onClick={onSaveWork}
+              onClick={() => {
+                if (activeTab === 'container_bay') {
+                  containerSyncRef.current?.();
+                }
+                onSaveWork();
+              }}
               data-testid="workspace-save-btn"
               className="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-secondary text-content-primary text-xs font-semibold border border-divider transition-all flex items-center space-x-1.5 cursor-pointer shadow-xs hover:border-brand-primary/50"
-              title="Save DG & BL to Docs Vault and store draft in Files repository"
+              title="Save per-container DGs & BL to Docs Vault and store draft in Files repository"
             >
               <Save className="w-3.5 h-3.5 text-brand-primary" />
               <span>Save</span>
@@ -1273,7 +1292,7 @@ export function WorkspacePage({
             <div className="flex flex-col items-center space-y-1.5">
               <button
                 type="button"
-                onClick={() => setActiveTab('dg_manifest')}
+                onClick={() => handleSwitchWorkspaceTab('dg_manifest')}
                 title={`DG Manifest (${dgStats.populated}/${dgStats.total})`}
                 aria-label="Switch to DG Manifest"
                 className={`w-10 h-10 rounded-xl flex flex-col items-center justify-center text-[9px] font-bold transition-all cursor-pointer ${
@@ -1288,7 +1307,7 @@ export function WorkspacePage({
 
               <button
                 type="button"
-                onClick={() => setActiveTab('bl_manifest')}
+                onClick={() => handleSwitchWorkspaceTab('bl_manifest')}
                 title={`Bill of Lading (${blStats.populated}/${blStats.total})`}
                 aria-label="Switch to Bill of Lading"
                 className={`w-10 h-10 rounded-xl flex flex-col items-center justify-center text-[9px] font-bold transition-all cursor-pointer ${
@@ -1303,7 +1322,7 @@ export function WorkspacePage({
 
               <button
                 type="button"
-                onClick={() => setActiveTab('container_bay')}
+                onClick={() => handleSwitchWorkspaceTab('container_bay')}
                 title={`Container Placement (${shipmentJson.pallets.length} pallets)`}
                 aria-label="Switch to Container Placement"
                 className={`w-10 h-10 rounded-xl flex flex-col items-center justify-center text-[9px] font-bold transition-all cursor-pointer ${
@@ -1315,6 +1334,30 @@ export function WorkspacePage({
                 <Boxes className="w-3.5 h-3.5 mb-0.5" />
                 <span>Plan</span>
               </button>
+
+              {/* Compact Multi-Container DG Scope Switcher When Collapsed */}
+              {activeTab === 'dg_manifest' && shipmentJson.containers && shipmentJson.containers.length > 1 && (
+                <div className="flex flex-col items-center space-y-1 pt-1 border-t border-divider/60 w-full">
+                  {shipmentJson.containers.map((c, idx) => {
+                    const isSelected = activeScopedContainerId === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setSelectedContainerScope(c.id)}
+                        title={`${c.label || `Container ${idx + 1}`}${c.containerNumber ? ` (${c.containerNumber})` : ''} — ${c.palletIndices?.length || 0} pallets`}
+                        className={`w-10 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                          isSelected
+                            ? 'bg-emerald-600 text-white shadow-2xs'
+                            : 'bg-surface-secondary text-content-secondary hover:text-content-primary border border-divider/60'
+                        }`}
+                      >
+                        C{idx + 1}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="w-8 h-px bg-divider" />
@@ -1399,7 +1442,7 @@ export function WorkspacePage({
                 <select
                   aria-label="Select workspace view"
                   value={activeTab}
-                  onChange={(e) => setActiveTab(e.target.value as WorkspaceTab)}
+                  onChange={(e) => handleSwitchWorkspaceTab(e.target.value as WorkspaceTab)}
                   className="w-full bg-surface-secondary hover:bg-surface border border-divider focus:border-brand-primary text-content-primary rounded-xl text-xs font-semibold pl-9 pr-8 py-2 appearance-none cursor-pointer shadow-xs transition-colors"
                 >
                   <option value="dg_manifest">

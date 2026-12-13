@@ -3,6 +3,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import type { ExtractedShipmentJSON, ExtractedPallet } from '../types/index.ts';
 import { EditableDocCell } from './EditableDocCell.tsx';
 import { cleanTechnicalName } from '../utils/dgTemplates.ts';
+import { formatPairedShippingBillsForDoc } from '../utils/containerPlanHelpers.ts';
 import {
   normalizeShippingMarksWithPalletRanges,
   resolveShipmentBrandsLabel
@@ -33,7 +34,14 @@ const buildStandardBlCargoDescription = (s: ExtractedShipmentJSON): string => {
   if (hs) {
     sections.push(`H.S. CODE NO. ${hs}`);
   }
-  if (s.shippingBillNumbers) {
+  const formattedSb = formatPairedShippingBillsForDoc(
+    s.shippingBillNumbers,
+    s.shippingBillDate,
+    s.shippingBillEntries
+  );
+  if (formattedSb) {
+    sections.push(`SB.NO. ${formattedSb}`);
+  } else if (s.shippingBillNumbers) {
     const sbFormatted = s.shippingBillNumbers
       .split('\n')
       .map((line) => line.trim())

@@ -138,6 +138,7 @@ export interface ExtractedShipmentJSON {
   bookingNumber: string;
   shippingBillNumbers: string;
   shippingBillDate?: string;
+  shippingBillEntries?: Array<{ number: string; date: string }>;
   stuffingDate?: string;
   portGateInDate?: string;
   dispatchVehicleNo?: string;

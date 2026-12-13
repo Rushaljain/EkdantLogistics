@@ -13,6 +13,7 @@ import {
   sanitizeDgCargoOverride,
   resolveShipmentBrandsLabel
 } from './manifestKeywordReference.ts';
+import { formatPairedShippingBillsForDoc } from './containerPlanHelpers.ts';
 import {
   type DgTemplateId,
   DG_TEMPLATE_DEFINITIONS,
@@ -746,8 +747,9 @@ function buildStandardBlCargoDescription(s: ExtractedShipmentJSON): string {
   if (hs) {
     sections.push(`H.S. CODE NO. ${hs}`);
   }
-  if (s.shippingBillNumbers) {
-    const sbFormatted = s.shippingBillNumbers
+  const sbPaired = formatPairedShippingBillsForDoc(s.shippingBillNumbers, s.shippingBillDate, s.shippingBillEntries);
+  if (sbPaired) {
+    const sbFormatted = sbPaired
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean)

@@ -3,6 +3,7 @@
 
 import type { ExtractedShipmentJSON, FormatSchemaJSON, MappedManifestField } from '../types/index.ts';
 import { cleanTechnicalName } from './dgTemplates.ts';
+import { formatPairedShippingBillsForDoc } from './containerPlanHelpers.ts';
 import {
   resolveFieldValueByKeywords,
   buildCombinedDgCargoBlock,
@@ -403,11 +404,15 @@ export function buildMappedManifest(
           descLines.push(`H.S. CODE NO. ${hsnClean}`);
         }
       }
-      if (shipment.shippingBillNumbers && shipment.shippingBillNumbers.trim()) {
-        const sbClean = shipment.shippingBillNumbers.trim();
+      const sbPaired = formatPairedShippingBillsForDoc(
+        shipment.shippingBillNumbers,
+        shipment.shippingBillDate,
+        shipment.shippingBillEntries
+      );
+      if (sbPaired) {
         const hasSbMention = /shipping\s*bill/i.test(existingText);
-        if (!hasSbMention && !existingText.toLowerCase().includes(sbClean.toLowerCase())) {
-          descLines.push(`SHIPPING BILL NO(S): ${sbClean}`);
+        if (!hasSbMention && !existingText.toLowerCase().includes(sbPaired.toLowerCase())) {
+          descLines.push(`SHIPPING BILL NO(S): ${sbPaired}`);
         }
       }
       if (shipment.isDangerousGoods || shipment.unNumber) {

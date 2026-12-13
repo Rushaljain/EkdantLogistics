@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { AccountMenuButton } from './AccountMenuButton.tsx';
 import { BrandLogo } from './BrandLogo.tsx';
+import { DispatchedContainersView } from './DispatchedContainersView.tsx';
 import {
   CONTAINER_SPECS,
   type CFSLedgerEntry,
@@ -161,12 +162,13 @@ function getEntryShortfallStats(entry: CFSLedgerEntry, targetMonth?: string) {
   };
 }
 
-// 4 Operator Sections:
+// 5 Operator Sections:
 // 1. inventory (Strictly available floor stock)
 // 2. status_logs (Consolidated Status Logs with Expandable Chronological Timeline & Reconciliation)
 // 3. stock_ledgers (Shortfall & Shortfill Lifecycle & Part tracking)
 // 4. reports (Monthly Live Reports & 25-Col Master Export)
-export type HubSection = 'inventory' | 'status_logs' | 'stock_ledgers' | 'reports';
+// 5. dispatched (Dispatched Containers & Post-Dispatch SB / DG / BL Regeneration)
+export type HubSection = 'inventory' | 'dispatched' | 'status_logs' | 'stock_ledgers' | 'reports';
 
 interface PersistedWarehouseUiState {
   activeSection?: HubSection;
@@ -1610,9 +1612,14 @@ export function WarehouseInventoryHub({
               </div>
             </div>
 
-            {/* Column 3: Dispatched */}
-            <div className="flex-1 pt-4 lg:pt-0 lg:px-5 flex flex-col justify-between">
-              <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-content-primary tracking-tight mb-2.5">
+            {/* Column 3: Dispatched (Interactive Drilldown) */}
+            <div
+              onClick={() => setActiveSection('dispatched')}
+              data-testid="kpi-dispatched-card"
+              className="flex-1 pt-4 lg:pt-0 lg:px-5 flex flex-col justify-between cursor-pointer group select-none"
+              title="Click to inspect Dispatched Containers, edit Shipping Bill numbers/dates & regenerate DG/BL"
+            >
+              <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-content-primary tracking-tight mb-2.5 group-hover:text-emerald-600 transition-colors">
                 Dispatched
               </h3>
               <div className="flex items-center divide-x divide-slate-200 dark:divide-divider pt-0.5">
@@ -1791,6 +1798,7 @@ export function WarehouseInventoryHub({
                   <option value="status_logs">2. Status Logs ({filteredStatusLogInvoices.length})</option>
                   <option value="stock_ledgers">3. Stock Ledgers ({allShortfallIncidents.length})</option>
                   <option value="reports">4. Monthly Live ({filteredEntries.length})</option>
+                  <option value="dispatched">5. Dispatched Containers ({kpis.dispatchedContainersCount})</option>
                 </select>
                 <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
@@ -3292,6 +3300,23 @@ export function WarehouseInventoryHub({
               </div>
             </div>
           </div>
+        )}
+
+        {/* =====================================================================
+            SECTION 5: DISPATCHED CONTAINERS & POST-DISPATCH SB REGENERATION
+            ===================================================================== */}
+        {activeSection === 'dispatched' && (
+          <DispatchedContainersView
+            searchQuery={searchQuery}
+            customerFilter={customerFilter}
+            onEntriesUpdated={() => setEntries(getCFSLedgerEntries())}
+            onOpenDocs={() => onOpenDocs?.()}
+            onLoadIntoWorkspace={(ship) => {
+              onLoadShipmentIntoWorkspace(ship);
+              onNavigateToWorkspace();
+            }}
+            onShowToast={showToast}
+          />
         )}
 
         {/* =====================================================================

@@ -35,6 +35,7 @@ import {
 import { detectRecommendedDgTemplate } from './utils/dgTemplates.ts';
 import {
   buildMappedManifest,
+  buildContainerScopedShipment,
   buildSafeContainerOverrides,
   updateShipmentFromManifestField,
   getManifestStats
@@ -540,11 +541,29 @@ export function App(): React.JSX.Element {
       blCustomOverrides
     );
     try {
-      archiveGeneratedManifestToVault(
-        'DG',
-        shipmentJson,
-        generateManifestHtml(shipmentJson, activeDgFormat, mappedDgFields)
-      );
+      const containers = shipmentJson.containers || [];
+      if (containers.length > 1) {
+        containers.forEach((c) => {
+          const scoped = buildContainerScopedShipment(shipmentJson, c.id);
+          const scopedFields = buildMappedManifest(
+            scoped,
+            activeDgFormat,
+            buildSafeContainerOverrides(dgCustomOverrides || {}, true)
+          );
+          archiveGeneratedManifestToVault(
+            'DG',
+            scoped,
+            generateManifestHtml(scoped, activeDgFormat, scopedFields),
+            true
+          );
+        });
+      } else {
+        archiveGeneratedManifestToVault(
+          'DG',
+          shipmentJson,
+          generateManifestHtml(shipmentJson, activeDgFormat, mappedDgFields)
+        );
+      }
       archiveGeneratedManifestToVault(
         'BL',
         shipmentJson,

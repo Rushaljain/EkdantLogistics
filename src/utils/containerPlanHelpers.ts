@@ -586,3 +586,245 @@ export function partitionContainersByReadiness(shipment: ExtractedShipmentJSON):
 
   return { readyContainers, draftContainers, readyPallets, remainingPallets };
 }
+
+export interface PlanContainerShape {
+  id: string;
+  label: string;
+  containerNumber: string;
+  sealNumber: string;
+  containerType: '20GP' | '40GP' | '40HC' | '45HC';
+  tareWeightKg: number;
+  bookingNumber?: string;
+  palletIndices?: number[];
+}
+
+/**
+ * Allocates target pallets across containers using Invoice-First Bin-Packing with strict 25,000 kg / 34-pallet caps:
+ * - Same-invoice pallets are placed together in one container whenever they fit (<= 25,000 kg and <= 34 pallets).
+ * - If an invoice would breach 25,000 kg or 34 pallets in existing containers, a new 20' GP container is spawned.
+ * - If a single invoice exceeds 25,000 kg or 34 pallets on its own, overflow pallets spill cleanly into new containers.
+ */
+export function allocatePalletsInvoiceFirst(
+  allPallets: ExtractedPallet[],
+  targetPalletNumbers: Set<string>,
+  existingContainers: PlanContainerShape[],
+  existingAllocationMap: Record<string, string>,
+  shipmentContext: Pick<ExtractedShipmentJSON, 'invoiceNumbers'>,
+  options: {
+    preferredContainerId?: string;
+    bookingNumber?: string;
+    redistributeAll?: boolean;
+  } = {}
+): {
+  nextContainers: PlanContainerShape[];
+  nextAllocationMap: Record<string, string>;
+  createdContainerCount: number;
+  lastTargetContainerId: string;
+} {
+  const maxPallets = GP_SPECS.maxPallets;
+  const maxPayloadKg = GP_SPECS.maxPayloadKg;
+  const defaultTareKg = GP_SPECS.tareWeightKg;
+
+  const baseContainers: PlanContainerShape[] = existingContainers.length > 0
+    ? existingContainers.map((c) => ({ ...c }))
+    : [{
+        id: 'container-1',
+        label: 'Container 1',
+        containerNumber: '',
+        sealNumber: '',
+        containerType: '20GP',
+        tareWeightKg: defaultTareKg,
+        bookingNumber: options.bookingNumber || '',
+        palletIndices: []
+      }];
+
+  const nextMap: Record<string, string> = options.redistributeAll ? {} : { ...existingAllocationMap };
+  if (!options.redistributeAll) {
+    // Unallocate target pallets first so they can be cleanly co-placed by invoice
+    targetPalletNumbers.forEach((pNum) => {
+      delete nextMap[pNum];
+    });
+  }
+
+  // Track live capacity metrics per container ID
+  const containerStats = new Map<string, { count: number; grossKg: number }>();
+  baseContainers.forEach((c) => containerStats.set(c.id, { count: 0, grossKg: 0 }));
+
+  allPallets.forEach((p) => {
+    const cId = nextMap[p.palletNumber];
+    if (cId && containerStats.has(cId)) {
+      const stat = containerStats.get(cId)!;
+      stat.count += 1;
+      stat.grossKg += p.grossWeightKg || 0;
+    }
+  });
+
+  const getNextNum = () => {
+    const maxExisting = baseContainers.reduce((max, c) => {
+      const m = c.id.match(/(\d+)$/);
+      return Math.max(max, m ? Number(m[1]) : 0);
+    }, baseContainers.length);
+    return maxExisting + 1;
+  };
+
+  let createdCount = 0;
+  let lastAssignedContId = options.preferredContainerId || baseContainers[0].id;
+
+  const spawnNewContainer = (): PlanContainerShape => {
+    const n = getNextNum();
+    const newCont: PlanContainerShape = {
+      id: `container-${n}`,
+      label: `Container ${n}`,
+      containerNumber: '',
+      sealNumber: '',
+      containerType: '20GP',
+      tareWeightKg: defaultTareKg,
+      bookingNumber: options.bookingNumber || '',
+      palletIndices: []
+    };
+    baseContainers.push(newCont);
+    containerStats.set(newCont.id, { count: 0, grossKg: 0 });
+    createdCount += 1;
+    return newCont;
+  };
+
+  // Ordered candidate search starting with preferredContainerId
+  const getOrderedContainers = (): PlanContainerShape[] => {
+    if (!options.preferredContainerId) return baseContainers;
+    const pref = baseContainers.find((c) => c.id === options.preferredContainerId);
+    if (!pref) return baseContainers;
+    return [pref, ...baseContainers.filter((c) => c.id !== options.preferredContainerId)];
+  };
+
+  // Group target pallets by invoiceNumber preserving encounter order
+  const targetPallets = allPallets.filter((p) => targetPalletNumbers.has(p.palletNumber));
+  const grouped: Array<{ inv: string; pallets: ExtractedPallet[]; totalGross: number }> = [];
+  const grpIdxMap = new Map<string, number>();
+
+  targetPallets.forEach((p) => {
+    const inv = resolvePalletInvoiceNumber(p, shipmentContext).toUpperCase();
+    let idx = grpIdxMap.get(inv);
+    if (idx === undefined) {
+      idx = grouped.length;
+      grpIdxMap.set(inv, idx);
+      grouped.push({ inv, pallets: [], totalGross: 0 });
+    }
+    grouped[idx].pallets.push(p);
+    grouped[idx].totalGross += p.grossWeightKg || 0;
+  });
+
+  for (const grp of grouped) {
+    const fitsWhollyInOne = grp.pallets.length <= maxPallets && grp.totalGross <= maxPayloadKg;
+    if (fitsWhollyInOne) {
+      const fittingCont = getOrderedContainers().find((c) => {
+        const st = containerStats.get(c.id)!;
+        return st.count + grp.pallets.length <= maxPallets && st.grossKg + grp.totalGross <= maxPayloadKg;
+      });
+      const destCont = fittingCont || spawnNewContainer();
+      const destStat = containerStats.get(destCont.id)!;
+      grp.pallets.forEach((p) => {
+        nextMap[p.palletNumber] = destCont.id;
+        destStat.count += 1;
+        destStat.grossKg += p.grossWeightKg || 0;
+      });
+      lastAssignedContId = destCont.id;
+      continue;
+    }
+
+    // Group alone exceeds 25,000 kg or 34 pallets -> fill current/empty container up to caps and spawn new ones for overflow
+    for (const p of grp.pallets) {
+      const pGross = p.grossWeightKg || 0;
+      let destCont = getOrderedContainers().find((c) => {
+        const st = containerStats.get(c.id)!;
+        return st.count === 0 || (st.count + 1 <= maxPallets && st.grossKg + pGross <= maxPayloadKg);
+      });
+      if (!destCont) {
+        destCont = spawnNewContainer();
+      }
+      const st = containerStats.get(destCont.id)!;
+      nextMap[p.palletNumber] = destCont.id;
+      st.count += 1;
+      st.grossKg += pGross;
+      lastAssignedContId = destCont.id;
+    }
+  }
+
+  return {
+    nextContainers: baseContainers,
+    nextAllocationMap: nextMap,
+    createdContainerCount: createdCount,
+    lastTargetContainerId: lastAssignedContId
+  };
+}
+
+export interface ShippingBillPair {
+  number: string;
+  date: string;
+}
+
+/**
+ * Parses comma/slash-separated shippingBillNumbers & shippingBillDate (or explicit shippingBillEntries)
+ * into clean 1:1 paired rows for UI editing and document formatting.
+ */
+export function parseShippingBillPairs(
+  sbNumbers?: string,
+  sbDates?: string,
+  sbEntries?: Array<{ number: string; date: string }>,
+  defaultDate = ''
+): ShippingBillPair[] {
+  if (sbEntries && sbEntries.length > 0) {
+    return sbEntries.map((e, idx) => ({
+      number: (e.number || '').trim(),
+      date: (e.date || (idx === 0 ? defaultDate : '')).trim()
+    }));
+  }
+
+  const rawNums = (sbNumbers || '')
+    .split(/[,/]/)
+    .map((s) => s.trim());
+  const rawDates = (sbDates || '')
+    .split(/[,]/)
+    .map((s) => s.trim());
+
+  const count = Math.max(1, rawNums.length, rawDates.filter(Boolean).length);
+  const pairs: ShippingBillPair[] = [];
+  for (let i = 0; i < count; i++) {
+    const num = rawNums[i] ?? '';
+    const dt = rawDates[i] ?? (i === 0 ? (rawDates[0] || defaultDate) : '');
+    pairs.push({ number: num, date: dt });
+  }
+  return pairs;
+}
+
+/**
+ * Serializes paired Shipping Bill rows back into comma-separated strings + explicit array.
+ */
+export function serializeShippingBillPairs(pairs: ShippingBillPair[]): {
+  shippingBillNumbers: string;
+  shippingBillDate: string;
+  shippingBillEntries: ShippingBillPair[];
+} {
+  const safePairs = pairs.length > 0 ? pairs : [{ number: '', date: '' }];
+  return {
+    shippingBillNumbers: safePairs.map((p) => p.number.trim()).join(', '),
+    shippingBillDate: safePairs.map((p) => p.date.trim()).join(', '),
+    shippingBillEntries: safePairs.map((p) => ({ number: p.number.trim(), date: p.date.trim() }))
+  };
+}
+
+/**
+ * Formats paired Shipping Bill Numbers + Dates cleanly for manifests (e.g. "5622160 DT. 16.10.2026, 5622161 DT. 17.10.2026").
+ */
+export function formatPairedShippingBillsForDoc(
+  sbNumbers?: string,
+  sbDates?: string,
+  sbEntries?: Array<{ number: string; date: string }>
+): string {
+  const pairs = parseShippingBillPairs(sbNumbers, sbDates, sbEntries).filter((p) => p.number.trim());
+  if (pairs.length === 0) return '';
+  return pairs
+    .map((p) => (p.date.trim() ? `${p.number.trim()} DT. ${p.date.trim()}` : p.number.trim()))
+    .join(', ');
+}
+
+

@@ -43,15 +43,19 @@ import {
 import { toExactWeight, getFloorStockItems, recordMovementLog, formatToDDMMYYYY, syncStage2FieldsToLedger } from '../utils/inventoryStore.ts';
 import { saveDocumentToVault } from '../utils/documentVault.ts';
 import {
+  formatPairedShippingBillsForDoc,
   groupPalletsByInvoice,
   isContainerItemSpecsReady,
   mergeReadyInvoicesIntoShipment,
+  allocatePalletsInvoiceFirst,
+  parseShippingBillPairs,
   getSavedContainerPlans,
   upsertSavedContainerPlan,
   deleteSavedContainerPlan,
   type SavedContainerPlan
 } from '../utils/containerPlanHelpers.ts';
 import { DateInput } from './DateInput.tsx';
+import { ShippingBillPairsEditor } from './ShippingBillPairsEditor.tsx';
 import { PullReadyInvoiceModal } from './PullReadyInvoiceModal.tsx';
 import { SavedContainerPlansModal } from './SavedContainerPlansModal.tsx';
 
@@ -631,25 +635,114 @@ export function ContainerBayWorkspace({
     });
   };
 
-  // Move a pallet to a specific container (or unallocate)
-  const movePalletToContainer = (palletNumber: string, targetContainerId: string | null) => {
-    setPalletAllocationMap((prev) => {
-      const next = { ...prev };
-      if (!targetContainerId) {
-        delete next[palletNumber];
-        const matched = pallets.find((p) => p.palletNumber === palletNumber);
-        if (matched?.id) delete next[matched.id];
-      } else {
-        const targetCont = containers.find((c) => c.id === targetContainerId);
-        const targetSpecs = CONTAINER_SPECS[targetCont?.containerType || '20GP'] || CONTAINER_SPECS['20GP'];
-        const currentInTarget = pallets.filter((p) => next[p.palletNumber] === targetContainerId && p.palletNumber !== palletNumber).length;
-        if (currentInTarget >= targetSpecs.maxPallets) {
-          return next;
-        }
-        next[palletNumber] = targetContainerId;
-      }
-      return next;
+  const buildSyncedShipment = (
+    targetContainers: ContainerItem[],
+    targetMap: Record<string, string>,
+    targetPallets: ExtractedPallet[],
+    baseShipment: ExtractedShipmentJSON = shipmentJson
+  ): { updated: ExtractedShipmentJSON; mappedContainers: ContainerAllocation[]; allocatedList: ExtractedPallet[] } => {
+    const activeCont = targetContainers.find((c) => c.id === activeContainerId) || targetContainers[0] || activeContainer;
+    const allocatedList = targetPallets.filter((p) => Boolean(targetMap[p.palletNumber]));
+
+    const contNums = targetContainers.map((c) => c.containerNumber.trim()).filter(Boolean);
+    const sealNums = targetContainers.map((c) => c.sealNumber.trim()).filter(Boolean);
+    const primaryContNum = contNums.length > 0 ? contNums.join(', ') : activeCont.containerNumber.trim();
+    const primarySealNum = sealNums.length > 0 ? sealNums.join(', ') : activeCont.sealNumber.trim();
+
+    const updatedMarks = normalizeShippingMarksWithPalletRanges(
+      baseShipment.shippingMarks || '',
+      allocatedList.length > 0 ? allocatedList : targetPallets
+    );
+
+    const totalAllGross = allocatedList.reduce((sum, p) => sum + (p.grossWeightKg || 0), 0);
+    const totalAllNet = allocatedList.reduce((sum, p) => sum + (p.netWeightKg || 0), 0);
+    const totalAllBoxes = allocatedList.reduce((sum, p) => sum + (p.boxCount || 0), 0);
+    const totalAllTare = targetContainers.reduce((sum, c) => sum + (Number(c.tareWeightKg) || 0), 0);
+
+    const mappedContainers: ContainerAllocation[] = targetContainers.map((c, cIdx) => {
+      const cPallets = targetPallets.filter((p) => targetMap[p.palletNumber] === c.id);
+      const palletIndices = cPallets
+        .map((cp) => targetPallets.findIndex((p) => p.palletNumber === cp.palletNumber))
+        .filter((idx) => idx !== -1);
+      const cGross = toExactWeight(cPallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0));
+      const cNet = toExactWeight(cPallets.reduce((s, p) => s + (p.netWeightKg || 0), 0));
+      const cBoxes = cPallets.reduce((s, p) => s + (p.boxCount || 0), 0);
+      return {
+        id: c.id,
+        label: c.label || `Container ${cIdx + 1}`,
+        containerNumber: c.containerNumber.trim(),
+        sealNumber: c.sealNumber.trim(),
+        containerType: '20GP' as const,
+        tareWeightKg: Number(c.tareWeightKg) || 0,
+        bookingNumber: bookingNumber.trim(),
+        palletIndices,
+        maxPayloadKg: GP_SPECS.maxPayloadKg,
+        maxPallets: GP_SPECS.maxPallets,
+        pallets: cPallets as any,
+        assignedPalletIds: cPallets.map((p) => p.palletNumber),
+        totalGrossWeightKg: cGross,
+        totalNetWeightKg: cNet,
+        totalPackages: cBoxes,
+        totalPallets: cPallets.length,
+        isOverweight: cGross > GP_SPECS.maxPayloadKg,
+        isOverCapacity: cPallets.length > GP_SPECS.maxPallets,
+        hasDangerousGoods: false
+      };
     });
+
+    const updated: ExtractedShipmentJSON = {
+      ...baseShipment,
+      containerNumber: primaryContNum,
+      sealNumber: primarySealNum,
+      containerType: '20GP',
+      tareWeightKg: totalAllTare > 0 ? totalAllTare : Number(activeCont.tareWeightKg) || 0,
+      carrierName: carrierName.trim(),
+      vesselName: vesselName.trim(),
+      voyageNumber: voyageNumber.trim(),
+      bookingNumber: bookingNumber.trim(),
+      shippingBillNumbers: shippingBillNumbers.trim(),
+      shippingBillDate: shippingBillDate.trim(),
+      shippingBillEntries: parseShippingBillPairs(shippingBillNumbers, shippingBillDate),
+      stuffingDate: stuffingDate.trim(),
+      portGateInDate: portGateInDate.trim(),
+      totalPallets: allocatedList.length > 0 ? allocatedList.length : targetPallets.length,
+      totalBoxes: totalAllBoxes > 0 ? totalAllBoxes : baseShipment.totalBoxes,
+      totalPackages: totalAllBoxes > 0 ? totalAllBoxes : baseShipment.totalPackages,
+      grossWeightKg: totalAllGross > 0 ? toExactWeight(totalAllGross) : baseShipment.grossWeightKg,
+      netWeightKg: totalAllNet > 0 ? toExactWeight(totalAllNet) : baseShipment.netWeightKg,
+      shippingMarks: updatedMarks,
+      pallets: targetPallets,
+      containers: mappedContainers
+    };
+
+    return { updated, mappedContainers, allocatedList };
+  };
+
+  // Move a pallet to a specific container (or unallocate) with strict 25,000 kg & 34-pallet cap
+  const movePalletToContainer = (palletNumber: string, targetContainerId: string | null) => {
+    const nextMap = { ...palletAllocationMap };
+    if (!targetContainerId) {
+      delete nextMap[palletNumber];
+      const matched = pallets.find((p) => p.palletNumber === palletNumber);
+      if (matched?.id) delete nextMap[matched.id];
+    } else {
+      const targetCont = containers.find((c) => c.id === targetContainerId);
+      const targetSpecs = CONTAINER_SPECS[targetCont?.containerType || '20GP'] || CONTAINER_SPECS['20GP'];
+      const currentInTarget = pallets.filter((p) => nextMap[p.palletNumber] === targetContainerId && p.palletNumber !== palletNumber);
+      const currentGross = currentInTarget.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
+      const incomingGross = pallets.find((p) => p.palletNumber === palletNumber)?.grossWeightKg || 0;
+      if (currentInTarget.length >= targetSpecs.maxPallets) {
+        showPlanNotice(`${targetCont?.label || 'Target container'} is already at ${targetSpecs.maxPallets}-pallet capacity.`, 'warning');
+        return;
+      }
+      if (currentInTarget.length > 0 && currentGross + incomingGross > targetSpecs.maxPayloadKg) {
+        showPlanNotice(`Cannot load #${palletNumber} into ${targetCont?.label || 'Container'} — would exceed ${targetSpecs.maxPayloadKg.toLocaleString()} kg payload cap.`, 'warning');
+        return;
+      }
+      nextMap[palletNumber] = targetContainerId;
+    }
+
+    setPalletAllocationMap(nextMap);
 
     // Also update containerSlotMap
     setContainerSlotMap((prevSlots) => {
@@ -672,6 +765,9 @@ export function ContainerBayWorkspace({
       }
       return nextSlots;
     });
+
+    const { updated } = buildSyncedShipment(containers, nextMap, pallets);
+    onUpdateShipment(updated);
   };
 
   // Place or swap a pallet directly onto a specific slot in the active container
@@ -816,17 +912,18 @@ export function ContainerBayWorkspace({
     };
   }, []);
 
-  // Toggle allocation of a pallet to the active container (with auto-spill & auto-spawn)
+  // Toggle allocation of a pallet to the active container (with auto-spill & auto-spawn under 25,000 kg cap)
   const togglePalletAllocation = (palletNumber: string) => {
     const targetPallet = pallets.find((p) => p.palletNumber === palletNumber);
     const targetGross = targetPallet?.grossWeightKg || 0;
 
     if (palletAllocationMap[palletNumber] === activeContainer.id) {
-      setPalletAllocationMap((prev) => {
-        const next = { ...prev };
-        delete next[palletNumber];
-        return next;
-      });
+      const nextMap = { ...palletAllocationMap };
+      delete nextMap[palletNumber];
+      if (targetPallet?.id) delete nextMap[targetPallet.id];
+      setPalletAllocationMap(nextMap);
+      const { updated } = buildSyncedShipment(containers, nextMap, pallets);
+      onUpdateShipment(updated);
       return;
     }
 
@@ -835,8 +932,11 @@ export function ContainerBayWorkspace({
     );
     const activeGross = currentInActive.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
 
-    if (currentInActive.length + 1 <= specs.maxPallets && activeGross + targetGross <= specs.maxPayloadKg) {
-      setPalletAllocationMap((prev) => ({ ...prev, [palletNumber]: activeContainer.id }));
+    if (currentInActive.length + 1 <= specs.maxPallets && (currentInActive.length === 0 || activeGross + targetGross <= specs.maxPayloadKg)) {
+      const nextMap = { ...palletAllocationMap, [palletNumber]: activeContainer.id };
+      setPalletAllocationMap(nextMap);
+      const { updated } = buildSyncedShipment(containers, nextMap, pallets);
+      onUpdateShipment(updated);
       return;
     }
 
@@ -847,14 +947,19 @@ export function ContainerBayWorkspace({
       const cSpecs = CONTAINER_SPECS[cont.containerType || '20GP'] || GP_SPECS;
       const inCont = pallets.filter((p) => palletAllocationMap[p.palletNumber] === cont.id && p.palletNumber !== palletNumber);
       const contGross = inCont.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
-      if (inCont.length + 1 <= cSpecs.maxPallets && contGross + targetGross <= cSpecs.maxPayloadKg) {
+      if (inCont.length + 1 <= cSpecs.maxPallets && (inCont.length === 0 || contGross + targetGross <= cSpecs.maxPayloadKg)) {
         targetContId = cont.id;
         break;
       }
     }
 
     if (targetContId) {
-      setPalletAllocationMap((prev) => ({ ...prev, [palletNumber]: targetContId }));
+      const nextMap = { ...palletAllocationMap, [palletNumber]: targetContId };
+      const destCont = containers.find((c) => c.id === targetContId);
+      setPalletAllocationMap(nextMap);
+      const { updated } = buildSyncedShipment(containers, nextMap, pallets);
+      onUpdateShipment(updated);
+      showPlanNotice(`Active container capped at 25,000 kg / 34p — placed #${palletNumber} into ${destCont?.label || targetContId}.`, 'info');
       return;
     }
 
@@ -866,38 +971,64 @@ export function ContainerBayWorkspace({
       containerNumber: '',
       sealNumber: '',
       containerType: '20GP',
-      tareWeightKg: 0,
+      tareWeightKg: GP_SPECS.tareWeightKg,
       bookingNumber
     };
-    setContainers((cList) => [...cList, newCont]);
-    setPalletAllocationMap((prev) => ({ ...prev, [palletNumber]: newId }));
+    const nextContainers = [...containers, newCont];
+    const nextMap = { ...palletAllocationMap, [palletNumber]: newId };
+    setContainers(nextContainers);
+    setPalletAllocationMap(nextMap);
+    const { updated } = buildSyncedShipment(nextContainers, nextMap, pallets);
+    onUpdateShipment(updated);
+    showPlanNotice(`${activeContainer.label} capped at 25,000 kg / 34p — created Container ${newContNum} for #${palletNumber}.`, 'info');
   };
 
+  // Auto-allocate all pallets across containers grouped by invoice cleanly under 25,000 kg & 34-pallet caps
   const handleSelectAllPallets = () => {
-    setPalletAllocationMap((prev) => {
-      const next = { ...prev };
-      let count = 0;
-      for (const p of pallets) {
-        if (count < specs.maxPallets) {
-          next[p.palletNumber] = activeContainer.id;
-          count++;
-        }
+    const allNums = new Set(pallets.map((p) => p.palletNumber));
+    const { nextContainers, nextAllocationMap, createdContainerCount } = allocatePalletsInvoiceFirst(
+      pallets,
+      allNums,
+      containers,
+      palletAllocationMap,
+      shipmentJson,
+      {
+        preferredContainerId: activeContainer.id,
+        bookingNumber,
+        redistributeAll: true
       }
-      return next;
-    });
+    );
+
+    setContainers(nextContainers);
+    setPalletAllocationMap(nextAllocationMap);
+    if (!nextContainers.some((c) => c.id === activeContainerId)) {
+      setActiveContainerId(nextContainers[0]?.id || 'container-1');
+    }
+
+    const { updated } = buildSyncedShipment(nextContainers, nextAllocationMap, pallets);
+    onUpdateShipment(updated);
+
+    if (createdContainerCount > 0 || nextContainers.length > 1) {
+      showPlanNotice(
+        `Sorted all invoices across ${nextContainers.length} container(s) keeping same-invoice cargo together within 25,000 kg / 34p limits.`,
+        'info'
+      );
+    } else {
+      showPlanNotice(`Loaded all ${pallets.length} pallets into ${nextContainers[0]?.label || 'Container 1'}.`, 'info');
+    }
   };
 
   const handleDeselectAllPallets = () => {
-    setPalletAllocationMap((prev) => {
-      const next = { ...prev };
-      for (const p of pallets) {
-        if (next[p.palletNumber] === activeContainer.id) {
-          delete next[p.palletNumber];
-          if (p.id) delete next[p.id];
-        }
+    const nextMap = { ...palletAllocationMap };
+    for (const p of pallets) {
+      if (nextMap[p.palletNumber] === activeContainer.id) {
+        delete nextMap[p.palletNumber];
+        if (p.id) delete nextMap[p.id];
       }
-      return next;
-    });
+    }
+    setPalletAllocationMap(nextMap);
+    const { updated } = buildSyncedShipment(containers, nextMap, pallets);
+    onUpdateShipment(updated);
   };
 
   // Metrics for pallets allocated to the active container
@@ -1024,7 +1155,11 @@ export function ContainerBayWorkspace({
             quantity: p.boxCount || 0,
             grossWeightKg: p.grossWeightKg || 0,
             netWeightKg: p.netWeightKg || 0,
-            sbNo: shipmentJson.shippingBillNumbers || '-',
+            sbNo:
+              formatPairedShippingBillsForDoc(
+                shippingBillNumbers || shipmentJson.shippingBillNumbers,
+                shippingBillDate || shipmentJson.shippingBillDate
+              ) || '-',
             date: (shipmentJson.invoiceDates && shipmentJson.invoiceDates.length > 0 ? shipmentJson.invoiceDates[0] : '') || new Date().toLocaleDateString('en-GB'),
             containerNo: cont.containerNumber || cont.label,
             sealNo: cont.sealNumber || '-',
@@ -1092,7 +1227,7 @@ export function ContainerBayWorkspace({
       grandTotalValueFormatted,
       unallocatedPalletsCount
     };
-  }, [pallets, palletAllocationMap, containers, shipmentJson]);
+  }, [pallets, palletAllocationMap, containers, shipmentJson, shippingBillNumbers, shippingBillDate]);
 
   // Export Container Plan directly to .xlsx matching MAY 26-27 format
   const handleExportContainerPlanXlsx = () => {
@@ -1548,68 +1683,63 @@ export function ContainerBayWorkspace({
 
   const handleAssignSelectedToContainer = (createNewContainerFirst = false) => {
     if (selectedPalletKeys.size === 0) return;
+    let workingContainers = containers;
     let targetCont = activeContainer;
     if (createNewContainerFirst) {
       targetCont = handleQuickAddContainer();
+      workingContainers = [...containers, targetCont];
     }
 
-    const cSpecs = CONTAINER_SPECS[targetCont.containerType || '20GP'] || GP_SPECS;
-    const currentInTarget = pallets.filter((p) => palletAllocationMap[p.palletNumber] === targetCont.id);
-    let runningCount = currentInTarget.length;
-    let runningGross = currentInTarget.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
+    const targetNums = new Set(
+      pallets.filter((p) => selectedPalletKeys.has(getPalletKey(p))).map((p) => p.palletNumber)
+    );
 
-    const assignedNums: string[] = [];
-    const overflowNums: string[] = [];
-
-    pallets.forEach((p) => {
-      const key = getPalletKey(p);
-      if (!selectedPalletKeys.has(key)) return;
-      if (palletAllocationMap[p.palletNumber] === targetCont.id) {
-        assignedNums.push(p.palletNumber);
-        return;
+    const { nextContainers, nextAllocationMap, createdContainerCount, lastTargetContainerId } = allocatePalletsInvoiceFirst(
+      pallets,
+      targetNums,
+      workingContainers,
+      palletAllocationMap,
+      shipmentJson,
+      {
+        preferredContainerId: targetCont.id,
+        bookingNumber,
+        redistributeAll: false
       }
-      if (runningCount + 1 <= cSpecs.maxPallets && runningGross + (p.grossWeightKg || 0) <= cSpecs.maxPayloadKg) {
-        runningCount += 1;
-        runningGross += p.grossWeightKg || 0;
-        assignedNums.push(p.palletNumber);
-      } else {
-        overflowNums.push(p.palletNumber);
-      }
-    });
+    );
 
-    if (assignedNums.length > 0) {
-      setPalletAllocationMap((prev) => {
-        const next = { ...prev };
-        assignedNums.forEach((pNum) => {
-          next[pNum] = targetCont.id;
-        });
-        return next;
-      });
-    }
+    setContainers(nextContainers);
+    setPalletAllocationMap(nextAllocationMap);
+    setSelectedPalletKeys(new Set());
 
-    setSelectedPalletKeys(new Set(overflowNums));
-    if (overflowNums.length > 0) {
+    const { updated } = buildSyncedShipment(nextContainers, nextAllocationMap, pallets);
+    onUpdateShipment(updated);
+
+    const totalCreated = createdContainerCount + (createNewContainerFirst ? 1 : 0);
+    if (totalCreated > 0) {
       showPlanNotice(
-        `Loaded ${assignedNums.length} pallet(s) into ${targetCont.label}. ${overflowNums.length} exceed 20'GP limit (${cSpecs.maxPallets}p / ${cSpecs.maxPayloadKg.toLocaleString()} kg) — click "+ New Container" to place them.`,
-        'warning',
-        5500
+        `Loaded ${targetNums.size} pallet(s) — auto-added ${totalCreated} new container(s) so invoices stay together within 25,000 kg / 34p.`,
+        'info'
       );
-    } else if (assignedNums.length > 0) {
-      showPlanNotice(`Loaded ${assignedNums.length} pallet(s) into ${targetCont.label}.`, 'info');
+      setActiveContainerId(lastTargetContainerId);
+      setTimeout(() => scrollContainerIntoView(lastTargetContainerId), 60);
+    } else {
+      showPlanNotice(`Loaded ${targetNums.size} pallet(s) across containers cleanly.`, 'info');
     }
   };
 
   const handleRemoveSelectedFromContainers = () => {
     if (selectedPalletKeys.size === 0) return;
-    setPalletAllocationMap((prev) => {
-      const next = { ...prev };
-      selectedPalletKeys.forEach((key) => {
-        delete next[key];
-      });
-      return next;
+    const nextMap = { ...palletAllocationMap };
+    selectedPalletKeys.forEach((key) => {
+      delete nextMap[key];
+      const matched = pallets.find((p) => p.palletNumber === key);
+      if (matched?.id) delete nextMap[matched.id];
     });
     const removedCount = selectedPalletKeys.size;
+    setPalletAllocationMap(nextMap);
     setSelectedPalletKeys(new Set());
+    const { updated } = buildSyncedShipment(containers, nextMap, pallets);
+    onUpdateShipment(updated);
     showPlanNotice(`Removed ${removedCount} pallet(s) from containers back to Unassigned.`, 'info');
   };
 
@@ -1626,20 +1756,14 @@ export function ContainerBayWorkspace({
       bookingNumber: bookingNumber.trim(),
       shippingBillNumbers: shippingBillNumbers.trim(),
       shippingBillDate: shippingBillDate.trim(),
+      shippingBillEntries: parseShippingBillPairs(shippingBillNumbers, shippingBillDate),
       stuffingDate: stuffingDate.trim(),
       portGateInDate: portGateInDate.trim()
     };
 
-    const { updatedShipment, addedPallets, assignedCount, overflowCount } = mergeReadyInvoicesIntoShipment(
+    const { updatedShipment, addedPallets } = mergeReadyInvoicesIntoShipment(
       currentSnapshot,
-      selections,
-      assignToActive
-        ? {
-            assignToContainerId: activeContainer.id,
-            currentAllocatedCountInTarget: allocatedPalletsList.length,
-            currentAllocatedGrossInTarget: cargoGrossWeight
-          }
-        : undefined
+      selections
     );
 
     if (addedPallets.length === 0) {
@@ -1648,29 +1772,32 @@ export function ContainerBayWorkspace({
       return;
     }
 
-    setPallets((prev) => [...prev, ...addedPallets]);
+    const nextPallets = [...pallets, ...addedPallets];
+    setPallets(nextPallets);
 
-    if (assignToActive && assignedCount > 0) {
-      const cSpecs = CONTAINER_SPECS[activeContainer.containerType || '20GP'] || GP_SPECS;
-      let count = allocatedPalletsList.length;
-      let gross = cargoGrossWeight;
-      const toAssign: string[] = [];
-      addedPallets.forEach((p) => {
-        if (count + 1 <= cSpecs.maxPallets && gross + (p.grossWeightKg || 0) <= cSpecs.maxPayloadKg) {
-          count += 1;
-          gross += p.grossWeightKg || 0;
-          toAssign.push(p.palletNumber);
+    let finalContainers = containers;
+    let finalAllocMap = palletAllocationMap;
+    let addedContCount = 0;
+
+    if (assignToActive) {
+      const addedNums = new Set(addedPallets.map((p) => p.palletNumber));
+      const allocRes = allocatePalletsInvoiceFirst(
+        nextPallets,
+        addedNums,
+        containers,
+        palletAllocationMap,
+        updatedShipment,
+        {
+          preferredContainerId: activeContainer.id,
+          bookingNumber,
+          redistributeAll: false
         }
-      });
-      if (toAssign.length > 0) {
-        setPalletAllocationMap((prev) => {
-          const next = { ...prev };
-          toAssign.forEach((num) => {
-            next[num] = activeContainer.id;
-          });
-          return next;
-        });
-      }
+      );
+      finalContainers = allocRes.nextContainers;
+      finalAllocMap = allocRes.nextAllocationMap;
+      addedContCount = allocRes.createdContainerCount;
+      setContainers(finalContainers);
+      setPalletAllocationMap(finalAllocMap);
     }
 
     // Ensure pulled invoice groups stay expanded cleanly
@@ -1680,18 +1807,24 @@ export function ContainerBayWorkspace({
       return next;
     });
 
-    onUpdateShipment(updatedShipment);
+    const { updated: syncedShipment } = buildSyncedShipment(
+      finalContainers,
+      finalAllocMap,
+      nextPallets,
+      updatedShipment
+    );
+    onUpdateShipment(syncedShipment);
     setShowPullInvoiceModal(false);
 
     const invCount = selections.length;
-    if (overflowCount > 0) {
+    if (addedContCount > 0) {
       showPlanNotice(
-        `Added ${addedPallets.length} pallets from ${invCount} invoice(s). Loaded ${assignedCount} into ${activeContainer.label}; ${overflowCount} remain unassigned due to 34p/25,000 kg capacity.`,
-        'warning',
+        `Added ${addedPallets.length} pallets from ${invCount} invoice(s) — auto-created ${addedContCount} new container(s) to respect 25,000 kg / 34p limits.`,
+        'info',
         5500
       );
-    } else if (assignToActive && assignedCount > 0) {
-      showPlanNotice(`Added ${addedPallets.length} pallets from ${invCount} invoice(s) into ${activeContainer.label}.`, 'info');
+    } else if (assignToActive) {
+      showPlanNotice(`Added ${addedPallets.length} pallets from ${invCount} invoice(s) keeping invoices cohesive within 25,000 kg.`, 'info');
     } else {
       showPlanNotice(`Added ${addedPallets.length} pallets from ${invCount} invoice(s) to Cargo & Invoices list.`, 'info');
     }
@@ -1699,75 +1832,11 @@ export function ContainerBayWorkspace({
 
   // Save & Synchronize Equipment back to ExtractedShipmentJSON & Saved Container Plans
   const handleApplyAndSync = () => {
-    const contNums = containers.map((c) => c.containerNumber.trim()).filter(Boolean);
-    const sealNums = containers.map((c) => c.sealNumber.trim()).filter(Boolean);
-    const primaryContNum = contNums.length > 0 ? contNums.join(', ') : activeContainer.containerNumber.trim();
-    const primarySealNum = sealNums.length > 0 ? sealNums.join(', ') : activeContainer.sealNumber.trim();
-
-    const updatedMarks = normalizeShippingMarksWithPalletRanges(
-      shipmentJson.shippingMarks || '',
-      allAllocatedPallets
+    const { updated, mappedContainers, allocatedList } = buildSyncedShipment(
+      containers,
+      palletAllocationMap,
+      pallets
     );
-
-    const totalAllGross = allAllocatedPallets.reduce((sum, p) => sum + (p.grossWeightKg || 0), 0);
-    const totalAllNet = allAllocatedPallets.reduce((sum, p) => sum + (p.netWeightKg || 0), 0);
-    const totalAllBoxes = allAllocatedPallets.reduce((sum, p) => sum + (p.boxCount || 0), 0);
-    const totalAllTare = containers.reduce((sum, c) => sum + (Number(c.tareWeightKg) || 0), 0);
-
-    const mappedContainers: ContainerAllocation[] = containers.map((c, cIdx) => {
-      const cPallets = pallets.filter((p) => palletAllocationMap[p.palletNumber] === c.id);
-      const palletIndices = cPallets
-        .map((cp) => pallets.findIndex((p) => p.palletNumber === cp.palletNumber))
-        .filter((idx) => idx !== -1);
-      const cGross = cPallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
-      const cNet = cPallets.reduce((s, p) => s + (p.netWeightKg || 0), 0);
-      const cBoxes = cPallets.reduce((s, p) => s + (p.boxCount || 0), 0);
-      return {
-        id: c.id,
-        label: c.label || `Container ${cIdx + 1}`,
-        containerNumber: c.containerNumber.trim(),
-        sealNumber: c.sealNumber.trim(),
-        containerType: '20GP' as const,
-        tareWeightKg: Number(c.tareWeightKg) || 0,
-        bookingNumber: bookingNumber.trim(),
-        palletIndices,
-        maxPayloadKg: GP_SPECS.maxPayloadKg,
-        maxPallets: GP_SPECS.maxPallets,
-        pallets: cPallets as any,
-        assignedPalletIds: cPallets.map((p) => p.palletNumber),
-        totalGrossWeightKg: cGross,
-        totalNetWeightKg: cNet,
-        totalPackages: cBoxes,
-        totalPallets: cPallets.length,
-        isOverweight: cGross > GP_SPECS.maxPayloadKg,
-        isOverCapacity: cPallets.length > GP_SPECS.maxPallets,
-        hasDangerousGoods: false
-      };
-    });
-
-    const updated: ExtractedShipmentJSON = {
-      ...shipmentJson,
-      containerNumber: primaryContNum,
-      sealNumber: primarySealNum,
-      containerType: '20GP',
-      tareWeightKg: totalAllTare > 0 ? totalAllTare : Number(activeContainer.tareWeightKg) || 0,
-      carrierName: carrierName.trim(),
-      vesselName: vesselName.trim(),
-      voyageNumber: voyageNumber.trim(),
-      bookingNumber: bookingNumber.trim(),
-      shippingBillNumbers: shippingBillNumbers.trim(),
-      shippingBillDate: shippingBillDate.trim(),
-      stuffingDate: stuffingDate.trim(),
-      portGateInDate: portGateInDate.trim(),
-      totalPallets: allAllocatedPallets.length > 0 ? allAllocatedPallets.length : shipmentJson.totalPallets,
-      totalBoxes: totalAllBoxes > 0 ? totalAllBoxes : shipmentJson.totalBoxes,
-      totalPackages: totalAllBoxes > 0 ? totalAllBoxes : shipmentJson.totalPackages,
-      grossWeightKg: totalAllGross > 0 ? totalAllGross : shipmentJson.grossWeightKg,
-      netWeightKg: totalAllNet > 0 ? totalAllNet : shipmentJson.netWeightKg,
-      shippingMarks: updatedMarks,
-      pallets,
-      containers: mappedContainers
-    };
 
     onUpdateShipment(updated);
     syncStage2FieldsToLedger(updated);
@@ -1791,7 +1860,7 @@ export function ContainerBayWorkspace({
       palletAllocationMap: { ...palletAllocationMap },
       containerCount: mappedContainers.length,
       readyContainerCount: readyCount,
-      totalAllocatedPallets: allAllocatedPallets.length,
+      totalAllocatedPallets: allocatedList.length,
       reservedLedgerPalletIds: [
         ...(updated.selectedPalletIds || []),
         ...pallets.map((p) => p.id || '').filter((id) => id && !id.startsWith('plt_'))
@@ -3064,79 +3133,15 @@ export function ContainerBayWorkspace({
 
               {/* Customs & Dispatch Dates (Previously in Dispatch Popup) */}
               <div className="sm:col-span-2 pt-2 border-t border-divider/60 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="block text-[11px] font-medium text-content-secondary">
-                      Shipping Bill No.
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const current = shippingBillNumbers ? shippingBillNumbers.split(/[,/]/).map((s) => s.trim()) : [''];
-                        setShippingBillNumbers([...current, ''].join(', '));
-                      }}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-primary hover:text-brand-primary/80 transition-colors px-1.5 py-0.5 rounded border border-brand-primary/30 hover:border-brand-primary/60 bg-brand-primary/5 cursor-pointer"
-                      title="Add another Shipping Bill No."
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Add</span>
-                    </button>
-                  </div>
-                  {(() => {
-                    const bills = shippingBillNumbers
-                      ? shippingBillNumbers.split(/[,/]/).map((s) => s.trim())
-                      : [''];
-                    const list = bills.length > 0 ? bills : [''];
-
-                    const updateBillAtIndex = (idx: number, val: string) => {
-                      const next = [...list];
-                      next[idx] = val;
-                      setShippingBillNumbers(next.join(', '));
-                    };
-
-                    const removeBillAtIndex = (idx: number) => {
-                      const next = list.filter((_, i) => i !== idx);
-                      setShippingBillNumbers(next.length > 0 ? next.join(', ') : '');
-                    };
-
-                    return (
-                      <div className="space-y-1.5">
-                        {list.map((bill, idx) => (
-                          <div key={idx} className="flex items-center gap-1.5">
-                            <input
-                              type="text"
-                              value={bill}
-                              onChange={(e) => updateBillAtIndex(idx, e.target.value)}
-                              placeholder={idx === 0 ? 'e.g. 5622160' : `SB #${idx + 1}`}
-                              className="w-full px-3 py-2 rounded-lg bg-input-bg border border-divider text-content-primary font-mono focus:outline-none focus:border-brand-primary"
-                            />
-                            {list.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => removeBillAtIndex(idx)}
-                                className="p-1.5 rounded-lg text-content-secondary hover:text-rose-500 hover:bg-rose-50 transition-colors border border-transparent hover:border-rose-200 cursor-pointer"
-                                title="Remove this shipping bill"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-medium text-content-secondary mb-1">
-                    Shipping Bill Date
-                  </label>
-                  <DateInput
-                    value={shippingBillDate}
-                    onChange={(val) => setShippingBillDate(val)}
-                    placeholder="DD/MM/YYYY"
-                  />
-                </div>
+                <ShippingBillPairsEditor
+                  shippingBillNumbers={shippingBillNumbers}
+                  shippingBillDate={shippingBillDate}
+                  shippingBillEntries={shipmentJson.shippingBillEntries}
+                  onChange={(next) => {
+                    setShippingBillNumbers(next.shippingBillNumbers);
+                    setShippingBillDate(next.shippingBillDate);
+                  }}
+                />
 
                 <div>
                   <label className="block text-[11px] font-medium text-content-secondary mb-1">
