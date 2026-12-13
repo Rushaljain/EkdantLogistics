@@ -806,9 +806,9 @@ export function serializeShippingBillPairs(pairs: ShippingBillPair[]): {
 } {
   const safePairs = pairs.length > 0 ? pairs : [{ number: '', date: '' }];
   return {
-    shippingBillNumbers: safePairs.map((p) => p.number.trim()).join(', '),
+    shippingBillNumbers: safePairs.map((p) => p.number.trim()).filter(Boolean).join(', '),
     shippingBillDate: safePairs.map((p) => p.date.trim()).join(', '),
-    shippingBillEntries: safePairs.map((p) => ({ number: p.number.trim(), date: p.date.trim() }))
+    shippingBillEntries: safePairs.map((p) => ({ number: p.number, date: p.date }))
   };
 }
 

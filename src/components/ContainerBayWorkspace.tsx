@@ -48,6 +48,8 @@ import {
   isContainerItemSpecsReady,
   mergeReadyInvoicesIntoShipment,
   allocatePalletsInvoiceFirst,
+  resolvePalletInvoiceNumber,
+  resolveLedgerPalletIdsForWorkspacePallets,
   parseShippingBillPairs,
   getSavedContainerPlans,
   upsertSavedContainerPlan,
@@ -190,6 +192,13 @@ export function ContainerBayWorkspace({
   const [shippingBillNumbers, setShippingBillNumbers] = useState<string>(shipmentJson.shippingBillNumbers || '');
   const [shippingBillDate, setShippingBillDate] = useState<string>(
     shipmentJson.shippingBillDate || shipmentJson.invoiceDates?.[0] || ''
+  );
+  const [shippingBillEntries, setShippingBillEntries] = useState<Array<{ number: string; date: string }>>(() =>
+    parseShippingBillPairs(
+      shipmentJson.shippingBillNumbers,
+      shipmentJson.shippingBillDate || shipmentJson.invoiceDates?.[0] || '',
+      shipmentJson.shippingBillEntries
+    )
   );
   const [stuffingDate, setStuffingDate] = useState<string>(
     shipmentJson.stuffingDate || getTodayFormattedDDMMYYYY()
@@ -702,14 +711,14 @@ export function ContainerBayWorkspace({
       bookingNumber: bookingNumber.trim(),
       shippingBillNumbers: shippingBillNumbers.trim(),
       shippingBillDate: shippingBillDate.trim(),
-      shippingBillEntries: parseShippingBillPairs(shippingBillNumbers, shippingBillDate),
+      shippingBillEntries: shippingBillEntries.map((e) => ({ number: e.number.trim(), date: e.date.trim() })),
       stuffingDate: stuffingDate.trim(),
       portGateInDate: portGateInDate.trim(),
       totalPallets: allocatedList.length > 0 ? allocatedList.length : targetPallets.length,
-      totalBoxes: totalAllBoxes > 0 ? totalAllBoxes : baseShipment.totalBoxes,
-      totalPackages: totalAllBoxes > 0 ? totalAllBoxes : baseShipment.totalPackages,
-      grossWeightKg: totalAllGross > 0 ? toExactWeight(totalAllGross) : baseShipment.grossWeightKg,
-      netWeightKg: totalAllNet > 0 ? toExactWeight(totalAllNet) : baseShipment.netWeightKg,
+      totalBoxes: totalAllBoxes > 0 ? totalAllBoxes : (targetPallets.length === 0 ? 0 : baseShipment.totalBoxes),
+      totalPackages: totalAllBoxes > 0 ? totalAllBoxes : (targetPallets.length === 0 ? 0 : baseShipment.totalPackages),
+      grossWeightKg: totalAllGross > 0 ? toExactWeight(totalAllGross) : (targetPallets.length === 0 ? 0 : baseShipment.grossWeightKg),
+      netWeightKg: totalAllNet > 0 ? toExactWeight(totalAllNet) : (targetPallets.length === 0 ? 0 : baseShipment.netWeightKg),
       shippingMarks: updatedMarks,
       pallets: targetPallets,
       containers: mappedContainers
@@ -1158,7 +1167,8 @@ export function ContainerBayWorkspace({
             sbNo:
               formatPairedShippingBillsForDoc(
                 shippingBillNumbers || shipmentJson.shippingBillNumbers,
-                shippingBillDate || shipmentJson.shippingBillDate
+                shippingBillDate || shipmentJson.shippingBillDate,
+                shippingBillEntries
               ) || '-',
             date: (shipmentJson.invoiceDates && shipmentJson.invoiceDates.length > 0 ? shipmentJson.invoiceDates[0] : '') || new Date().toLocaleDateString('en-GB'),
             containerNo: cont.containerNumber || cont.label,
@@ -1227,7 +1237,7 @@ export function ContainerBayWorkspace({
       grandTotalValueFormatted,
       unallocatedPalletsCount
     };
-  }, [pallets, palletAllocationMap, containers, shipmentJson, shippingBillNumbers, shippingBillDate]);
+  }, [pallets, palletAllocationMap, containers, shipmentJson, shippingBillNumbers, shippingBillDate, shippingBillEntries]);
 
   // Export Container Plan directly to .xlsx matching MAY 26-27 format
   const handleExportContainerPlanXlsx = () => {
@@ -1479,12 +1489,7 @@ export function ContainerBayWorkspace({
   const handleDeletePallet = (index: number) => {
     const target = pallets[index];
     if (!target) return;
-    setPallets((prev) => prev.filter((_, i) => i !== index));
-    setPalletAllocationMap((prev) => {
-      const next = { ...prev };
-      delete next[target.palletNumber];
-      return next;
-    });
+    removePalletKeysFromPlan(new Set([getPalletKey(target)]));
   };
 
   // Container Creation and Deletion
@@ -1544,6 +1549,7 @@ export function ContainerBayWorkspace({
       bookingNumber,
       shippingBillNumbers,
       shippingBillDate,
+      shippingBillEntries,
       stuffingDate,
       portGateInDate
     });
@@ -1557,6 +1563,7 @@ export function ContainerBayWorkspace({
     bookingNumber,
     shippingBillNumbers,
     shippingBillDate,
+    shippingBillEntries,
     stuffingDate,
     portGateInDate
   ]);
@@ -1727,6 +1734,106 @@ export function ContainerBayWorkspace({
     }
   };
 
+  const removePalletKeysFromPlan = (keysToRemove: Set<string>, explicitlyRemovedInvoices: string[] = []) => {
+    if (keysToRemove.size === 0 && explicitlyRemovedInvoices.length === 0) return;
+
+    const removedInvsSet = new Set(explicitlyRemovedInvoices.map((n) => n.trim().toUpperCase()).filter(Boolean));
+    const removedPallets = pallets.filter((p) => {
+      const pKey = getPalletKey(p);
+      const pInv = resolvePalletInvoiceNumber(p, shipmentJson).trim().toUpperCase();
+      return keysToRemove.has(pKey) || (pInv && removedInvsSet.has(pInv));
+    });
+    const removedKeySet = new Set(removedPallets.map((p) => getPalletKey(p)));
+
+    const nextPallets = pallets.filter((p) => !removedKeySet.has(getPalletKey(p)));
+    const nextMap = { ...palletAllocationMap };
+    removedPallets.forEach((p) => {
+      delete nextMap[p.palletNumber];
+      if (p.id) delete nextMap[p.id];
+    });
+
+    // Recompute remaining invoice numbers cleanly so removed invoices do not leave ghost headers
+    const remainingInvSet = new Set<string>();
+    nextPallets.forEach((p) => {
+      const inv = resolvePalletInvoiceNumber(p, shipmentJson).trim();
+      if (inv && inv !== 'UNASSIGNED') remainingInvSet.add(inv);
+    });
+    const nextInvoiceNumbers = (shipmentJson.invoiceNumbers || []).filter((inv) => {
+      const clean = (inv || '').trim();
+      return clean && remainingInvSet.has(clean) && !removedInvsSet.has(clean.toUpperCase());
+    });
+    remainingInvSet.forEach((inv) => {
+      if (!nextInvoiceNumbers.includes(inv)) nextInvoiceNumbers.push(inv);
+    });
+
+    const ledgerResolved = nextPallets.length > 0
+      ? resolveLedgerPalletIdsForWorkspacePallets(nextPallets, {
+          sourceLedgerIds: shipmentJson.sourceLedgerIds,
+          invoiceNumbers: nextInvoiceNumbers
+        })
+      : { ledgerIds: [] as string[], ledgerPalletIds: [] as string[] };
+    const nextLedgerIds =
+      ledgerResolved.ledgerIds.length > 0
+        ? ledgerResolved.ledgerIds
+        : nextPallets.length === 0
+          ? []
+          : shipmentJson.sourceLedgerIds;
+
+    const removedLedgerIds = new Set(
+      removedPallets.length > 0
+        ? resolveLedgerPalletIdsForWorkspacePallets(removedPallets, shipmentJson).ledgerPalletIds
+        : []
+    );
+    const nextSelectedLedgerPalletIds =
+      nextPallets.length === 0
+        ? []
+        : ledgerResolved.ledgerPalletIds.length > 0
+          ? ledgerResolved.ledgerPalletIds
+          : (shipmentJson.selectedPalletIds || []).filter(
+              (id) => !removedLedgerIds.has(id) && !removedKeySet.has(id)
+            );
+
+    setPallets(nextPallets);
+    setPalletAllocationMap(nextMap);
+    setSelectedPalletKeys((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set(prev);
+      removedKeySet.forEach((k) => next.delete(k));
+      return next;
+    });
+
+    const cleanedBase: ExtractedShipmentJSON = {
+      ...shipmentJson,
+      invoiceNumbers: nextInvoiceNumbers,
+      sourceLedgerIds: nextLedgerIds,
+      selectedPalletIds: nextSelectedLedgerPalletIds
+    };
+    const { updated } = buildSyncedShipment(containers, nextMap, nextPallets, cleanedBase);
+    onUpdateShipment(updated);
+
+    if (explicitlyRemovedInvoices.length > 0) {
+      showPlanNotice(
+        `Removed invoice #${explicitlyRemovedInvoices.join(', #')} (${removedPallets.length} pallet(s)) from this plan. Stock remains ready in Warehouse.`,
+        'info'
+      );
+    } else if (removedPallets.length > 0) {
+      showPlanNotice(
+        `Removed ${removedPallets.length} selected pallet(s) from this plan. Stock remains ready in Warehouse.`,
+        'info'
+      );
+    }
+  };
+
+  const handleRemoveSelectedFromPlan = () => {
+    if (selectedPalletKeys.size === 0) return;
+    removePalletKeysFromPlan(selectedPalletKeys);
+  };
+
+  const handleRemoveInvoiceFromPlan = (invoiceNumber: string, groupPallets: ExtractedPallet[]) => {
+    const keys = new Set(groupPallets.map((p) => getPalletKey(p)));
+    removePalletKeysFromPlan(keys, [invoiceNumber]);
+  };
+
   const handleRemoveSelectedFromContainers = () => {
     if (selectedPalletKeys.size === 0) return;
     const nextMap = { ...palletAllocationMap };
@@ -1756,7 +1863,7 @@ export function ContainerBayWorkspace({
       bookingNumber: bookingNumber.trim(),
       shippingBillNumbers: shippingBillNumbers.trim(),
       shippingBillDate: shippingBillDate.trim(),
-      shippingBillEntries: parseShippingBillPairs(shippingBillNumbers, shippingBillDate),
+      shippingBillEntries: shippingBillEntries.map((e) => ({ number: e.number.trim(), date: e.date.trim() })),
       stuffingDate: stuffingDate.trim(),
       portGateInDate: portGateInDate.trim()
     };
@@ -1911,6 +2018,13 @@ export function ContainerBayWorkspace({
     setBookingNumber(restShipment.bookingNumber || '');
     setShippingBillNumbers(restShipment.shippingBillNumbers || '');
     setShippingBillDate(restShipment.shippingBillDate || restShipment.invoiceDates?.[0] || '');
+    setShippingBillEntries(
+      parseShippingBillPairs(
+        restShipment.shippingBillNumbers,
+        restShipment.shippingBillDate || restShipment.invoiceDates?.[0] || '',
+        restShipment.shippingBillEntries
+      )
+    );
     setStuffingDate(restShipment.stuffingDate || getTodayFormattedDDMMYYYY());
     setPortGateInDate(restShipment.portGateInDate || '');
     setActiveSavedPlanId(plan.id);
@@ -2057,10 +2171,11 @@ export function ContainerBayWorkspace({
       )}
 
       {/* Main Grid: 5 Cols Left (Invoice & Pallets Picker) | 7 Cols Right (Bay Grid & Equipment) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:items-stretch">
         {/* =========================================================================
             LEFT COLUMN: Invoice-Grouped Cargo & Pallet Multi-Select Picker (5 Cols)
             ========================================================================= */}
+        <div className="lg:col-span-5 lg:relative">
         <div
           ref={leftCargoRef}
           onDragOver={(e) => {
@@ -2081,7 +2196,7 @@ export function ContainerBayWorkspace({
             }
             setDraggedPalletNumber(null);
           }}
-          className={`lg:col-span-5 bg-surface border rounded-2xl p-4 space-y-3 shadow-sm transition-all flex flex-col ${
+          className={`lg:absolute lg:top-0 lg:left-0 lg:right-0 lg:max-h-full bg-surface border rounded-2xl p-4 space-y-3 shadow-sm transition-all flex flex-col ${
             isDragOverPalletList
               ? 'border-brand-primary ring-2 ring-brand-primary/30 bg-brand-primary-soft/20'
               : 'border-divider'
@@ -2097,7 +2212,28 @@ export function ContainerBayWorkspace({
               </p>
             </div>
 
-            <div className="flex items-center space-x-1.5 shrink-0">
+            <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="delete-selected-cargo-btn"
+                disabled={selectedPalletKeys.size === 0}
+                onClick={handleRemoveSelectedFromPlan}
+                className={`px-2 py-1.5 text-[11px] rounded-lg border font-semibold inline-flex items-center space-x-1 transition-colors ${
+                  selectedPalletKeys.size > 0
+                    ? 'bg-red-50 hover:bg-red-100 text-red-600 border-red-200 shadow-2xs cursor-pointer'
+                    : 'bg-surface-secondary/60 text-content-muted border-divider opacity-60 cursor-not-allowed'
+                }`}
+                title={
+                  selectedPalletKeys.size > 0
+                    ? `Remove ${selectedPalletKeys.size} checked pallet(s) / invoice(s) from this Container Plan`
+                    : 'Select invoice(s) or pallets below to remove from this plan'
+                }
+                aria-label="Remove selected invoices or pallets from plan"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {selectedPalletKeys.size > 0 && <span>{selectedPalletKeys.size}</span>}
+              </button>
+
               <button
                 type="button"
                 data-testid="pull-ready-invoice-btn"
@@ -2207,7 +2343,7 @@ export function ContainerBayWorkspace({
           </div>
 
           {/* Invoice Accordion Blocks */}
-          <div className="space-y-2.5">
+          <div className="space-y-2.5 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
             {filteredInvoiceGroups.length === 0 ? (
               <div className="p-8 text-center text-xs text-content-secondary border border-dashed border-divider rounded-xl space-y-2">
                 <p>No invoices or pallets match your filter.</p>
@@ -2282,6 +2418,19 @@ export function ContainerBayWorkspace({
                         >
                           {group.allocatedAnywhereCount}/{group.pallets.length} placed
                         </span>
+                        <button
+                          type="button"
+                          data-testid={`remove-invoice-btn-${group.invoiceNumber}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRemoveInvoiceFromPlan(group.invoiceNumber, group.pallets);
+                          }}
+                          className="p-1 rounded-md text-content-muted hover:text-state-error hover:bg-red-50 transition-colors cursor-pointer"
+                          title={`Remove invoice #${group.invoiceNumber} from this plan`}
+                          aria-label={`Remove invoice ${group.invoiceNumber}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
 
@@ -2521,6 +2670,7 @@ export function ContainerBayWorkspace({
               </div>
             </div>
           )}
+        </div>
         </div>
 
         {/* =========================================================================
@@ -3136,8 +3286,9 @@ export function ContainerBayWorkspace({
                 <ShippingBillPairsEditor
                   shippingBillNumbers={shippingBillNumbers}
                   shippingBillDate={shippingBillDate}
-                  shippingBillEntries={shipmentJson.shippingBillEntries}
+                  shippingBillEntries={shippingBillEntries}
                   onChange={(next) => {
+                    setShippingBillEntries(next.shippingBillEntries);
                     setShippingBillNumbers(next.shippingBillNumbers);
                     setShippingBillDate(next.shippingBillDate);
                   }}
