@@ -2201,6 +2201,7 @@ export function buildShipmentFromStockPallets(
     const netKg = p.netWeightKg ? toExactWeight(p.netWeightKg * ratio) : 0;
 
     return {
+      id: p.id,
       palletNumber: String(p.palletNumber || idx + 1),
       modelCode: p.model || 'STANDARD',
       brand: p.brand || '',
@@ -2384,6 +2385,7 @@ export function buildShipmentFromInventoryInvoices(
 
       return {
         ...(tpl || {}),
+        id: sp.id,
         palletNumber: pNum,
         modelCode: sp.model || tpl?.modelCode || 'STANDARD',
         brand: sp.brand || tpl?.brand || '',

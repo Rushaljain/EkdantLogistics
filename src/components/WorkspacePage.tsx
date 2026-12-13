@@ -42,8 +42,15 @@ import {
   executeWorkspaceDispatch,
   verifyPalletsAvailableForDispatch,
   formatToDDMMYYYY,
-  markLedgerDocumentCreated
+  markLedgerDocumentCreated,
+  toExactWeight
 } from '../utils/inventoryStore.ts';
+import {
+  partitionContainersByReadiness,
+  resolveLedgerPalletIdsForWorkspacePallets,
+  resolvePalletInvoiceNumber
+} from '../utils/containerPlanHelpers.ts';
+import { normalizeShippingMarksWithPalletRanges, resolveShipmentBrandsLabel } from '../utils/manifestKeywordReference.ts';
 import { generateManifestHtml } from '../utils/documentExporter.ts';
 import { archiveGeneratedManifestToVault } from '../utils/documentVault.ts';
 import { InventoryStockSelector } from './InventoryStockSelector.tsx';
@@ -198,6 +205,12 @@ export function WorkspacePage({
   // Sprint 6: Invoice Selection Modal, Closed-Loop Dispatch & Download Choice
   const [showInvoiceSelectorModal, setShowInvoiceSelectorModal] = useState(false);
   const [showDownloadChoiceModal, setShowDownloadChoiceModal] = useState(false);
+  const [partialDispatchPrompt, setPartialDispatchPrompt] = useState<{
+    readyContainers: NonNullable<ExtractedShipmentJSON['containers']>;
+    draftContainers: NonNullable<ExtractedShipmentJSON['containers']>;
+    readyPallets: ExtractedShipmentJSON['pallets'];
+    remainingPallets: ExtractedShipmentJSON['pallets'];
+  } | null>(null);
   const [isBatchDownloading, setIsBatchDownloading] = useState(false);
   const [dispatchToast, setDispatchToast] = useState<{ text: string; tone: 'success' | 'warning' } | null>(null);
   const [isVerifyingDispatch, setIsVerifyingDispatch] = useState(false);
@@ -348,72 +361,231 @@ export function WorkspacePage({
     }
   };
 
-  const handleExecuteWorkspaceDispatch = async () => {
-    if (isVerifyingDispatch) return;
-    setDispatchConflictError(null);
-
-    const validation = validateShipmentSpecsForDispatch(shipmentJson);
-    if (!validation.ok) {
-      notifyMissingContainerSpecs(validation.missingSummary);
-      return;
-    }
-
-    const containers = shipmentJson.containers || [];
+  const runDispatchForSubset = async (
+    targetShipment: ExtractedShipmentJSON,
+    remainingAfterDispatch?: ExtractedShipmentJSON | null
+  ) => {
+    const containers = targetShipment.containers || [];
     const combinedContainerNo = containers.length > 0
       ? containers.map((c) => c.containerNumber.trim()).filter(Boolean).join(', ')
-      : shipmentJson.containerNumber.trim();
+      : targetShipment.containerNumber.trim();
     const combinedSealNo = containers.length > 0
       ? containers.map((c) => c.sealNumber.trim()).filter(Boolean).join(', ')
-      : shipmentJson.sealNumber.trim();
+      : targetShipment.sealNumber.trim();
     const today = formatToDDMMYYYY(new Date());
 
     setIsVerifyingDispatch(true);
     try {
-      const guard = await verifyPalletsAvailableForDispatch(shipmentJson);
+      const guard = await verifyPalletsAvailableForDispatch(targetShipment);
       if (!guard.ok) {
         setDispatchConflictError(guard.conflictMessage);
         showWorkspaceToast(guard.conflictMessage, 'warning', 6500);
         return;
       }
 
-      const { stuffedCount } = executeWorkspaceDispatch(shipmentJson, {
+      const { stuffedCount } = executeWorkspaceDispatch(targetShipment, {
         containerNo: combinedContainerNo,
         sealNo: combinedSealNo,
-        shippingBillNo: shipmentJson.shippingBillNumbers?.trim() || '',
-        shippingBillDate: shipmentJson.shippingBillDate?.trim() || shipmentJson.invoiceDates?.[0]?.trim() || today,
-        stuffingDate: shipmentJson.stuffingDate?.trim() || today,
-        portGateInDate: shipmentJson.portGateInDate?.trim() || today,
-        vehicleNo: shipmentJson.dispatchVehicleNo?.trim() || ''
+        shippingBillNo: targetShipment.shippingBillNumbers?.trim() || '',
+        shippingBillDate: targetShipment.shippingBillDate?.trim() || targetShipment.invoiceDates?.[0]?.trim() || today,
+        stuffingDate: targetShipment.stuffingDate?.trim() || today,
+        portGateInDate: targetShipment.portGateInDate?.trim() || today,
+        vehicleNo: targetShipment.dispatchVehicleNo?.trim() || ''
       });
 
-      const updated: ExtractedShipmentJSON = {
-        ...shipmentJson,
+      const dispatchedDocPayload: ExtractedShipmentJSON = {
+        ...targetShipment,
         containerNumber: combinedContainerNo,
         sealNumber: combinedSealNo,
         isDispatched: true,
         dispatchedAt: new Date().toISOString()
       };
-      onUpdateShipment(updated);
-      syncStage2FieldsToLedger(updated);
+      syncStage2FieldsToLedger(dispatchedDocPayload);
 
-      if (updated.containers && updated.containers.length > 1) {
-        updated.containers.forEach((c) => {
-          archiveWorkspaceDoc('DG', buildContainerScopedShipment(updated, c.id));
+      if (dispatchedDocPayload.containers && dispatchedDocPayload.containers.length > 1) {
+        dispatchedDocPayload.containers.forEach((c) => {
+          archiveWorkspaceDoc('DG', buildContainerScopedShipment(dispatchedDocPayload, c.id));
         });
       } else {
-        archiveWorkspaceDoc('DG', updated);
+        archiveWorkspaceDoc('DG', dispatchedDocPayload);
       }
-      archiveWorkspaceDoc('BL', updated);
+      archiveWorkspaceDoc('BL', dispatchedDocPayload);
 
-      const totalUnits = shipmentJson.totalBoxes || 0;
+      if (remainingAfterDispatch) {
+        onUpdateShipment({
+          ...remainingAfterDispatch,
+          dispatchedAt: dispatchedDocPayload.dispatchedAt
+        });
+      } else {
+        onUpdateShipment(dispatchedDocPayload);
+      }
+
+      const totalUnits = targetShipment.totalBoxes || 0;
+      const suffix = remainingAfterDispatch
+        ? ` Remaining ${remainingAfterDispatch.pallets.length} pallet(s) kept in Draft Plan.`
+        : '';
       showWorkspaceToast(
-        `Dispatched (${combinedContainerNo}) — ${totalUnits} units (${stuffedCount} pallets) deducted from inventory.`,
+        `Dispatched (${combinedContainerNo}) — ${totalUnits} units (${stuffedCount} pallets) deducted from inventory.${suffix}`,
         'success',
-        4500
+        5000
       );
     } finally {
       setIsVerifyingDispatch(false);
     }
+  };
+
+  const handleExecuteWorkspaceDispatch = async () => {
+    if (isVerifyingDispatch) return;
+    setDispatchConflictError(null);
+
+    const validation = validateShipmentSpecsForDispatch(shipmentJson);
+    const { readyContainers, draftContainers, readyPallets, remainingPallets } = partitionContainersByReadiness(shipmentJson);
+
+    const sharedMissing =
+      !shipmentJson.bookingNumber?.trim() ||
+      !shipmentJson.carrierName?.trim() ||
+      !shipmentJson.vesselName?.trim();
+
+    // If zero containers are ready or shared carrier/booking/vessel details missing -> guide to specs
+    if (readyContainers.length === 0 || sharedMissing) {
+      notifyMissingContainerSpecs(validation.missingSummary);
+      return;
+    }
+
+    // If some containers are ready and others are unfinished drafts (or unallocated pallets remain) -> ask nicely
+    if (draftContainers.length > 0 || remainingPallets.length > 0) {
+      setPartialDispatchPrompt({
+        readyContainers,
+        draftContainers,
+        readyPallets,
+        remainingPallets
+      });
+      return;
+    }
+
+    if (!validation.ok) {
+      notifyMissingContainerSpecs(validation.missingSummary);
+      return;
+    }
+
+    await runDispatchForSubset(shipmentJson);
+  };
+
+  const handleConfirmPartialDispatch = async () => {
+    if (!partialDispatchPrompt) return;
+    const { readyContainers, draftContainers, readyPallets, remainingPallets } = partialDispatchPrompt;
+    setPartialDispatchPrompt(null);
+
+    const readyIdxByPalletNum = new Map<string, number>();
+    readyPallets.forEach((p, idx) => {
+      if (p.palletNumber) readyIdxByPalletNum.set(String(p.palletNumber).trim(), idx);
+    });
+
+    const remappedReadyContainers = readyContainers.map((c) => {
+      const assignedNums = (c.assignedPalletIds || []).map((n) => String(n).trim()).filter(Boolean);
+      const mappedIndices = assignedNums
+        .map((num) => readyIdxByPalletNum.get(num))
+        .filter((i): i is number => i !== undefined);
+      return {
+        ...c,
+        palletIndices: mappedIndices
+      };
+    });
+
+    const readyResolved = resolveLedgerPalletIdsForWorkspacePallets(readyPallets, shipmentJson);
+    const readyGross = toExactWeight(readyPallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0));
+    const readyNet = toExactWeight(readyPallets.reduce((s, p) => s + (p.netWeightKg || 0), 0));
+    const readyBoxes = readyPallets.reduce((s, p) => s + (p.boxCount || 0), 0);
+    const readyTare = remappedReadyContainers.reduce((s, c) => s + (c.tareWeightKg || 0), 0);
+    const readyInvs = readyResolved.invoiceNumbers.length > 0
+      ? readyResolved.invoiceNumbers
+      : Array.from(new Set(readyPallets.map((p) => resolvePalletInvoiceNumber(p, shipmentJson)).filter((i) => i !== 'UNASSIGNED')));
+
+    const dispatchSubset: ExtractedShipmentJSON = {
+      ...shipmentJson,
+      uploadMode: readyInvs.length > 1 ? 'MULTI_INVOICE' : 'SINGLE_INVOICE',
+      invoiceNumbers: readyInvs.length > 0 ? readyInvs : shipmentJson.invoiceNumbers,
+      brandName: resolveShipmentBrandsLabel({ ...shipmentJson, pallets: readyPallets }),
+      shippingMarks: normalizeShippingMarksWithPalletRanges(shipmentJson.shippingMarks || '', readyPallets),
+      pallets: readyPallets,
+      containers: remappedReadyContainers,
+      totalPallets: readyPallets.length,
+      totalBoxes: readyBoxes,
+      totalPackages: readyBoxes,
+      grossWeightKg: readyGross,
+      netWeightKg: readyNet,
+      tareWeightKg: readyTare || shipmentJson.tareWeightKg,
+      sourceLedgerIds: readyResolved.ledgerIds.length > 0 ? readyResolved.ledgerIds : shipmentJson.sourceLedgerIds,
+      selectedPalletIds: readyResolved.ledgerPalletIds
+    };
+
+    const remIdxByPalletNum = new Map<string, number>();
+    remainingPallets.forEach((p, idx) => {
+      if (p.palletNumber) remIdxByPalletNum.set(String(p.palletNumber).trim(), idx);
+    });
+
+    const remappedDraftContainers = (draftContainers.length > 0
+      ? draftContainers
+      : [{
+          id: 'container-1',
+          label: 'Container 1',
+          containerNumber: '',
+          sealNumber: '',
+          containerType: '20GP' as const,
+          maxPayloadKg: 25000,
+          maxPallets: 34,
+          tareWeightKg: 2150,
+          palletIndices: [],
+          pallets: [],
+          assignedPalletIds: [],
+          totalGrossWeightKg: 0,
+          totalNetWeightKg: 0,
+          totalPackages: 0,
+          isOverweight: false,
+          hasDangerousGoods: false
+        }]
+    ).map((c, idx) => {
+      const assignedNums = (c.assignedPalletIds || []).map((n) => String(n).trim()).filter(Boolean);
+      const mappedIndices = assignedNums
+        .map((num) => remIdxByPalletNum.get(num))
+        .filter((i): i is number => i !== undefined);
+      return {
+        ...c,
+        label: c.label || `Container ${idx + 1}`,
+        palletIndices: mappedIndices
+      };
+    });
+
+    const remResolved = resolveLedgerPalletIdsForWorkspacePallets(remainingPallets, shipmentJson);
+    const remGross = toExactWeight(remainingPallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0));
+    const remNet = toExactWeight(remainingPallets.reduce((s, p) => s + (p.netWeightKg || 0), 0));
+    const remBoxes = remainingPallets.reduce((s, p) => s + (p.boxCount || 0), 0);
+    const remInvs = remResolved.invoiceNumbers.length > 0
+      ? remResolved.invoiceNumbers
+      : Array.from(new Set(remainingPallets.map((p) => resolvePalletInvoiceNumber(p, shipmentJson)).filter((i) => i !== 'UNASSIGNED')));
+
+    const remainingDraft: ExtractedShipmentJSON = {
+      ...shipmentJson,
+      isDispatched: false,
+      uploadMode: remInvs.length > 1 ? 'MULTI_INVOICE' : 'SINGLE_INVOICE',
+      invoiceNumbers: remInvs,
+      brandName: resolveShipmentBrandsLabel({ ...shipmentJson, pallets: remainingPallets }),
+      shippingMarks: normalizeShippingMarksWithPalletRanges(shipmentJson.shippingMarks || '', remainingPallets),
+      containerNumber: remappedDraftContainers[0]?.containerNumber || '',
+      sealNumber: remappedDraftContainers[0]?.sealNumber || '',
+      pallets: remainingPallets,
+      containers: remappedDraftContainers,
+      totalPallets: remainingPallets.length,
+      totalBoxes: remBoxes,
+      totalPackages: remBoxes,
+      grossWeightKg: remGross,
+      netWeightKg: remNet,
+      tareWeightKg: remappedDraftContainers.reduce((s, c) => s + (c.tareWeightKg || 0), 0) || 2150,
+      sourceLedgerIds: remResolved.ledgerIds,
+      selectedPalletIds: remResolved.ledgerPalletIds
+    };
+
+    await runDispatchForSubset(dispatchSubset, remainingPallets.length > 0 ? remainingDraft : null);
   };
 
   // Stage-2 Pending Fields Tracking & Instant Cycling
@@ -1518,6 +1690,65 @@ export function WorkspacePage({
               }}
               onCancel={() => setShowInvoiceSelectorModal(false)}
             />
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Partial Container Dispatch Prompt (When some containers are ready and others are drafts) */}
+      {partialDispatchPrompt && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            data-testid="partial-dispatch-modal"
+            className="bg-surface border border-divider rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between pb-2.5 border-b border-divider">
+              <div className="flex items-center space-x-2 text-sm font-bold text-content-primary">
+                <Boxes className="w-4 h-4 text-emerald-600" />
+                <span>Dispatch Ready Container(s)?</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPartialDispatchPrompt(null)}
+                className="text-content-muted hover:text-content-primary cursor-pointer p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 text-xs text-content-secondary leading-relaxed">
+              <p>
+                <strong className="text-emerald-700">{partialDispatchPrompt.readyContainers.length} container(s)</strong> (
+                {partialDispatchPrompt.readyPallets.length} pallets:{' '}
+                {partialDispatchPrompt.readyContainers.map((c) => c.containerNumber).filter(Boolean).join(', ')}) have full specifications and are ready for Stock-Out.
+              </p>
+              <p>
+                Remaining in plan: <strong>{partialDispatchPrompt.draftContainers.length}</strong> draft container(s) &bull;{' '}
+                <strong>{partialDispatchPrompt.remainingPallets.length}</strong> pallet(s). Those will stay saved in your Container Plan for later completion.
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:justify-end gap-2 pt-2 border-t border-divider">
+              <button
+                type="button"
+                onClick={() => {
+                  setPartialDispatchPrompt(null);
+                  notifyMissingContainerSpecs('Complete remaining draft containers or remove unused empty containers');
+                }}
+                className="px-3.5 py-2 rounded-xl border border-divider bg-surface hover:bg-surface-secondary text-xs font-semibold text-content-primary cursor-pointer"
+              >
+                Finish Remaining Containers
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-partial-dispatch-btn"
+                onClick={() => {
+                  void handleConfirmPartialDispatch();
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm cursor-pointer"
+              >
+                Dispatch Ready Container(s)
+              </button>
+            </div>
           </div>
         </div>
       )}

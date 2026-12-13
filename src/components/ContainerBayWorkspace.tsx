@@ -18,10 +18,16 @@ import {
   Package,
   CheckCircle2,
   Save,
-  AlertTriangle
+  AlertTriangle,
+  FileText,
+  Search,
+  FolderOpen,
+  Clock,
+  Check
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import type {
+  CFSLedgerEntry,
   ExtractedShipmentJSON,
   ExtractedPallet,
   ContainerType,
@@ -36,7 +42,18 @@ import {
 } from '../utils/manifestKeywordReference.ts';
 import { toExactWeight, getFloorStockItems, recordMovementLog, formatToDDMMYYYY, syncStage2FieldsToLedger } from '../utils/inventoryStore.ts';
 import { saveDocumentToVault } from '../utils/documentVault.ts';
+import {
+  groupPalletsByInvoice,
+  isContainerItemSpecsReady,
+  mergeReadyInvoicesIntoShipment,
+  getSavedContainerPlans,
+  upsertSavedContainerPlan,
+  deleteSavedContainerPlan,
+  type SavedContainerPlan
+} from '../utils/containerPlanHelpers.ts';
 import { DateInput } from './DateInput.tsx';
+import { PullReadyInvoiceModal } from './PullReadyInvoiceModal.tsx';
+import { SavedContainerPlansModal } from './SavedContainerPlansModal.tsx';
 
 export interface ContainerItem {
   id: string;
@@ -247,6 +264,32 @@ export function ContainerBayWorkspace({
 
   const [savedPlanSignature, setSavedPlanSignature] = useState<string | null>(null);
   const [showAddMenu, setShowAddMenu] = useState<boolean>(false);
+
+  // Invoice-grouped picker, multi-select staging, Pull Ready Invoice & Saved Container Plans state
+  const [cargoSearchQuery, setCargoSearchQuery] = useState<string>('');
+  const [collapsedInvoices, setCollapsedInvoices] = useState<Set<string>>(() => new Set());
+  const [selectedPalletKeys, setSelectedPalletKeys] = useState<Set<string>>(() => new Set());
+  const [showPullInvoiceModal, setShowPullInvoiceModal] = useState<boolean>(false);
+  const [showSavedPlansModal, setShowSavedPlansModal] = useState<boolean>(false);
+  const [savedPlans, setSavedPlans] = useState<SavedContainerPlan[]>(() => getSavedContainerPlans());
+  const [activeSavedPlanId, setActiveSavedPlanId] = useState<string>(() => {
+    const primaryInv = (shipmentJson.invoiceNumbers?.[0] || '').trim().toUpperCase();
+    const existingMatch = getSavedContainerPlans().find((p) =>
+      primaryInv && (p.shipmentJson.invoiceNumbers || []).some((inv) => inv.trim().toUpperCase() === primaryInv)
+    );
+    return existingMatch?.id || `plan_${Date.now()}`;
+  });
+  const [planNotice, setPlanNotice] = useState<{ text: string; tone: 'info' | 'warning' } | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const leftCargoRef = useRef<HTMLDivElement | null>(null);
+  const bayGridRef = useRef<HTMLDivElement | null>(null);
+  const specsSectionRef = useRef<HTMLDivElement | null>(null);
+
+  const showPlanNotice = (text: string, tone: 'info' | 'warning' = 'info', durationMs = 4000) => {
+    setPlanNotice({ text, tone });
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setPlanNotice(null), durationMs);
+  };
 
   // Pallet Add / Edit modal state
   const [editingPalletIndex, setEditingPalletIndex] = useState<number | null>(null);
@@ -1384,7 +1427,269 @@ export function ContainerBayWorkspace({
 
   const isSaved = savedPlanSignature !== null && savedPlanSignature === currentPlanSignature;
 
-  // Save & Synchronize Equipment back to ExtractedShipmentJSON
+  // Resync workspace state if a partial dispatch removes ready container(s) from shipmentJson
+  const lastDispatchedAtRef = useRef<string | undefined>(shipmentJson.dispatchedAt);
+  useEffect(() => {
+    if (shipmentJson.dispatchedAt && shipmentJson.dispatchedAt !== lastDispatchedAtRef.current) {
+      lastDispatchedAtRef.current = shipmentJson.dispatchedAt;
+      setContainers(initialContainers);
+      setActiveContainerId(initialContainers[0]?.id || 'container-1');
+      setPallets(
+        initialPallets.map((p, idx) => ({
+          ...p,
+          id: p.id || `plt_${p.palletNumber}_${idx}`
+        }))
+      );
+      const nextAlloc: Record<string, string> = {};
+      initialContainers.forEach((c) => {
+        (c.palletIndices || []).forEach((pIdx) => {
+          const p = initialPallets[pIdx];
+          if (p) {
+            nextAlloc[p.palletNumber] = c.id;
+            if (p.id) nextAlloc[p.id] = c.id;
+          }
+        });
+      });
+      setPalletAllocationMap(nextAlloc);
+      setSelectedPalletKeys(new Set());
+      setSavedPlanSignature(null);
+    }
+  }, [shipmentJson.dispatchedAt, initialContainers, initialPallets]);
+
+  const getPalletKey = (p: ExtractedPallet) => String(p.palletNumber || p.id || '');
+
+  const invoiceGroups = useMemo(
+    () => groupPalletsByInvoice(pallets, shipmentJson, palletAllocationMap, activeContainer.id),
+    [pallets, shipmentJson, palletAllocationMap, activeContainer.id]
+  );
+
+  const filteredInvoiceGroups = useMemo(() => {
+    const q = cargoSearchQuery.trim().toLowerCase();
+    if (!q) return invoiceGroups;
+    return invoiceGroups.filter(
+      (g) =>
+        g.invoiceNumber.toLowerCase().includes(q) ||
+        g.brandLabel.toLowerCase().includes(q) ||
+        g.pallets.some(
+          (p) =>
+            String(p.palletNumber).toLowerCase().includes(q) ||
+            (p.modelCode || '').toLowerCase().includes(q)
+        )
+    );
+  }, [invoiceGroups, cargoSearchQuery]);
+
+  const toggleInvoiceExpanded = (invoiceNumber: string) => {
+    setCollapsedInvoices((prev) => {
+      const next = new Set(prev);
+      if (next.has(invoiceNumber)) next.delete(invoiceNumber);
+      else next.add(invoiceNumber);
+      return next;
+    });
+  };
+
+  const togglePalletSelection = (palletKey: string) => {
+    setSelectedPalletKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(palletKey)) next.delete(palletKey);
+      else next.add(palletKey);
+      return next;
+    });
+  };
+
+  const toggleInvoiceGroupSelection = (group: { pallets: ExtractedPallet[] }) => {
+    const unassignedKeys = group.pallets
+      .filter((p) => !palletAllocationMap[p.palletNumber])
+      .map((p) => getPalletKey(p));
+    const targetKeys = unassignedKeys.length > 0 ? unassignedKeys : group.pallets.map((p) => getPalletKey(p));
+    const allSelected = targetKeys.length > 0 && targetKeys.every((k) => selectedPalletKeys.has(k));
+
+    setSelectedPalletKeys((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        group.pallets.forEach((p) => next.delete(getPalletKey(p)));
+      } else {
+        targetKeys.forEach((k) => next.add(k));
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAllUnassignedPallets = () => {
+    const unassigned = pallets.filter((p) => !palletAllocationMap[p.palletNumber]);
+    setSelectedPalletKeys(new Set(unassigned.map((p) => getPalletKey(p))));
+  };
+
+  const handleQuickAddContainer = (): ContainerItem => {
+    const nextIdx = getNextContainerNum(containers);
+    const newId = `container-${nextIdx}`;
+    const newCont: ContainerItem = {
+      id: newId,
+      label: `Container ${nextIdx}`,
+      containerNumber: '',
+      sealNumber: '',
+      containerType: '20GP',
+      tareWeightKg: GP_SPECS.tareWeightKg,
+      bookingNumber
+    };
+    setContainers((prev) => [...prev, newCont]);
+    setActiveContainerId(newId);
+    setTimeout(() => scrollContainerIntoView(newId), 60);
+    showPlanNotice(`Added Container ${nextIdx} — select pallets on the left to load it.`, 'info');
+    return newCont;
+  };
+
+  const handleAssignSelectedToContainer = (createNewContainerFirst = false) => {
+    if (selectedPalletKeys.size === 0) return;
+    let targetCont = activeContainer;
+    if (createNewContainerFirst) {
+      targetCont = handleQuickAddContainer();
+    }
+
+    const cSpecs = CONTAINER_SPECS[targetCont.containerType || '20GP'] || GP_SPECS;
+    const currentInTarget = pallets.filter((p) => palletAllocationMap[p.palletNumber] === targetCont.id);
+    let runningCount = currentInTarget.length;
+    let runningGross = currentInTarget.reduce((s, p) => s + (p.grossWeightKg || 0), 0);
+
+    const assignedNums: string[] = [];
+    const overflowNums: string[] = [];
+
+    pallets.forEach((p) => {
+      const key = getPalletKey(p);
+      if (!selectedPalletKeys.has(key)) return;
+      if (palletAllocationMap[p.palletNumber] === targetCont.id) {
+        assignedNums.push(p.palletNumber);
+        return;
+      }
+      if (runningCount + 1 <= cSpecs.maxPallets && runningGross + (p.grossWeightKg || 0) <= cSpecs.maxPayloadKg) {
+        runningCount += 1;
+        runningGross += p.grossWeightKg || 0;
+        assignedNums.push(p.palletNumber);
+      } else {
+        overflowNums.push(p.palletNumber);
+      }
+    });
+
+    if (assignedNums.length > 0) {
+      setPalletAllocationMap((prev) => {
+        const next = { ...prev };
+        assignedNums.forEach((pNum) => {
+          next[pNum] = targetCont.id;
+        });
+        return next;
+      });
+    }
+
+    setSelectedPalletKeys(new Set(overflowNums));
+    if (overflowNums.length > 0) {
+      showPlanNotice(
+        `Loaded ${assignedNums.length} pallet(s) into ${targetCont.label}. ${overflowNums.length} exceed 20'GP limit (${cSpecs.maxPallets}p / ${cSpecs.maxPayloadKg.toLocaleString()} kg) — click "+ New Container" to place them.`,
+        'warning',
+        5500
+      );
+    } else if (assignedNums.length > 0) {
+      showPlanNotice(`Loaded ${assignedNums.length} pallet(s) into ${targetCont.label}.`, 'info');
+    }
+  };
+
+  const handleRemoveSelectedFromContainers = () => {
+    if (selectedPalletKeys.size === 0) return;
+    setPalletAllocationMap((prev) => {
+      const next = { ...prev };
+      selectedPalletKeys.forEach((key) => {
+        delete next[key];
+      });
+      return next;
+    });
+    const removedCount = selectedPalletKeys.size;
+    setSelectedPalletKeys(new Set());
+    showPlanNotice(`Removed ${removedCount} pallet(s) from containers back to Unassigned.`, 'info');
+  };
+
+  const handleConfirmPullInvoices = (
+    selections: Array<{ entry: CFSLedgerEntry; palletIds: string[] }>,
+    assignToActive: boolean
+  ) => {
+    const currentSnapshot: ExtractedShipmentJSON = {
+      ...shipmentJson,
+      pallets,
+      carrierName: carrierName.trim(),
+      vesselName: vesselName.trim(),
+      voyageNumber: voyageNumber.trim(),
+      bookingNumber: bookingNumber.trim(),
+      shippingBillNumbers: shippingBillNumbers.trim(),
+      shippingBillDate: shippingBillDate.trim(),
+      stuffingDate: stuffingDate.trim(),
+      portGateInDate: portGateInDate.trim()
+    };
+
+    const { updatedShipment, addedPallets, assignedCount, overflowCount } = mergeReadyInvoicesIntoShipment(
+      currentSnapshot,
+      selections,
+      assignToActive
+        ? {
+            assignToContainerId: activeContainer.id,
+            currentAllocatedCountInTarget: allocatedPalletsList.length,
+            currentAllocatedGrossInTarget: cargoGrossWeight
+          }
+        : undefined
+    );
+
+    if (addedPallets.length === 0) {
+      setShowPullInvoiceModal(false);
+      showPlanNotice('Selected pallets are already present in this Container Plan.', 'warning');
+      return;
+    }
+
+    setPallets((prev) => [...prev, ...addedPallets]);
+
+    if (assignToActive && assignedCount > 0) {
+      const cSpecs = CONTAINER_SPECS[activeContainer.containerType || '20GP'] || GP_SPECS;
+      let count = allocatedPalletsList.length;
+      let gross = cargoGrossWeight;
+      const toAssign: string[] = [];
+      addedPallets.forEach((p) => {
+        if (count + 1 <= cSpecs.maxPallets && gross + (p.grossWeightKg || 0) <= cSpecs.maxPayloadKg) {
+          count += 1;
+          gross += p.grossWeightKg || 0;
+          toAssign.push(p.palletNumber);
+        }
+      });
+      if (toAssign.length > 0) {
+        setPalletAllocationMap((prev) => {
+          const next = { ...prev };
+          toAssign.forEach((num) => {
+            next[num] = activeContainer.id;
+          });
+          return next;
+        });
+      }
+    }
+
+    // Ensure pulled invoice groups stay expanded cleanly
+    setCollapsedInvoices((prev) => {
+      const next = new Set(prev);
+      selections.forEach((s) => next.delete(s.entry.customInvoiceNo));
+      return next;
+    });
+
+    onUpdateShipment(updatedShipment);
+    setShowPullInvoiceModal(false);
+
+    const invCount = selections.length;
+    if (overflowCount > 0) {
+      showPlanNotice(
+        `Added ${addedPallets.length} pallets from ${invCount} invoice(s). Loaded ${assignedCount} into ${activeContainer.label}; ${overflowCount} remain unassigned due to 34p/25,000 kg capacity.`,
+        'warning',
+        5500
+      );
+    } else if (assignToActive && assignedCount > 0) {
+      showPlanNotice(`Added ${addedPallets.length} pallets from ${invCount} invoice(s) into ${activeContainer.label}.`, 'info');
+    } else {
+      showPlanNotice(`Added ${addedPallets.length} pallets from ${invCount} invoice(s) to Cargo & Invoices list.`, 'info');
+    }
+  };
+
+  // Save & Synchronize Equipment back to ExtractedShipmentJSON & Saved Container Plans
   const handleApplyAndSync = () => {
     const contNums = containers.map((c) => c.containerNumber.trim()).filter(Boolean);
     const sealNums = containers.map((c) => c.sealNumber.trim()).filter(Boolean);
@@ -1460,6 +1765,87 @@ export function ContainerBayWorkspace({
     syncStage2FieldsToLedger(updated);
     setSavedPlanSignature(currentPlanSignature);
     onClearMissingSpecsHighlight?.();
+
+    // Persist incremental container plan snapshot so user can pause & add more containers/invoices later
+    const readyCount = mappedContainers.filter((c) =>
+      isContainerItemSpecsReady(c, (c.palletIndices || []).length)
+    ).length;
+    const customerShort = (updated.consigneeName || 'Shipment').split(/\s+/).slice(0, 3).join(' ');
+    const invSummary = (updated.invoiceNumbers || []).slice(0, 2).join(', ');
+    const planTitle = invSummary ? `${customerShort} — ${invSummary}` : customerShort;
+    const planSnapshot: SavedContainerPlan = {
+      id: activeSavedPlanId,
+      title: planTitle,
+      customer: updated.consigneeName || '',
+      updatedAt: new Date().toISOString(),
+      activeContainerId: activeContainer.id,
+      shipmentJson: JSON.parse(JSON.stringify(updated)),
+      palletAllocationMap: { ...palletAllocationMap },
+      containerCount: mappedContainers.length,
+      readyContainerCount: readyCount,
+      totalAllocatedPallets: allAllocatedPallets.length,
+      reservedLedgerPalletIds: [
+        ...(updated.selectedPalletIds || []),
+        ...pallets.map((p) => p.id || '').filter((id) => id && !id.startsWith('plt_'))
+      ]
+    };
+    setSavedPlans(upsertSavedContainerPlan(planSnapshot));
+  };
+
+  const handleLoadSavedPlan = (plan: SavedContainerPlan) => {
+    const restShipment = plan.shipmentJson;
+    const restoredConts: ContainerItem[] = (restShipment.containers || []).map((c, idx) => ({
+      id: c.id || `container-${idx + 1}`,
+      label: c.label || `Container ${idx + 1}`,
+      containerNumber: c.containerNumber || '',
+      sealNumber: c.sealNumber || '',
+      containerType: '20GP',
+      tareWeightKg: c.tareWeightKg || GP_SPECS.tareWeightKg,
+      bookingNumber: c.bookingNumber || restShipment.bookingNumber || '',
+      palletIndices: c.palletIndices || []
+    }));
+    const safeConts = restoredConts.length > 0
+      ? restoredConts
+      : [{
+          id: 'container-1',
+          label: 'Container 1',
+          containerNumber: '',
+          sealNumber: '',
+          containerType: '20GP' as ContainerType,
+          tareWeightKg: GP_SPECS.tareWeightKg,
+          bookingNumber: restShipment.bookingNumber || '',
+          palletIndices: []
+        }];
+
+    setContainers(safeConts);
+    setActiveContainerId(
+      safeConts.some((c) => c.id === plan.activeContainerId) ? plan.activeContainerId : safeConts[0].id
+    );
+    setPallets(
+      (restShipment.pallets || []).map((p, idx) => ({
+        ...p,
+        id: p.id || `plt_${p.palletNumber}_${idx}`
+      }))
+    );
+    setPalletAllocationMap({ ...(plan.palletAllocationMap || {}) });
+    setCarrierName(restShipment.carrierName || '');
+    setVesselName(restShipment.vesselName || '');
+    setVoyageNumber(restShipment.voyageNumber || '');
+    setBookingNumber(restShipment.bookingNumber || '');
+    setShippingBillNumbers(restShipment.shippingBillNumbers || '');
+    setShippingBillDate(restShipment.shippingBillDate || restShipment.invoiceDates?.[0] || '');
+    setStuffingDate(restShipment.stuffingDate || getTodayFormattedDDMMYYYY());
+    setPortGateInDate(restShipment.portGateInDate || '');
+    setActiveSavedPlanId(plan.id);
+    setSelectedPalletKeys(new Set());
+    setSavedPlanSignature(null);
+    setShowSavedPlansModal(false);
+    onUpdateShipment(restShipment);
+    showPlanNotice(`Loaded saved plan "${plan.title}".`, 'info');
+  };
+
+  const handleDeletePlanFromModal = (planId: string) => {
+    setSavedPlans(deleteSavedContainerPlan(planId));
   };
 
   const syncRef = useRef(handleApplyAndSync);
@@ -1473,14 +1859,133 @@ export function ContainerBayWorkspace({
     }
   }, [registerSyncHandler]);
 
+  const activeContSpecsReady = isContainerItemSpecsReady(activeContainer, allocatedPalletsList.length);
+  const sharedSpecsReady = Boolean(bookingNumber.trim() && carrierName.trim() && vesselName.trim());
+  const allSpecsStepReady = containers.some((c) => {
+    const cnt = pallets.filter((p) => palletAllocationMap[p.palletNumber] === c.id).length;
+    return isContainerItemSpecsReady(c, cnt);
+  }) && sharedSpecsReady;
+
   return (
-    <div className="w-full max-w-[1700px] mx-auto space-y-6 pb-36 px-1 sm:px-2">
-      {/* Main Grid: 5 Cols Left (Pallets List) | 7 Cols Right (Bay Grid & Equipment) */}
+    <div className="w-full max-w-[1700px] mx-auto space-y-4 pb-36 px-1 sm:px-2">
+      {/* Guided 3-Step Flow Banner & Saved Container Plans Bar */}
+      <div className="bg-surface border border-divider rounded-2xl p-3 shadow-xs flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 flex-1">
+          <button
+            type="button"
+            onClick={() => leftCargoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}
+            className="flex items-center space-x-2.5 px-3 py-2 rounded-xl border border-divider bg-surface-secondary/50 hover:bg-surface-secondary text-left transition-colors cursor-pointer"
+          >
+            <span className="w-6 h-6 rounded-full bg-brand-primary text-brand-primary-text text-xs font-bold flex items-center justify-center shrink-0">
+              1
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-content-primary truncate">Pick Invoices &amp; Pallets</div>
+              <div className="text-[11px] text-content-secondary truncate">
+                {invoiceGroups.length} invoice{invoiceGroups.length === 1 ? '' : 's'} &bull; {allAllocatedPallets.length}/{pallets.length} placed
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => bayGridRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+            className="flex items-center space-x-2.5 px-3 py-2 rounded-xl border border-divider bg-surface-secondary/50 hover:bg-surface-secondary text-left transition-colors cursor-pointer"
+          >
+            <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center shrink-0 ${
+              allocatedPalletsList.length > 0 ? 'bg-emerald-600 text-white' : 'bg-surface border border-divider text-content-secondary'
+            }`}>
+              2
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-content-primary truncate">Load {activeContainer.containerNumber || activeContainer.label}</div>
+              <div className="text-[11px] text-content-secondary truncate">
+                {allocatedPalletsList.length}/{specs.maxPallets}p &bull; {cargoGrossWeight.toLocaleString()} kg
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => specsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+            className="flex items-center space-x-2.5 px-3 py-2 rounded-xl border border-divider bg-surface-secondary/50 hover:bg-surface-secondary text-left transition-colors cursor-pointer"
+          >
+            <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center shrink-0 ${
+              allSpecsStepReady && isSaved ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'
+            }`}>
+              3
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-content-primary truncate">Container Specs &amp; Save</div>
+              <div className="text-[11px] text-content-secondary truncate">
+                {activeContSpecsReady && sharedSpecsReady
+                  ? isSaved
+                    ? 'Ready & Saved'
+                    : 'Specs Complete — Save'
+                  : 'Fill Container, Seal & Vessel'}
+              </div>
+            </div>
+          </button>
+        </div>
+
+        {/* Right Controls: Saved Plans Switcher & Quick Save */}
+        <div className="flex items-center space-x-2 shrink-0 justify-end">
+          <button
+            type="button"
+            data-testid="open-saved-plans-btn"
+            onClick={() => {
+              setSavedPlans(getSavedContainerPlans());
+              setShowSavedPlansModal(true);
+            }}
+            className="px-3 py-2 rounded-xl border border-divider bg-surface hover:bg-surface-secondary text-xs font-semibold text-content-primary inline-flex items-center space-x-1.5 cursor-pointer shadow-2xs transition-colors"
+            title="View, resume or switch saved container plans"
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-brand-primary" />
+            <span>Saved Plans ({savedPlans.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleApplyAndSync}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center space-x-1.5 cursor-pointer transition-all ${
+              isSaved
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+            }`}
+          >
+            {isSaved ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
+            <span>{isSaved ? 'Saved' : 'Save Plan'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Transient Non-Blocking Plan Notice Banner */}
+      {planNotice && (
+        <div
+          className={`px-4 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between ${
+            planNotice.tone === 'warning'
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
+              : 'bg-brand-primary-soft/50 border-brand-primary/30 text-content-primary'
+          }`}
+        >
+          <span>{planNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setPlanNotice(null)}
+            className="ml-3 text-content-muted hover:text-content-primary cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Main Grid: 5 Cols Left (Invoice & Pallets Picker) | 7 Cols Right (Bay Grid & Equipment) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* =========================================================================
-            LEFT COLUMN: Pallets & Cargo Inventory (5 Cols)
+            LEFT COLUMN: Invoice-Grouped Cargo & Pallet Multi-Select Picker (5 Cols)
             ========================================================================= */}
         <div
+          ref={leftCargoRef}
           onDragOver={(e) => {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'move';
@@ -1499,49 +2004,44 @@ export function ContainerBayWorkspace({
             }
             setDraggedPalletNumber(null);
           }}
-          className={`lg:col-span-5 bg-surface border rounded-2xl p-4 space-y-3.5 shadow-sm transition-all ${
+          className={`lg:col-span-5 bg-surface border rounded-2xl p-4 space-y-3 shadow-sm transition-all flex flex-col ${
             isDragOverPalletList
               ? 'border-brand-primary ring-2 ring-brand-primary/30 bg-brand-primary-soft/20'
               : 'border-divider'
           }`}
         >
-          <div className="flex items-center justify-between pb-3 border-b border-divider">
+          <div className="flex items-start justify-between gap-2 pb-3 border-b border-divider">
             <div>
               <h3 className="text-xs font-bold text-content-primary uppercase tracking-wider">
-                Extracted Pallets ({pallets.length})
+                Cargo &amp; Invoices ({invoiceGroups.length})
               </h3>
-              <p className="text-[10px] text-content-secondary">
-                {allocatedPalletsList.length} of {pallets.length} allocated to active container
+              <p className="text-[11px] text-content-secondary mt-0.5">
+                {allocatedPalletsList.length} in {activeContainer.containerNumber || activeContainer.label} &bull; {pallets.length} total pallets
               </p>
             </div>
 
-            <div className="flex items-center space-x-1.5">
+            <div className="flex items-center space-x-1.5 shrink-0">
               <button
                 type="button"
-                onClick={handleSelectAllPallets}
-                className="px-2.5 py-1 text-[11px] rounded bg-surface-secondary hover:bg-surface text-content-primary border border-divider font-medium transition-colors"
+                data-testid="pull-ready-invoice-btn"
+                onClick={() => setShowPullInvoiceModal(true)}
+                className="px-2.5 py-1.5 text-[11px] rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text font-semibold flex items-center space-x-1 shadow-xs transition-colors cursor-pointer"
+                title="Add another Ready-to-Dispatch invoice & pallets from Warehouse"
               >
-                All
-              </button>
-              <button
-                type="button"
-                onClick={handleDeselectAllPallets}
-                className="px-2.5 py-1 text-[11px] rounded bg-surface-secondary hover:bg-surface text-content-primary border border-divider font-medium transition-colors"
-              >
-                None
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Invoice</span>
               </button>
 
-              {/* Add Dropdown for Pallet & Container */}
+              {/* Secondary Add Dropdown for Manual Pallet / Loose Stock */}
               <div className="relative">
                 <button
                   type="button"
                   onClick={() => setShowAddMenu((prev) => !prev)}
-                  className="px-2.5 py-1 text-[11px] rounded bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text font-semibold flex items-center space-x-1 shadow-xs transition-colors cursor-pointer"
-                  title="Add Pallet or Container"
+                  className="px-2 py-1.5 text-[11px] rounded-lg bg-surface-secondary hover:bg-surface text-content-primary border border-divider font-medium flex items-center space-x-1 transition-colors cursor-pointer"
+                  title="Manual Pallet, Container or Loose Stock"
                 >
-                  <Plus className="w-3 h-3" />
-                  <span>Add</span>
-                  <ChevronDown className="w-3 h-3 ml-0.5" />
+                  <span>More</span>
+                  <ChevronDown className="w-3 h-3" />
                 </button>
 
                 {showAddMenu && (
@@ -1550,7 +2050,7 @@ export function ContainerBayWorkspace({
                       className="fixed inset-0 z-40"
                       onClick={() => setShowAddMenu(false)}
                     />
-                    <div className="absolute right-0 mt-1 w-38 bg-surface border border-divider rounded-xl shadow-xl py-1 z-50">
+                    <div className="absolute right-0 mt-1 w-44 bg-surface border border-divider rounded-xl shadow-xl py-1 z-50">
                       <button
                         type="button"
                         onClick={() => {
@@ -1560,7 +2060,7 @@ export function ContainerBayWorkspace({
                         className="w-full text-left px-3 py-2 text-xs text-content-primary hover:bg-surface-secondary flex items-center space-x-2 transition-colors cursor-pointer"
                       >
                         <Layers className="w-3.5 h-3.5 text-brand-primary" />
-                        <span className="font-medium">Add Pallet</span>
+                        <span className="font-medium">Add Manual Pallet</span>
                       </button>
                       <button
                         type="button"
@@ -1571,7 +2071,7 @@ export function ContainerBayWorkspace({
                         className="w-full text-left px-3 py-2 text-xs text-content-primary hover:bg-surface-secondary flex items-center space-x-2 transition-colors border-t border-divider/60 cursor-pointer"
                       >
                         <Boxes className="w-3.5 h-3.5 text-brand-accent" />
-                        <span className="font-medium">Add Container</span>
+                        <span className="font-medium">Add Container (Custom)</span>
                       </button>
                       <button
                         type="button"
@@ -1591,218 +2091,314 @@ export function ContainerBayWorkspace({
             </div>
           </div>
 
-          {/* Pallets Card Grid */}
-          <div className="space-y-2 max-h-[580px] overflow-y-auto pr-1">
-            {pallets.length === 0 ? (
-              <div className="p-8 text-center text-xs text-content-secondary border border-dashed border-divider rounded-xl">
-                No pallets extracted. Click &quot;Add &gt; Add Pallet&quot; above to create one.
+          {/* Search & Quick Batch Helpers */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="relative flex-1 min-w-[140px]">
+              <Search className="w-3 h-3 text-content-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={cargoSearchQuery}
+                onChange={(e) => setCargoSearchQuery(e.target.value)}
+                placeholder="Filter invoice # or pallet #..."
+                className="w-full bg-input-bg border border-divider rounded-lg pl-7 pr-2.5 py-1.5 text-[11px] text-content-primary focus:outline-none focus:border-brand-primary"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={handleSelectAllUnassignedPallets}
+              className="px-2 py-1 text-[11px] rounded-lg bg-surface-secondary hover:bg-surface text-content-primary border border-divider font-medium cursor-pointer"
+              title="Select all unassigned pallets"
+            >
+              Pick Unassigned
+            </button>
+            <button
+              type="button"
+              onClick={handleSelectAllPallets}
+              className="px-2 py-1 text-[11px] rounded-lg bg-surface-secondary hover:bg-surface text-content-primary border border-divider font-medium cursor-pointer"
+              title="Fill active container with up to 34 pallets"
+            >
+              All
+            </button>
+            <button
+              type="button"
+              onClick={handleDeselectAllPallets}
+              className="px-2 py-1 text-[11px] rounded-lg bg-surface-secondary hover:bg-surface text-content-primary border border-divider font-medium cursor-pointer"
+              title="Unload all pallets from active container"
+            >
+              None
+            </button>
+          </div>
+
+          {/* Invoice Accordion Blocks */}
+          <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-1 flex-1">
+            {filteredInvoiceGroups.length === 0 ? (
+              <div className="p-8 text-center text-xs text-content-secondary border border-dashed border-divider rounded-xl space-y-2">
+                <p>No invoices or pallets match your filter.</p>
+                <button
+                  type="button"
+                  onClick={() => setShowPullInvoiceModal(true)}
+                  className="px-3 py-1.5 rounded-lg bg-brand-primary text-brand-primary-text text-xs font-semibold cursor-pointer"
+                >
+                  + Add Ready Invoice from Warehouse
+                </button>
               </div>
             ) : (
-              pallets.map((p, idx) => {
-                const assignedContId = palletAllocationMap[p.palletNumber];
-                const isAllocated = assignedContId === activeContainer.id;
-                const otherCont = assignedContId && assignedContId !== activeContainer.id
-                  ? containers.find((c) => c.id === assignedContId)
-                  : null;
-
-                const cardBrand = (p.brand || shipmentJson.brandName || '').trim();
-                const cardInvoice = (
-                  p.invoiceNumber ||
-                  (shipmentJson.invoiceNumbers && shipmentJson.invoiceNumbers.length === 1 ? shipmentJson.invoiceNumbers[0] : undefined) ||
-                  (shipmentJson.invoiceNumbers && shipmentJson.invoiceNumbers.length > 1 && p.sourceFile
-                    ? shipmentJson.invoiceNumbers.find((inv) => p.sourceFile?.toLowerCase().includes(inv.toLowerCase()))
-                    : undefined) ||
-                  ''
-                ).trim();
+              filteredInvoiceGroups.map((group) => {
+                const isExpanded = !collapsedInvoices.has(group.invoiceNumber);
+                const groupKeys = group.pallets.map((p) => getPalletKey(p));
+                const checkedCountInGroup = groupKeys.filter((k) => selectedPalletKeys.has(k)).length;
+                const allGroupChecked = groupKeys.length > 0 && checkedCountInGroup === groupKeys.length;
+                const someGroupChecked = checkedCountInGroup > 0 && checkedCountInGroup < groupKeys.length;
+                const allPlaced = group.allocatedAnywhereCount === group.pallets.length;
 
                 return (
                   <div
-                    key={p.palletNumber || idx}
-                    draggable
-                    onDragStart={(e) => {
-                      setDraggedPalletNumber(p.palletNumber);
-                      e.dataTransfer.setData('text/plain', p.palletNumber);
-                      e.dataTransfer.effectAllowed = 'move';
-                    }}
-                    onDragEnd={() => {
-                      setDraggedPalletNumber(null);
-                      setDragOverContainerId(null);
-                      if (autoScrollTimerRef.current) {
-                        window.clearInterval(autoScrollTimerRef.current);
-                        autoScrollTimerRef.current = null;
-                      }
-                    }}
-                    onClick={() => togglePalletAllocation(p.palletNumber)}
-                    className={`p-3 rounded-xl border cursor-grab active:cursor-grabbing transition-all select-none ${
-                      draggedPalletNumber === p.palletNumber
-                        ? 'opacity-40 border-brand-primary scale-98 shadow-md'
-                        : isAllocated
-                        ? 'bg-brand-primary-soft/40 border-brand-primary/40 text-content-primary shadow-xs'
-                        : otherCont
-                        ? 'bg-amber-500/10 border-amber-500/30 text-content-primary opacity-80'
-                        : 'bg-surface-secondary/60 border-divider text-content-secondary hover:border-brand-primary/30 opacity-75'
-                    }`}
+                    key={group.invoiceNumber}
+                    data-testid={`invoice-group-${group.invoiceNumber}`}
+                    className="rounded-xl border border-divider bg-surface-secondary/35 overflow-hidden"
                   >
-                    <div className="flex items-start justify-between gap-2 mb-2">
-                      <div className="flex items-center space-x-2 min-w-0 flex-wrap gap-y-1">
-                        <GripVertical className="w-3.5 h-3.5 text-content-muted shrink-0 cursor-grab active:cursor-grabbing" />
+                    {/* Invoice Block Header */}
+                    <div className="px-3 py-2.5 bg-surface flex items-center justify-between gap-2 border-b border-divider/60">
+                      <div className="flex items-center space-x-2 min-w-0">
                         <input
                           type="checkbox"
-                          checked={isAllocated}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={() => togglePalletAllocation(p.palletNumber)}
+                          checked={allGroupChecked}
+                          ref={(el) => {
+                            if (el) el.indeterminate = someGroupChecked;
+                          }}
+                          onChange={() => toggleInvoiceGroupSelection(group)}
+                          aria-label={`Select all pallets in invoice ${group.invoiceNumber}`}
                           className="rounded border-divider bg-input-bg text-brand-primary focus:ring-0 cursor-pointer shrink-0"
                         />
-                        <span className="text-xs font-mono font-bold text-brand-primary shrink-0">
-                          {p.palletNumber}
-                        </span>
-                        <span className="text-[11px] font-mono font-semibold text-content-secondary shrink-0">
-                          ({p.boxCount || 0} Units)
-                        </span>
-                        {p.isSplitPiece && (
-                          <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded border bg-purple-50 text-purple-700 border-purple-200 shrink-0">
-                            SPLIT
+                        <button
+                          type="button"
+                          onClick={() => toggleInvoiceExpanded(group.invoiceNumber)}
+                          className="flex items-center space-x-1.5 min-w-0 text-left cursor-pointer"
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="w-4 h-4 text-content-secondary shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-4 h-4 text-content-secondary shrink-0" />
+                          )}
+                          <FileText className="w-3.5 h-3.5 text-brand-primary shrink-0" />
+                          <span className="text-xs font-bold text-content-primary truncate">
+                            #{group.invoiceNumber}
                           </span>
-                        )}
-                        {p.parentPalletNumber && (
-                          <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded border bg-amber-50 text-amber-800 border-amber-200 shrink-0" title={`Origin Pallet: #${p.parentPalletNumber}`}>
-                            Ex-PLT #{p.parentPalletNumber}
-                          </span>
-                        )}
+                          {group.brandLabel && (
+                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 truncate max-w-[100px]">
+                              {group.brandLabel}
+                            </span>
+                          )}
+                        </button>
                       </div>
 
-                      <div className="flex items-center space-x-1 shrink-0">
-                        {(() => {
+                      <div className="flex items-center space-x-1.5 shrink-0">
+                        <span className="text-[10px] text-content-secondary hidden sm:inline">
+                          {group.totalGrossKg.toLocaleString()} kg
+                        </span>
+                        <span
+                          className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                            allPlaced
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}
+                        >
+                          {group.allocatedAnywhereCount}/{group.pallets.length} placed
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Pallets Inside Invoice Block */}
+                    {isExpanded && (
+                      <div className="p-2 space-y-1.5">
+                        {group.pallets.map((p) => {
+                          const palletIdx = pallets.findIndex((other) => other.palletNumber === p.palletNumber);
+                          const pKey = getPalletKey(p);
+                          const isCheckedForBatch = selectedPalletKeys.has(pKey);
                           const assignedContId = palletAllocationMap[p.palletNumber];
+                          const isInActive = assignedContId === activeContainer.id;
                           const cIdx = containers.findIndex((c) => c.id === assignedContId);
-                          if (cIdx >= 0) {
-                            const contPallets = pallets.filter((other) => palletAllocationMap[other.palletNumber] === assignedContId);
-                            const slotNum = contPallets.findIndex((other) => other.palletNumber === p.palletNumber) + 1;
-                            const isCurrentActive = assignedContId === activeContainer.id;
-                            return (
-                              <span
-                                className={`font-mono text-[10px] font-semibold px-2 py-0.5 rounded-md border mr-1 shrink-0 ${
-                                  isCurrentActive
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    : 'bg-sky-50 text-sky-700 border-sky-200'
-                                }`}
-                              >
-                                C{cIdx + 1} &bull; Slot {slotNum}
-                              </span>
-                            );
-                          }
+                          const contPallets = cIdx >= 0
+                            ? pallets.filter((other) => palletAllocationMap[other.palletNumber] === assignedContId)
+                            : [];
+                          const slotNum = cIdx >= 0
+                            ? contPallets.findIndex((other) => other.palletNumber === p.palletNumber) + 1
+                            : -1;
+
                           return (
-                            <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-md border bg-slate-100 text-slate-600 border-slate-200 mr-1 shrink-0">
-                              Unassigned
-                            </span>
-                          );
-                        })()}
-                        {(p.boxCount || 0) > 1 && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenSplitMove(p);
-                            }}
-                            className="p-1 text-content-muted hover:text-brand-primary transition-colors cursor-pointer"
-                            title="Split / Move Units"
-                          >
-                            <Scissors className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleOpenEditPallet(idx);
-                          }}
-                          className="p-1 text-content-muted hover:text-brand-primary transition-colors cursor-pointer"
-                          title="Edit Pallet Details"
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeletePallet(idx);
-                          }}
-                          className="p-1 text-content-muted hover:text-state-error transition-colors cursor-pointer"
-                          title="Delete Pallet"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {(p.modelCode || cardBrand || cardInvoice) && (
-                      <div className="flex flex-wrap items-center gap-1.5 mb-2 pl-6">
-                        {p.modelCode && (
-                          <span
-                            className="font-mono text-[10px] font-semibold tracking-tight px-2 py-0.5 rounded-md border bg-surface border-divider text-content-primary whitespace-nowrap"
-                            title={p.modelCode}
-                          >
-                            {p.modelCode}
-                          </span>
-                        )}
-                        {cardBrand && (
-                          <span
-                            className="font-mono text-[10px] font-medium tracking-tight px-2 py-0.5 rounded-md border bg-slate-100 text-slate-700 border-slate-200 whitespace-nowrap"
-                            title={`Brand: ${cardBrand}`}
-                          >
-                            {cardBrand}
-                          </span>
-                        )}
-                        {cardInvoice && (
-                          <span
-                            className="font-mono text-[10px] font-semibold tracking-tight px-2 py-0.5 rounded-md border bg-brand-primary-soft/80 text-brand-primary border-brand-primary/25 whitespace-nowrap"
-                            title={`Invoice: ${cardInvoice}`}
-                          >
-                            {cardInvoice.toUpperCase().startsWith('INV') ? cardInvoice : `INV: ${cardInvoice}`}
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-3 gap-2 text-[10px] font-mono text-content-secondary mt-1 bg-surface/60 p-1.5 rounded-lg border border-divider/60">
-                      <div>
-                        <span className="text-content-muted">Boxes: </span>
-                        <span className="font-semibold text-content-primary">{p.boxCount || 0}</span>
-                      </div>
-                      <div>
-                        <span className="text-content-muted">Gross: </span>
-                        <span className="font-semibold text-content-primary">{p.grossWeightKg} kg</span>
-                      </div>
-                      <div>
-                        <span className="text-content-muted">Net: </span>
-                        <span className="font-semibold text-content-primary">{p.netWeightKg} kg</span>
-                      </div>
-                    </div>
-
-                    {p.mergedTransfers && p.mergedTransfers.length > 0 && (
-                      <div className="mt-1.5 pt-1.5 border-t border-divider/60 space-y-1">
-                        <div className="text-[10px] font-semibold text-content-muted">Top-Up Merged Units:</div>
-                        {p.mergedTransfers.map((mt, mtIdx) => (
-                          <div
-                            key={`${mt.fromPalletNumber}-${mtIdx}`}
-                            className="flex items-center justify-between text-[10px] font-mono bg-brand-primary-soft/30 px-2 py-0.5 rounded border border-brand-primary/20"
-                          >
-                            <span className="text-content-primary">
-                              +{mt.units} Units from {mt.fromPalletNumber} ({mt.grossWeightKg} kg)
-                            </span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleUndoMergeTransfer(p, mtIdx);
+                            <div
+                              key={pKey}
+                              draggable
+                              onDragStart={(e) => {
+                                setDraggedPalletNumber(p.palletNumber);
+                                e.dataTransfer.setData('text/plain', p.palletNumber);
+                                e.dataTransfer.effectAllowed = 'move';
                               }}
-                              className="text-content-muted hover:text-state-error p-0.5 cursor-pointer"
-                              title="Undo merge transfer"
+                              onDragEnd={() => {
+                                setDraggedPalletNumber(null);
+                                setDragOverContainerId(null);
+                                if (autoScrollTimerRef.current) {
+                                  window.clearInterval(autoScrollTimerRef.current);
+                                  autoScrollTimerRef.current = null;
+                                }
+                              }}
+                              onClick={() => togglePalletSelection(pKey)}
+                              className={`p-2.5 rounded-xl border cursor-pointer transition-all select-none ${
+                                draggedPalletNumber === p.palletNumber
+                                  ? 'opacity-40 border-brand-primary scale-98 shadow-md'
+                                  : isCheckedForBatch
+                                  ? 'bg-brand-primary-soft/60 border-brand-primary ring-1 ring-brand-primary/30'
+                                  : isInActive
+                                  ? 'bg-surface border-emerald-300/80 shadow-2xs'
+                                  : assignedContId
+                                  ? 'bg-sky-50/40 border-sky-200'
+                                  : 'bg-surface border-divider hover:border-brand-primary/40'
+                              }`}
                             >
-                              <Undo2 className="w-3 h-3" />
-                            </button>
-                          </div>
-                        ))}
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center space-x-2 min-w-0">
+                                  <GripVertical className="w-3.5 h-3.5 text-content-muted shrink-0 cursor-grab active:cursor-grabbing" />
+                                  <input
+                                    type="checkbox"
+                                    checked={isCheckedForBatch}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={() => togglePalletSelection(pKey)}
+                                    aria-label={`Select pallet ${p.palletNumber}`}
+                                    className="rounded border-divider bg-input-bg text-brand-primary focus:ring-0 cursor-pointer shrink-0"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="flex items-center space-x-1.5 flex-wrap gap-y-0.5">
+                                      <span className="text-xs font-bold text-content-primary">
+                                        #{p.palletNumber}
+                                      </span>
+                                      <span className="text-[11px] text-content-secondary">
+                                        {p.boxCount || 0}u &bull; {p.grossWeightKg} kg
+                                      </span>
+                                      {p.isSplitPiece && (
+                                        <span className="text-[9px] font-bold px-1.5 py-0.2 rounded border bg-purple-50 text-purple-700 border-purple-200">
+                                          SPLIT
+                                        </span>
+                                      )}
+                                      {p.parentPalletNumber && (
+                                        <span className="text-[9px] font-bold px-1.5 py-0.2 rounded border bg-amber-50 text-amber-800 border-amber-200">
+                                          Ex-PLT #{p.parentPalletNumber}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {p.modelCode && (
+                                      <div className="text-[10px] text-content-muted truncate max-w-[200px]">
+                                        {p.modelCode}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center space-x-1 shrink-0">
+                                  {cIdx >= 0 ? (
+                                    <span
+                                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border inline-flex items-center space-x-1 ${
+                                        isInActive
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : 'bg-sky-50 text-sky-700 border-sky-200'
+                                      }`}
+                                    >
+                                      <span>C{cIdx + 1} &bull; S{slotNum}</span>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          movePalletToContainer(p.palletNumber, null);
+                                        }}
+                                        className="hover:text-state-error ml-0.5 cursor-pointer"
+                                        title="Unassign from container"
+                                      >
+                                        <X className="w-2.5 h-2.5" />
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        togglePalletAllocation(p.palletNumber);
+                                      }}
+                                      className="text-[10px] font-semibold px-2 py-0.5 rounded-md border bg-slate-100 hover:bg-brand-primary hover:text-brand-primary-text hover:border-brand-primary text-slate-700 border-slate-200 transition-colors cursor-pointer"
+                                      title={`Quick load into ${activeContainer.label}`}
+                                    >
+                                      + Load C{activeContainerIndex + 1}
+                                    </button>
+                                  )}
+
+                                  {(p.boxCount || 0) > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleOpenSplitMove(p);
+                                      }}
+                                      className="p-1 text-content-muted hover:text-brand-primary transition-colors cursor-pointer"
+                                      title="Split / Move Units"
+                                    >
+                                      <Scissors className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                  {palletIdx !== -1 && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleOpenEditPallet(palletIdx);
+                                      }}
+                                      className="p-1 text-content-muted hover:text-brand-primary transition-colors cursor-pointer"
+                                      title="Edit Pallet Details"
+                                    >
+                                      <Edit2 className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                  {palletIdx !== -1 && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleDeletePallet(palletIdx);
+                                      }}
+                                      className="p-1 text-content-muted hover:text-state-error transition-colors cursor-pointer"
+                                      title="Delete Pallet"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {p.mergedTransfers && p.mergedTransfers.length > 0 && (
+                                <div className="mt-1.5 pt-1 border-t border-divider/60 space-y-1 pl-6">
+                                  {p.mergedTransfers.map((mt, mtIdx) => (
+                                    <div
+                                      key={`${mt.fromPalletNumber}-${mtIdx}`}
+                                      className="flex items-center justify-between text-[10px] bg-brand-primary-soft/30 px-2 py-0.5 rounded border border-brand-primary/20"
+                                    >
+                                      <span className="text-content-primary">
+                                        +{mt.units}u from #{mt.fromPalletNumber} ({mt.grossWeightKg} kg)
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleUndoMergeTransfer(p, mtIdx);
+                                        }}
+                                        className="text-content-muted hover:text-state-error p-0.5 cursor-pointer"
+                                        title="Undo merge transfer"
+                                      >
+                                        <Undo2 className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1810,6 +2406,44 @@ export function ContainerBayWorkspace({
               })
             )}
           </div>
+
+          {/* Sticky Multi-Select Action Footer */}
+          {selectedPalletKeys.size > 0 && (
+            <div
+              data-testid="pallet-batch-action-bar"
+              className="p-3 rounded-xl bg-brand-primary-soft/50 border border-brand-primary/40 flex flex-wrap items-center justify-between gap-2 shadow-sm"
+            >
+              <div className="text-xs font-bold text-content-primary">
+                {selectedPalletKeys.size} pallet{selectedPalletKeys.size === 1 ? '' : 's'} selected
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="assign-selected-pallets-btn"
+                  onClick={() => handleAssignSelectedToContainer(false)}
+                  className="px-3 py-1.5 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text text-xs font-bold shadow-xs inline-flex items-center space-x-1 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Add to {activeContainer.containerNumber || activeContainer.label}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAssignSelectedToContainer(true)}
+                  className="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-secondary border border-divider text-xs font-semibold text-content-primary cursor-pointer"
+                  title="Create a new container and load selected pallets into it"
+                >
+                  + New Container
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRemoveSelectedFromContainers}
+                  className="px-2 py-1.5 rounded-lg text-[11px] font-medium text-content-secondary hover:text-state-error cursor-pointer"
+                >
+                  Unassign
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* =========================================================================
@@ -1817,48 +2451,61 @@ export function ContainerBayWorkspace({
             ========================================================================= */}
         <div className="lg:col-span-7 flex flex-col space-y-4">
           {/* Container Selection / Carousel Bar */}
-          <div className="p-3 bg-surface border border-divider rounded-2xl shadow-xs space-y-2">
-            <div className="flex items-center justify-between">
+          <div className="p-3.5 bg-surface border border-divider rounded-2xl shadow-xs space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center space-x-2">
-                <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider">
+                <span className="text-xs font-bold text-content-primary uppercase tracking-wider">
                   Containers ({containers.length})
                 </span>
-                <span className="text-[10px] text-content-muted">
-                  Slide or drag pallets onto a container
+                <span className="text-[11px] text-content-muted hidden sm:inline">
+                  Switch containers, check readiness, or add more anytime
                 </span>
               </div>
 
-              {/* Prev / Next Carousel Arrow Controls */}
-              <div className="flex items-center space-x-1">
+              <div className="flex items-center space-x-2">
                 <button
                   type="button"
-                  onClick={handlePrevContainer}
-                  disabled={activeContainerIndex === 0}
-                  className={`p-1.5 rounded-lg border transition-all ${
-                    activeContainerIndex === 0
-                      ? 'border-divider text-content-muted/40 cursor-not-allowed bg-surface-secondary/40'
-                      : 'border-divider bg-surface hover:bg-surface-secondary text-content-primary hover:border-brand-primary cursor-pointer shadow-xs'
-                  }`}
-                  title="Previous Container"
+                  data-testid="add-new-container-btn"
+                  onClick={handleQuickAddContainer}
+                  className="px-2.5 py-1.5 rounded-lg bg-surface-secondary hover:bg-brand-primary-soft text-content-primary hover:text-brand-primary border border-divider hover:border-brand-primary/40 text-xs font-semibold inline-flex items-center space-x-1 cursor-pointer transition-colors"
+                  title="Add another 20' GP Container to this plan"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>New Container</span>
                 </button>
-                <span className="text-[10px] font-mono font-semibold text-content-secondary px-1">
-                  {activeContainerIndex + 1} / {containers.length}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleNextContainer}
-                  disabled={activeContainerIndex === containers.length - 1}
-                  className={`p-1.5 rounded-lg border transition-all ${
-                    activeContainerIndex === containers.length - 1
-                      ? 'border-divider text-content-muted/40 cursor-not-allowed bg-surface-secondary/40'
-                      : 'border-divider bg-surface hover:bg-surface-secondary text-content-primary hover:border-brand-primary cursor-pointer shadow-xs'
-                  }`}
-                  title="Next Container"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
+
+                {/* Prev / Next Carousel Arrow Controls */}
+                <div className="flex items-center space-x-1">
+                  <button
+                    type="button"
+                    onClick={handlePrevContainer}
+                    disabled={activeContainerIndex === 0}
+                    className={`p-1.5 rounded-lg border transition-all ${
+                      activeContainerIndex === 0
+                        ? 'border-divider text-content-muted/40 cursor-not-allowed bg-surface-secondary/40'
+                        : 'border-divider bg-surface hover:bg-surface-secondary text-content-primary hover:border-brand-primary cursor-pointer shadow-xs'
+                    }`}
+                    title="Previous Container"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="text-[11px] font-semibold text-content-secondary px-1">
+                    {activeContainerIndex + 1} / {containers.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleNextContainer}
+                    disabled={activeContainerIndex === containers.length - 1}
+                    className={`p-1.5 rounded-lg border transition-all ${
+                      activeContainerIndex === containers.length - 1
+                        ? 'border-divider text-content-muted/40 cursor-not-allowed bg-surface-secondary/40'
+                        : 'border-divider bg-surface hover:bg-surface-secondary text-content-primary hover:border-brand-primary cursor-pointer shadow-xs'
+                    }`}
+                    title="Next Container"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1867,7 +2514,7 @@ export function ContainerBayWorkspace({
               ref={containerTabsRef}
               onDragOver={handleDragOverCarousel}
               onDragLeave={handleDragLeaveCarousel}
-              className="flex items-center space-x-2.5 overflow-x-auto pb-2 pt-0.5 max-w-full scroll-smooth select-none focus:outline-none focus:ring-0 custom-horizontal-scrollbar"
+              className="flex items-center space-x-2.5 overflow-x-auto pb-1.5 pt-0.5 max-w-full scroll-smooth select-none focus:outline-none focus:ring-0 custom-horizontal-scrollbar"
               style={{ scrollbarWidth: 'thin' }}
             >
               {containers.map((cont, idx) => {
@@ -1875,6 +2522,7 @@ export function ContainerBayWorkspace({
                 const isDragOver = dragOverContainerId === cont.id;
                 const contPalletsCount = pallets.filter((p) => palletAllocationMap[p.palletNumber] === cont.id).length;
                 const contSpecs = CONTAINER_SPECS[cont.containerType] || CONTAINER_SPECS['20GP'];
+                const contReady = isContainerItemSpecsReady(cont, contPalletsCount);
 
                 return (
                   <div
@@ -1905,7 +2553,7 @@ export function ContainerBayWorkspace({
                       setDragOverContainerId(null);
                       setDraggedPalletNumber(null);
                     }}
-                    className={`px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center space-x-2.5 cursor-pointer transition-all shrink-0 select-none ${
+                    className={`px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center space-x-2 cursor-pointer transition-all shrink-0 select-none ${
                       isDragOver
                         ? 'border-brand-primary ring-2 ring-brand-primary/40 bg-brand-primary/10 scale-102 shadow-md'
                         : isActive
@@ -1913,12 +2561,24 @@ export function ContainerBayWorkspace({
                         : 'bg-surface-secondary hover:bg-surface text-content-primary border-divider hover:border-brand-primary/50'
                     }`}
                   >
-                    <Boxes className="w-3.5 h-3.5 shrink-0" />
+                    {contReady ? (
+                      <span title="Container Ready (Specs filled)" className="shrink-0 flex items-center">
+                        <CheckCircle2
+                          className={`w-3.5 h-3.5 ${isActive ? 'text-emerald-200' : 'text-emerald-600'}`}
+                        />
+                      </span>
+                    ) : (
+                      <span title="Draft — needs pallets or Container/Seal No." className="shrink-0 flex items-center">
+                        <Clock
+                          className={`w-3.5 h-3.5 ${isActive ? 'text-amber-200' : 'text-amber-500'}`}
+                        />
+                      </span>
+                    )}
                     <span className="truncate max-w-[130px]">
                       {cont.containerNumber ? cont.containerNumber : `Container ${idx + 1}`}
                     </span>
                     <span
-                      className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full shrink-0 ${
+                      className={`text-[10px] px-1.5 py-0.2 rounded-full shrink-0 ${
                         isActive
                           ? 'bg-white/20 text-white font-bold'
                           : 'bg-surface border border-divider text-content-secondary'
@@ -1948,13 +2608,13 @@ export function ContainerBayWorkspace({
           </div>
 
           {/* Visual Container Floorplan Load Grid */}
-          <div className="p-5 bg-surface border border-divider rounded-2xl space-y-3.5 shadow-sm">
+          <div ref={bayGridRef} className="p-5 bg-surface border border-divider rounded-2xl space-y-3.5 shadow-sm">
             <div className="flex items-center justify-between">
               <div className="flex items-center space-x-2">
                 <span className="text-xs font-bold text-content-primary uppercase tracking-wider">
                   Container Bay Load Grid
                 </span>
-                <span className="text-[11px] font-mono font-semibold text-brand-primary">
+                <span className="text-[11px] font-semibold text-brand-primary">
                   ({allocatedPalletsList.length}/{specs.maxPallets} Pallets)
                 </span>
               </div>
@@ -1966,6 +2626,14 @@ export function ContainerBayWorkspace({
                 </span>
               </div>
             </div>
+
+            {allocatedPalletsList.length === 0 && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-brand-primary-soft/40 border border-brand-primary/25 text-xs text-content-primary flex items-center justify-between gap-2">
+                <span>
+                  <strong>{activeContainer.label}</strong> is empty. Check pallets inside any invoice on the left and click <strong>Add to {activeContainer.label}</strong>, or drag pallets directly below.
+                </span>
+              </div>
+            )}
 
             {/* Graphic 2-row container floorplan */}
             <div
@@ -2220,7 +2888,7 @@ export function ContainerBayWorkspace({
           </div>
 
           {/* Equipment, Transport & Customs Inputs for the Active Container (Saved to DG, BL & Warehouse Ledger) */}
-          <div className={`p-5 bg-surface border rounded-2xl space-y-3.5 shadow-sm transition-colors ${
+          <div ref={specsSectionRef} className={`p-5 bg-surface border rounded-2xl space-y-3.5 shadow-sm transition-colors ${
             highlightMissingSpecs ? 'border-rose-400 ring-2 ring-rose-500/15' : 'border-divider'
           }`}>
             <div className="flex items-center justify-between">
@@ -3196,6 +3864,26 @@ export function ContainerBayWorkspace({
           </div>
         </div>
       )}
+
+      {/* Pull Ready-to-Dispatch Invoices Modal */}
+      <PullReadyInvoiceModal
+        isOpen={showPullInvoiceModal}
+        onClose={() => setShowPullInvoiceModal(false)}
+        currentShipment={shipmentJson}
+        currentPlanId={activeSavedPlanId}
+        activeContainerLabel={activeContainer.containerNumber || activeContainer.label}
+        onConfirmPull={handleConfirmPullInvoices}
+      />
+
+      {/* Saved Container Plans Switcher Modal */}
+      <SavedContainerPlansModal
+        isOpen={showSavedPlansModal}
+        onClose={() => setShowSavedPlansModal(false)}
+        plans={savedPlans}
+        activePlanId={activeSavedPlanId}
+        onSelectPlan={handleLoadSavedPlan}
+        onDeletePlan={handleDeletePlanFromModal}
+      />
     </div>
   );
 }

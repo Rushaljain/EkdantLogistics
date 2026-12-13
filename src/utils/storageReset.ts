@@ -115,6 +115,7 @@ export async function purgeAllWorkspaceStorage(): Promise<void> {
       const preservedLibrary = window.localStorage.getItem('ekdant_format_library_v1');
       const preservedKey = window.localStorage.getItem('ekdant_custom_gemini_key');
       const preservedSavedSessions = window.localStorage.getItem(STORAGE_SAVED_SESSIONS_KEY);
+      const preservedContainerPlans = window.localStorage.getItem('ekdant_saved_container_plans_v1');
       const preservedLedger = window.localStorage.getItem('ekdant_cha_cfs_ledger_v1');
       const preservedCfsMovementLogs = window.localStorage.getItem('ekdant_cha_cfs_movement_logs_v1');
       const preservedMovementLogs = window.localStorage.getItem('ekdant_cha_movement_logs_v1');
@@ -143,6 +144,9 @@ export async function purgeAllWorkspaceStorage(): Promise<void> {
       }
       if (preservedSavedSessions) {
         window.localStorage.setItem(STORAGE_SAVED_SESSIONS_KEY, preservedSavedSessions);
+      }
+      if (preservedContainerPlans) {
+        window.localStorage.setItem('ekdant_saved_container_plans_v1', preservedContainerPlans);
       }
       if (preservedLedger) {
         window.localStorage.setItem('ekdant_cha_cfs_ledger_v1', preservedLedger);
