@@ -2057,7 +2057,7 @@ export function ContainerBayWorkspace({
       )}
 
       {/* Main Grid: 5 Cols Left (Invoice & Pallets Picker) | 7 Cols Right (Bay Grid & Equipment) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* =========================================================================
             LEFT COLUMN: Invoice-Grouped Cargo & Pallet Multi-Select Picker (5 Cols)
             ========================================================================= */}
@@ -2207,7 +2207,7 @@ export function ContainerBayWorkspace({
           </div>
 
           {/* Invoice Accordion Blocks */}
-          <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-1 flex-1">
+          <div className="space-y-2.5">
             {filteredInvoiceGroups.length === 0 ? (
               <div className="p-8 text-center text-xs text-content-secondary border border-dashed border-divider rounded-xl space-y-2">
                 <p>No invoices or pallets match your filter.</p>
