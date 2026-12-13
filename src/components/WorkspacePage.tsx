@@ -16,7 +16,9 @@ import {
   CheckCircle2,
   AlertTriangle,
   Save,
-  X
+  X,
+  PanelRightClose,
+  PanelRightOpen
 } from 'lucide-react';
 import type {
   ExtractedShipmentJSON,
@@ -133,6 +135,25 @@ export function WorkspacePage({
   const [dataSubTab, setDataSubTab] = useState<'audit' | 'pallets' | 'raw_json'>('pallets');
 
   const [copiedJson, setCopiedJson] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem('ekdant_workspace_sidebar_collapsed_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleSidebarCollapsed = () => {
+    setIsSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.sessionStorage.setItem('ekdant_workspace_sidebar_collapsed_v1', String(next));
+      } catch {
+        // non-fatal
+      }
+      return next;
+    });
+  };
 
   // Synchronize handler for container bay
   const containerSyncRef = useRef<(() => void) | null>(null);
@@ -1052,250 +1073,385 @@ export function WorkspacePage({
       </main>
 
       {/* =========================================================================
-          RIGHT SIDEBAR (Blue Box: Controls, Formats, Metrics & Exports)
+          RIGHT SIDEBAR (Collapsible Controls, Formats, Metrics & Exports)
           ========================================================================= */}
-      <aside className="w-80 md:w-84 xl:w-96 border-l border-divider bg-surface flex flex-col shrink-0 overflow-y-auto z-20 shadow-xs divide-y divide-divider/60 font-sans">
-        {/* Section 1: Document View & Container Scope */}
-        <div className="p-4 space-y-3">
-          <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">Document</span>
-
-          {/* Primary Workspace View Selector Dropdown */}
-          <div className="relative">
-            <div className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none text-brand-primary flex items-center">
-              {activeTab === 'dg_manifest' ? (
-                <FileText className="w-4 h-4" />
-              ) : activeTab === 'bl_manifest' ? (
-                <FileSpreadsheet className="w-4 h-4" />
-              ) : (
-                <Boxes className="w-4 h-4" />
-              )}
-            </div>
-            <select
-              aria-label="Select workspace view"
-              value={activeTab}
-              onChange={(e) => setActiveTab(e.target.value as WorkspaceTab)}
-              className="w-full bg-surface-secondary hover:bg-surface border border-divider focus:border-brand-primary text-content-primary rounded-xl text-xs font-semibold pl-9 pr-8 py-2.5 appearance-none cursor-pointer shadow-xs transition-colors"
-            >
-              <option value="dg_manifest">
-                DG Manifest ({dgStats.populated}/{dgStats.total})
-              </option>
-              <option value="bl_manifest">
-                Bill of Lading ({blStats.populated}/{blStats.total})
-              </option>
-              <option value="container_bay">
-                Container Placement ({shipmentJson.pallets.length}p)
-              </option>
-            </select>
-            <ChevronDown className="w-4 h-4 text-content-secondary absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          </div>
-
-          {/* Multi-Container Switcher Pill Bar (When Multi-Container) */}
-          {shipmentJson.containers && shipmentJson.containers.length > 1 && (
-            <div className="space-y-1.5 pt-1">
-              <span className="text-[10px] font-semibold text-content-muted uppercase tracking-wider block">Container Scope</span>
-              <div className="grid grid-cols-2 gap-1.5 bg-surface-secondary p-1 rounded-xl border border-divider">
-                {shipmentJson.containers.map((c, idx) => {
-                  const pCount = c.palletIndices?.length || 0;
-                  const isSelected = activeScopedContainerId === c.id;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setSelectedContainerScope(c.id)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer truncate ${
-                        isSelected
-                          ? 'bg-brand-primary text-brand-primary-text shadow-xs'
-                          : 'text-content-secondary hover:text-content-primary bg-surface/50'
-                      }`}
-                    >
-                      {c.label || `Container ${idx + 1}`} ({pCount}p)
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Section 2: Carrier Format Template (Shifted directly below Document) */}
-        {(activeTab === 'dg_manifest' || activeTab === 'bl_manifest') && (
-          <div className="p-4 space-y-2">
-            <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">
-              {activeTab === 'dg_manifest' ? 'DG Carrier Format' : 'BL Carrier Format'}
-            </span>
-            {activeTab === 'dg_manifest' ? (
-              <div className="relative">
-                <select
-                  value={selectedDgFormatId}
-                  onChange={(e) => onSelectDgFormat(e.target.value)}
-                  className="w-full bg-surface-secondary hover:bg-surface border border-divider focus:border-brand-primary text-content-primary text-xs rounded-xl px-3 py-2.5 pr-8 focus:outline-none font-medium appearance-none cursor-pointer transition-colors shadow-xs"
-                >
-                  {dgFormats.map((fmt) => (
-                    <option key={fmt.formatId} value={fmt.formatId}>
-                      {fmt.formatName}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="w-4 h-4 text-content-secondary absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              </div>
-            ) : (
-              <div className="relative">
-                <select
-                  value={selectedBlFormatId}
-                  onChange={(e) => onSelectBlFormat(e.target.value)}
-                  className="w-full bg-surface-secondary hover:bg-surface border border-divider focus:border-brand-primary text-content-primary text-xs rounded-xl px-3 py-2.5 pr-8 focus:outline-none font-medium appearance-none cursor-pointer transition-colors shadow-xs"
-                >
-                  {blFormats.map((fmt) => (
-                    <option key={fmt.formatId} value={fmt.formatId}>
-                      {fmt.formatName}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="w-4 h-4 text-content-secondary absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Section 3: Missing Fields / Status Banner */}
-        <div className="p-4 space-y-2">
-          <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">Field Status</span>
-          {activeTab === 'dg_manifest' ? (
-            dgStats.total - dgStats.populated > 0 ? (
-              <button
-                type="button"
-                onClick={handleJumpToNextPending}
-                className="w-full text-xs font-semibold px-3 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white shadow-sm flex items-center justify-between transition-all cursor-pointer"
-                title="Click to jump to next missing field"
-              >
-                <span className="flex items-center space-x-1.5">
-                  <AlertTriangle className="w-4 h-4 text-amber-100" />
-                  <span>Fields Pending</span>
-                </span>
-                <span className="bg-amber-600/70 px-2 py-0.5 rounded text-[11px] font-mono">
-                  {dgStats.total - dgStats.populated} / {dgStats.total}
-                </span>
-              </button>
-            ) : (
-              <div className="w-full text-xs font-semibold px-3 py-2.5 rounded-xl bg-emerald-600 text-white shadow-sm flex items-center justify-between">
-                <span className="flex items-center space-x-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-100" />
-                  <span>All DG Fields Complete</span>
-                </span>
-                <span className="bg-emerald-700/60 px-2 py-0.5 rounded text-[11px] font-mono">Ready</span>
-              </div>
-            )
-          ) : activeTab === 'bl_manifest' ? (
-            blStats.total - blStats.populated > 0 ? (
-              <button
-                type="button"
-                onClick={handleJumpToNextPending}
-                className="w-full text-xs font-semibold px-3 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white shadow-sm flex items-center justify-between transition-all cursor-pointer"
-                title="Click to jump to next missing field"
-              >
-                <span className="flex items-center space-x-1.5">
-                  <AlertTriangle className="w-4 h-4 text-amber-100" />
-                  <span>Fields Pending</span>
-                </span>
-                <span className="bg-amber-600/70 px-2 py-0.5 rounded text-[11px] font-mono">
-                  {blStats.total - blStats.populated} / {blStats.total}
-                </span>
-              </button>
-            ) : (
-              <div className="w-full text-xs font-semibold px-3 py-2.5 rounded-xl bg-emerald-600 text-white shadow-sm flex items-center justify-between">
-                <span className="flex items-center space-x-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-100" />
-                  <span>All BL Fields Complete</span>
-                </span>
-                <span className="bg-emerald-700/60 px-2 py-0.5 rounded text-[11px] font-mono">Ready</span>
-              </div>
-            )
-          ) : (
-            <div className="w-full text-xs font-medium px-3 py-2 rounded-xl bg-surface-secondary border border-divider text-content-secondary flex items-center justify-between">
-              <span>Equipment Allocation</span>
-              <span className="font-semibold text-content-primary">{shipmentJson.pallets.length} Pallets</span>
-            </div>
-          )}
-          {/* Shifted DG Fields & BL Fields blocks directly below Field Status (Reference Image 1) */}
-          <div className="grid grid-cols-2 gap-2 text-xs font-mono pt-1">
-            <div className="p-2.5 bg-surface-secondary rounded-xl border border-divider">
-              <span className="text-[10px] text-content-muted block mb-0.5">DG Fields</span>
-              <span className="font-semibold text-brand-primary">{dgStats.populated}/{dgStats.total}</span>
-            </div>
-            <div className="p-2.5 bg-surface-secondary rounded-xl border border-divider">
-              <span className="text-[10px] text-content-muted block mb-0.5">BL Fields</span>
-              <span className="font-semibold text-brand-primary">{blStats.populated}/{blStats.total}</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Section 4: Manifest Metrics */}
-        <div className="p-4 space-y-2.5">
-          <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">Manifest Metrics</span>
-          <div className="border border-divider rounded-xl overflow-hidden bg-surface-secondary/40 shadow-xs">
-            <table className="w-full text-xs font-mono border-collapse">
-              <thead>
-                <tr className="bg-surface-secondary/80 border-b border-divider text-[10px] uppercase tracking-wider text-content-muted font-sans font-semibold">
-                  <th className="py-1.5 px-3 text-left">Metric</th>
-                  <th className="py-1.5 px-3 text-right">Value</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-divider/60 tabular-nums">
-                <tr className="hover:bg-surface-secondary/50 transition-colors">
-                  <td className="py-2 px-3 text-content-secondary font-medium font-sans">Net Wt.</td>
-                  <td className="py-2 px-3 text-right font-bold text-content-primary">
-                    {displayNet > 0 ? `${displayNet.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg` : '—'}
-                  </td>
-                </tr>
-                <tr className="hover:bg-surface-secondary/50 transition-colors">
-                  <td className="py-2 px-3 text-content-secondary font-medium font-sans">Gross Wt.</td>
-                  <td className="py-2 px-3 text-right font-bold text-content-primary">
-                    {displayGross > 0 ? `${displayGross.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg` : '—'}
-                  </td>
-                </tr>
-                <tr className="hover:bg-surface-secondary/50 transition-colors">
-                  <td className="py-2 px-3 text-content-secondary font-medium font-sans">VGM</td>
-                  <td className="py-2 px-3 text-right font-bold text-emerald-700 dark:text-emerald-400">
-                    {displayVgm > 0 ? `${displayVgm.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg` : '—'}
-                  </td>
-                </tr>
-                <tr className="hover:bg-surface-secondary/50 transition-colors">
-                  <td className="py-2 px-3 text-content-secondary font-medium font-sans">Units</td>
-                  <td className="py-2 px-3 text-right font-bold text-content-primary">
-                    {displayUnits > 0 ? `${displayUnits.toLocaleString()} Units` : '—'}
-                  </td>
-                </tr>
-                <tr className="hover:bg-surface-secondary/50 transition-colors">
-                  <td className="py-2 px-3 text-content-secondary font-medium font-sans">Pallets</td>
-                  <td className="py-2 px-3 text-right font-bold text-content-primary">
-                    {displayPallets > 0 ? `${displayPallets.toLocaleString()} Plts` : '—'}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Section 5: Actions & Export */}
-        <div className="p-4 space-y-3 mt-auto">
-          <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">Actions &amp; Export</span>
-          {activeTab === 'container_bay' ? (
-            <div className="p-3 rounded-xl bg-surface-secondary/70 border border-divider text-[11px] text-content-secondary leading-relaxed">
-              Fill out per-container and shipment dispatch details in Container Plan and use the <strong className="text-content-primary">Save</strong> button at the bottom to update DG, BL &amp; Warehouse Ledger.
-            </div>
-          ) : (
+      <aside
+        data-testid="workspace-right-sidebar"
+        className={`border-l border-divider bg-surface flex flex-col shrink-0 overflow-y-auto z-20 shadow-xs transition-all duration-200 font-sans ${
+          isSidebarCollapsed ? 'w-14 items-center py-2.5 space-y-2.5' : 'w-80 xl:w-[340px] divide-y divide-divider/60'
+        }`}
+      >
+        {isSidebarCollapsed ? (
+          <>
+            {/* Collapsed Top Expand Button */}
             <button
               type="button"
-              onClick={handleDownloadSidebarClick}
-              disabled={isBatchDownloading}
-              className="w-full flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text text-xs font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-60"
-              title={`Download ${activeTab === 'bl_manifest' ? 'Bill of Lading' : 'DG Manifest'}`}
+              data-testid="workspace-sidebar-toggle"
+              onClick={toggleSidebarCollapsed}
+              title="Expand Workspace Panel"
+              aria-label="Expand Workspace Panel"
+              className="w-9 h-9 rounded-xl bg-surface-secondary hover:bg-brand-primary-soft text-content-secondary hover:text-brand-primary border border-divider flex items-center justify-center transition-colors cursor-pointer shrink-0"
             >
-              <Download className="w-4 h-4" />
-              <span>{isBatchDownloading ? 'Downloading...' : 'Download'}</span>
+              <PanelRightOpen className="w-4 h-4" />
             </button>
-          )}
-        </div>
+
+            <div className="w-8 h-px bg-divider" />
+
+            {/* Collapsed Quick Document Switcher Rail */}
+            <div className="flex flex-col items-center space-y-1.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('dg_manifest')}
+                title={`DG Manifest (${dgStats.populated}/${dgStats.total})`}
+                aria-label="Switch to DG Manifest"
+                className={`w-10 h-10 rounded-xl flex flex-col items-center justify-center text-[9px] font-bold transition-all cursor-pointer ${
+                  activeTab === 'dg_manifest'
+                    ? 'bg-brand-primary text-brand-primary-text shadow-xs'
+                    : 'bg-surface-secondary/70 text-content-secondary hover:text-content-primary hover:bg-surface-secondary border border-divider/60'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5 mb-0.5" />
+                <span>DG</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('bl_manifest')}
+                title={`Bill of Lading (${blStats.populated}/${blStats.total})`}
+                aria-label="Switch to Bill of Lading"
+                className={`w-10 h-10 rounded-xl flex flex-col items-center justify-center text-[9px] font-bold transition-all cursor-pointer ${
+                  activeTab === 'bl_manifest'
+                    ? 'bg-brand-primary text-brand-primary-text shadow-xs'
+                    : 'bg-surface-secondary/70 text-content-secondary hover:text-content-primary hover:bg-surface-secondary border border-divider/60'
+                }`}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 mb-0.5" />
+                <span>BL</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('container_bay')}
+                title={`Container Placement (${shipmentJson.pallets.length} pallets)`}
+                aria-label="Switch to Container Placement"
+                className={`w-10 h-10 rounded-xl flex flex-col items-center justify-center text-[9px] font-bold transition-all cursor-pointer ${
+                  activeTab === 'container_bay'
+                    ? 'bg-brand-primary text-brand-primary-text shadow-xs'
+                    : 'bg-surface-secondary/70 text-content-secondary hover:text-content-primary hover:bg-surface-secondary border border-divider/60'
+                }`}
+              >
+                <Boxes className="w-3.5 h-3.5 mb-0.5" />
+                <span>Plan</span>
+              </button>
+            </div>
+
+            <div className="w-8 h-px bg-divider" />
+
+            {/* Collapsed Compact Status Indicator */}
+            {activeTab !== 'container_bay' && (() => {
+              const pendingCount = activeTab === 'bl_manifest'
+                ? blStats.total - blStats.populated
+                : dgStats.total - dgStats.populated;
+              return pendingCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={handleJumpToNextPending}
+                  title={`${pendingCount} field(s) pending — click to jump`}
+                  aria-label={`${pendingCount} fields pending`}
+                  className="w-10 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white flex flex-col items-center justify-center text-[10px] font-bold shadow-xs cursor-pointer transition-colors"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 mb-0.5" />
+                  <span>{pendingCount}</span>
+                </button>
+              ) : (
+                <div
+                  title="All fields complete"
+                  className="w-10 py-1.5 rounded-xl bg-emerald-600 text-white flex flex-col items-center justify-center text-[9px] font-bold shadow-xs"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                </div>
+              );
+            })()}
+
+            {/* Collapsed Bottom Download Trigger */}
+            {activeTab !== 'container_bay' && (
+              <div className="mt-auto pt-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadSidebarClick}
+                  disabled={isBatchDownloading}
+                  title={`Download ${activeTab === 'bl_manifest' ? 'Bill of Lading' : 'DG Manifest'}`}
+                  aria-label="Download document"
+                  className="w-10 h-10 rounded-xl bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text flex items-center justify-center shadow-sm transition-all cursor-pointer disabled:opacity-60"
+                >
+                  <Download className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            {/* Expanded Panel Header with Collapse Toggle */}
+            <div className="px-4 py-2.5 flex items-center justify-between bg-surface-secondary/40">
+              <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider">
+                Workspace Panel
+              </span>
+              <button
+                type="button"
+                data-testid="workspace-sidebar-toggle"
+                onClick={toggleSidebarCollapsed}
+                title="Collapse panel for wider workspace view"
+                aria-label="Collapse Workspace Panel"
+                className="p-1.5 rounded-lg text-content-secondary hover:text-brand-primary hover:bg-surface-secondary border border-transparent hover:border-divider transition-colors cursor-pointer flex items-center space-x-1 text-[11px] font-medium"
+              >
+                <span className="hidden xl:inline">Collapse</span>
+                <PanelRightClose className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Section 1: Document View & Container Scope */}
+            <div className="p-3.5 space-y-2.5">
+              <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">Document</span>
+
+              {/* Primary Workspace View Selector Dropdown */}
+              <div className="relative">
+                <div className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none text-brand-primary flex items-center">
+                  {activeTab === 'dg_manifest' ? (
+                    <FileText className="w-4 h-4" />
+                  ) : activeTab === 'bl_manifest' ? (
+                    <FileSpreadsheet className="w-4 h-4" />
+                  ) : (
+                    <Boxes className="w-4 h-4" />
+                  )}
+                </div>
+                <select
+                  aria-label="Select workspace view"
+                  value={activeTab}
+                  onChange={(e) => setActiveTab(e.target.value as WorkspaceTab)}
+                  className="w-full bg-surface-secondary hover:bg-surface border border-divider focus:border-brand-primary text-content-primary rounded-xl text-xs font-semibold pl-9 pr-8 py-2 appearance-none cursor-pointer shadow-xs transition-colors"
+                >
+                  <option value="dg_manifest">
+                    DG Manifest ({dgStats.populated}/{dgStats.total})
+                  </option>
+                  <option value="bl_manifest">
+                    Bill of Lading ({blStats.populated}/{blStats.total})
+                  </option>
+                  <option value="container_bay">
+                    Container Placement ({shipmentJson.pallets.length}p)
+                  </option>
+                </select>
+                <ChevronDown className="w-4 h-4 text-content-secondary absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+
+              {/* Multi-Container Switcher Pill Bar (When Multi-Container) */}
+              {shipmentJson.containers && shipmentJson.containers.length > 1 && (
+                <div className="space-y-1.5 pt-0.5">
+                  <span className="text-[10px] font-semibold text-content-muted uppercase tracking-wider block">Container Scope</span>
+                  <div className="grid grid-cols-2 gap-1.5 bg-surface-secondary p-1 rounded-xl border border-divider">
+                    {shipmentJson.containers.map((c, idx) => {
+                      const pCount = c.palletIndices?.length || 0;
+                      const isSelected = activeScopedContainerId === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => setSelectedContainerScope(c.id)}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer truncate ${
+                            isSelected
+                              ? 'bg-brand-primary text-brand-primary-text shadow-xs'
+                              : 'text-content-secondary hover:text-content-primary bg-surface/50'
+                          }`}
+                        >
+                          {c.label || `Container ${idx + 1}`} ({pCount}p)
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Section 2: Carrier Format Template */}
+            {(activeTab === 'dg_manifest' || activeTab === 'bl_manifest') && (
+              <div className="p-3.5 space-y-2">
+                <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">
+                  {activeTab === 'dg_manifest' ? 'DG Carrier Format' : 'BL Carrier Format'}
+                </span>
+                {activeTab === 'dg_manifest' ? (
+                  <div className="relative">
+                    <select
+                      value={selectedDgFormatId}
+                      onChange={(e) => onSelectDgFormat(e.target.value)}
+                      className="w-full bg-surface-secondary hover:bg-surface border border-divider focus:border-brand-primary text-content-primary text-xs rounded-xl px-3 py-2 pr-8 focus:outline-none font-medium appearance-none cursor-pointer transition-colors shadow-xs"
+                    >
+                      {dgFormats.map((fmt) => (
+                        <option key={fmt.formatId} value={fmt.formatId}>
+                          {fmt.formatName}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-4 h-4 text-content-secondary absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                ) : (
+                  <div className="relative">
+                    <select
+                      value={selectedBlFormatId}
+                      onChange={(e) => onSelectBlFormat(e.target.value)}
+                      className="w-full bg-surface-secondary hover:bg-surface border border-divider focus:border-brand-primary text-content-primary text-xs rounded-xl px-3 py-2 pr-8 focus:outline-none font-medium appearance-none cursor-pointer transition-colors shadow-xs"
+                    >
+                      {blFormats.map((fmt) => (
+                        <option key={fmt.formatId} value={fmt.formatId}>
+                          {fmt.formatName}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-4 h-4 text-content-secondary absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Section 3: Field Status */}
+            <div className="p-3.5 space-y-2">
+              <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">Field Status</span>
+              {activeTab === 'dg_manifest' ? (
+                dgStats.total - dgStats.populated > 0 ? (
+                  <button
+                    type="button"
+                    onClick={handleJumpToNextPending}
+                    className="w-full text-xs font-semibold px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white shadow-sm flex items-center justify-between transition-all cursor-pointer"
+                    title="Click to jump to next missing field"
+                  >
+                    <span className="flex items-center space-x-1.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-100" />
+                      <span>Fields Pending</span>
+                    </span>
+                    <span className="bg-amber-600/70 px-2 py-0.5 rounded text-[11px] font-mono">
+                      {dgStats.total - dgStats.populated} / {dgStats.total}
+                    </span>
+                  </button>
+                ) : (
+                  <div className="w-full text-xs font-semibold px-3 py-2 rounded-xl bg-emerald-600 text-white shadow-sm flex items-center justify-between">
+                    <span className="flex items-center space-x-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-100" />
+                      <span>All DG Fields Complete</span>
+                    </span>
+                    <span className="bg-emerald-700/60 px-2 py-0.5 rounded text-[11px] font-mono">Ready</span>
+                  </div>
+                )
+              ) : activeTab === 'bl_manifest' ? (
+                blStats.total - blStats.populated > 0 ? (
+                  <button
+                    type="button"
+                    onClick={handleJumpToNextPending}
+                    className="w-full text-xs font-semibold px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white shadow-sm flex items-center justify-between transition-all cursor-pointer"
+                    title="Click to jump to next missing field"
+                  >
+                    <span className="flex items-center space-x-1.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-100" />
+                      <span>Fields Pending</span>
+                    </span>
+                    <span className="bg-amber-600/70 px-2 py-0.5 rounded text-[11px] font-mono">
+                      {blStats.total - blStats.populated} / {blStats.total}
+                    </span>
+                  </button>
+                ) : (
+                  <div className="w-full text-xs font-semibold px-3 py-2 rounded-xl bg-emerald-600 text-white shadow-sm flex items-center justify-between">
+                    <span className="flex items-center space-x-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-100" />
+                      <span>All BL Fields Complete</span>
+                    </span>
+                    <span className="bg-emerald-700/60 px-2 py-0.5 rounded text-[11px] font-mono">Ready</span>
+                  </div>
+                )
+              ) : (
+                <div className="w-full text-xs font-medium px-3 py-2 rounded-xl bg-surface-secondary border border-divider text-content-secondary flex items-center justify-between">
+                  <span>Equipment Allocation</span>
+                  <span className="font-semibold text-content-primary">{shipmentJson.pallets.length} Pallets</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 text-xs font-mono pt-0.5">
+                <div className="p-2 bg-surface-secondary rounded-xl border border-divider">
+                  <span className="text-[10px] text-content-muted block mb-0.5">DG Fields</span>
+                  <span className="font-semibold text-brand-primary">{dgStats.populated}/{dgStats.total}</span>
+                </div>
+                <div className="p-2 bg-surface-secondary rounded-xl border border-divider">
+                  <span className="text-[10px] text-content-muted block mb-0.5">BL Fields</span>
+                  <span className="font-semibold text-brand-primary">{blStats.populated}/{blStats.total}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Section 4: Manifest Metrics */}
+            <div className="p-3.5 space-y-2">
+              <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">Manifest Metrics</span>
+              <div className="border border-divider rounded-xl overflow-hidden bg-surface-secondary/40 shadow-xs">
+                <table className="w-full text-xs font-mono border-collapse">
+                  <thead>
+                    <tr className="bg-surface-secondary/80 border-b border-divider text-[10px] uppercase tracking-wider text-content-muted font-sans font-semibold">
+                      <th className="py-1.5 px-3 text-left">Metric</th>
+                      <th className="py-1.5 px-3 text-right">Value</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-divider/60 tabular-nums">
+                    <tr className="hover:bg-surface-secondary/50 transition-colors">
+                      <td className="py-1.5 px-3 text-content-secondary font-medium font-sans">Net Wt.</td>
+                      <td className="py-1.5 px-3 text-right font-bold text-content-primary">
+                        {displayNet > 0 ? `${displayNet.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg` : '—'}
+                      </td>
+                    </tr>
+                    <tr className="hover:bg-surface-secondary/50 transition-colors">
+                      <td className="py-1.5 px-3 text-content-secondary font-medium font-sans">Gross Wt.</td>
+                      <td className="py-1.5 px-3 text-right font-bold text-content-primary">
+                        {displayGross > 0 ? `${displayGross.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg` : '—'}
+                      </td>
+                    </tr>
+                    <tr className="hover:bg-surface-secondary/50 transition-colors">
+                      <td className="py-1.5 px-3 text-content-secondary font-medium font-sans">VGM</td>
+                      <td className="py-1.5 px-3 text-right font-bold text-emerald-700">
+                        {displayVgm > 0 ? `${displayVgm.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg` : '—'}
+                      </td>
+                    </tr>
+                    <tr className="hover:bg-surface-secondary/50 transition-colors">
+                      <td className="py-1.5 px-3 text-content-secondary font-medium font-sans">Units</td>
+                      <td className="py-1.5 px-3 text-right font-bold text-content-primary">
+                        {displayUnits > 0 ? `${displayUnits.toLocaleString()} Units` : '—'}
+                      </td>
+                    </tr>
+                    <tr className="hover:bg-surface-secondary/50 transition-colors">
+                      <td className="py-1.5 px-3 text-content-secondary font-medium font-sans">Pallets</td>
+                      <td className="py-1.5 px-3 text-right font-bold text-content-primary">
+                        {displayPallets > 0 ? `${displayPallets.toLocaleString()} Plts` : '—'}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Section 5: Actions & Export */}
+            <div className="p-3.5 space-y-2.5 mt-auto">
+              <span className="text-[11px] font-bold text-content-secondary uppercase tracking-wider block">Actions &amp; Export</span>
+              {activeTab === 'container_bay' ? (
+                <div className="p-3 rounded-xl bg-surface-secondary/70 border border-divider text-[11px] text-content-secondary leading-relaxed">
+                  Use <strong className="text-content-primary">Save</strong> at the bottom of Container Plan to persist allocations &amp; dispatch specs.
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleDownloadSidebarClick}
+                  disabled={isBatchDownloading}
+                  className="w-full flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text text-xs font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-60"
+                  title={`Download ${activeTab === 'bl_manifest' ? 'Bill of Lading' : 'DG Manifest'}`}
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{isBatchDownloading ? 'Downloading...' : 'Download'}</span>
+                </button>
+              )}
+            </div>
+          </>
+        )}
       </aside>
     </div>
 
