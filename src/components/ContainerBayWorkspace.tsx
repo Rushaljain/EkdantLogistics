@@ -211,7 +211,6 @@ export function ContainerBayWorkspace({
         cont.palletIndices.forEach((pIdx) => {
           const p = prepared[pIdx];
           if (p) {
-            map[p.id!] = cont.id;
             map[p.palletNumber] = cont.id;
           }
         });
@@ -222,14 +221,13 @@ export function ContainerBayWorkspace({
     let contIdx = 0;
     let countInCont = 0;
     prepared.forEach((p) => {
-      if (!map[p.id!]) {
+      if (!map[p.palletNumber]) {
         if (countInCont >= GP_SPECS.maxPallets) {
           contIdx++;
           countInCont = 0;
         }
         const targetCont = initialContainers[contIdx] || initialContainers[0];
         const targetId = targetCont?.id || 'container-1';
-        map[p.id!] = targetId;
         map[p.palletNumber] = targetId;
         countInCont++;
       }
@@ -639,6 +637,8 @@ export function ContainerBayWorkspace({
       const next = { ...prev };
       if (!targetContainerId) {
         delete next[palletNumber];
+        const matched = pallets.find((p) => p.palletNumber === palletNumber);
+        if (matched?.id) delete next[matched.id];
       } else {
         const targetCont = containers.find((c) => c.id === targetContainerId);
         const targetSpecs = CONTAINER_SPECS[targetCont?.containerType || '20GP'] || CONTAINER_SPECS['20GP'];
@@ -893,6 +893,7 @@ export function ContainerBayWorkspace({
       for (const p of pallets) {
         if (next[p.palletNumber] === activeContainer.id) {
           delete next[p.palletNumber];
+          if (p.id) delete next[p.id];
         }
       }
       return next;
@@ -1459,8 +1460,15 @@ export function ContainerBayWorkspace({
   const getPalletKey = (p: ExtractedPallet) => String(p.palletNumber || p.id || '');
 
   const invoiceGroups = useMemo(
-    () => groupPalletsByInvoice(pallets, shipmentJson, palletAllocationMap, activeContainer.id),
-    [pallets, shipmentJson, palletAllocationMap, activeContainer.id]
+    () =>
+      groupPalletsByInvoice(
+        pallets,
+        shipmentJson,
+        palletAllocationMap,
+        activeContainer.id,
+        new Set(containers.map((c) => c.id))
+      ),
+    [pallets, shipmentJson, palletAllocationMap, activeContainer.id, containers]
   );
 
   const filteredInvoiceGroups = useMemo(() => {
@@ -2194,7 +2202,7 @@ export function ContainerBayWorkspace({
 
                       <div className="flex items-center space-x-1.5 shrink-0">
                         <span className="text-[10px] text-content-secondary hidden sm:inline">
-                          {group.totalGrossKg.toLocaleString()} kg
+                          Gross: {group.totalGrossKg.toLocaleString()} kg
                         </span>
                         <span
                           className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${

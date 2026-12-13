@@ -103,7 +103,8 @@ export function groupPalletsByInvoice(
   pallets: ExtractedPallet[],
   shipmentJson: Pick<ExtractedShipmentJSON, 'invoiceNumbers' | 'brandName'>,
   palletAllocationMap: Record<string, string>,
-  activeContainerId: string
+  activeContainerId: string,
+  validContainerIds?: Set<string>
 ): InvoicePalletGroup[] {
   const groupMap = new Map<string, {
     invoiceNumber: string;
@@ -161,7 +162,10 @@ export function groupPalletsByInvoice(
     grp.totalGrossKg = toExactWeight(grp.totalGrossKg + (p.grossWeightKg || 0));
     grp.totalNetKg = toExactWeight(grp.totalNetKg + (p.netWeightKg || 0));
 
-    const assignedCont = palletAllocationMap[p.palletNumber] || (p.id ? palletAllocationMap[p.id] : undefined);
+    const rawContId = palletAllocationMap[p.palletNumber];
+    const assignedCont = rawContId && (!validContainerIds || validContainerIds.has(rawContId))
+      ? rawContId
+      : undefined;
     if (assignedCont) {
       grp.allocatedAnywhereCount += 1;
       if (assignedCont === activeContainerId) {
