@@ -2057,6 +2057,24 @@ export function ContainerBayWorkspace({
     return isContainerItemSpecsReady(c, cnt);
   }) && sharedSpecsReady;
 
+  const step1Done = pallets.length > 0 && allAllocatedPallets.length === pallets.length;
+  const step2Done = allocatedPalletsList.length > 0 && !isOverweight && allocatedPalletsList.length <= specs.maxPallets;
+  const step3Done = allSpecsStepReady && isSaved;
+
+  const renderStepStatusPill = (done: boolean, testId: string) => (
+    <span
+      data-testid={testId}
+      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 inline-flex items-center gap-1 ${
+        done
+          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+          : 'bg-amber-50 text-amber-800 border-amber-200'
+      }`}
+    >
+      {done && <Check className="w-2.5 h-2.5" />}
+      <span>{done ? 'Done' : 'Pending'}</span>
+    </span>
+  );
+
   return (
     <div className="w-full max-w-[1700px] mx-auto space-y-4 pb-36 px-1 sm:px-2">
       {/* Guided 3-Step Flow Banner & Saved Container Plans Bar */}
@@ -2065,57 +2083,68 @@ export function ContainerBayWorkspace({
           <button
             type="button"
             onClick={() => leftCargoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}
-            className="flex items-center space-x-2.5 px-3 py-2 rounded-xl border border-divider bg-surface-secondary/50 hover:bg-surface-secondary text-left transition-colors cursor-pointer"
+            className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border border-divider bg-surface-secondary/50 hover:bg-surface-secondary text-left transition-colors cursor-pointer"
           >
-            <span className="w-6 h-6 rounded-full bg-brand-primary text-brand-primary-text text-xs font-bold flex items-center justify-center shrink-0">
-              1
-            </span>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-content-primary truncate">Pick Invoices &amp; Pallets</div>
-              <div className="text-[11px] text-content-secondary truncate">
-                {invoiceGroups.length} invoice{invoiceGroups.length === 1 ? '' : 's'} &bull; {allAllocatedPallets.length}/{pallets.length} placed
+            <div className="flex items-center space-x-2.5 min-w-0">
+              <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center shrink-0 ${
+                step1Done ? 'bg-emerald-600 text-white' : 'bg-brand-primary text-brand-primary-text'
+              }`}>
+                1
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-content-primary truncate">Pick Invoices &amp; Pallets</div>
+                <div className="text-[11px] text-content-secondary truncate">
+                  {invoiceGroups.length} invoice{invoiceGroups.length === 1 ? '' : 's'} &bull; {allAllocatedPallets.length}/{pallets.length} placed
+                </div>
               </div>
             </div>
+            {renderStepStatusPill(step1Done, 'step-1-status-pill')}
           </button>
 
           <button
             type="button"
             onClick={() => bayGridRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
-            className="flex items-center space-x-2.5 px-3 py-2 rounded-xl border border-divider bg-surface-secondary/50 hover:bg-surface-secondary text-left transition-colors cursor-pointer"
+            className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border border-divider bg-surface-secondary/50 hover:bg-surface-secondary text-left transition-colors cursor-pointer"
           >
-            <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center shrink-0 ${
-              allocatedPalletsList.length > 0 ? 'bg-emerald-600 text-white' : 'bg-surface border border-divider text-content-secondary'
-            }`}>
-              2
-            </span>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-content-primary truncate">Load {activeContainer.containerNumber || activeContainer.label}</div>
-              <div className="text-[11px] text-content-secondary truncate">
-                {allocatedPalletsList.length}/{specs.maxPallets}p &bull; {cargoGrossWeight.toLocaleString()} kg
+            <div className="flex items-center space-x-2.5 min-w-0">
+              <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center shrink-0 ${
+                step2Done ? 'bg-emerald-600 text-white' : 'bg-surface border border-divider text-content-secondary'
+              }`}>
+                2
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-content-primary truncate">Load {activeContainer.containerNumber || activeContainer.label}</div>
+                <div className="text-[11px] text-content-secondary truncate">
+                  {allocatedPalletsList.length}/{specs.maxPallets}p &bull; {cargoGrossWeight.toLocaleString()} kg
+                </div>
               </div>
             </div>
+            {renderStepStatusPill(step2Done, 'step-2-status-pill')}
           </button>
 
           <button
             type="button"
             onClick={() => specsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
-            className="flex items-center space-x-2.5 px-3 py-2 rounded-xl border border-divider bg-surface-secondary/50 hover:bg-surface-secondary text-left transition-colors cursor-pointer"
+            className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border border-divider bg-surface-secondary/50 hover:bg-surface-secondary text-left transition-colors cursor-pointer"
           >
-            <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center shrink-0 ${
-              allSpecsStepReady && isSaved ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'
-            }`}>
-              3
-            </span>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-content-primary truncate">Container Specs &amp; Save</div>
-              <div className="text-[11px] text-content-secondary truncate">
-                {activeContSpecsReady && sharedSpecsReady
-                  ? isSaved
-                    ? 'Ready & Saved'
-                    : 'Specs Complete — Save'
-                  : 'Fill Container, Seal & Vessel'}
+            <div className="flex items-center space-x-2.5 min-w-0">
+              <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center shrink-0 ${
+                step3Done ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'
+              }`}>
+                3
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-content-primary truncate">Container Specs &amp; Save</div>
+                <div className="text-[11px] text-content-secondary truncate">
+                  {activeContSpecsReady && sharedSpecsReady
+                    ? isSaved
+                      ? 'Ready & Saved'
+                      : 'Specs Complete — Save'
+                    : 'Fill Container, Seal & Vessel'}
+                </div>
               </div>
             </div>
+            {renderStepStatusPill(step3Done, 'step-3-status-pill')}
           </button>
         </div>
 
@@ -2341,6 +2370,44 @@ export function ContainerBayWorkspace({
               None
             </button>
           </div>
+
+          {/* Top Multi-Select Action Bar */}
+          {selectedPalletKeys.size > 0 && (
+            <div
+              data-testid="pallet-batch-action-bar"
+              className="p-2.5 rounded-xl bg-brand-primary-soft/50 border border-brand-primary/40 flex flex-wrap items-center justify-between gap-2 shadow-sm shrink-0"
+            >
+              <div className="text-xs font-bold text-content-primary">
+                {selectedPalletKeys.size} pallet{selectedPalletKeys.size === 1 ? '' : 's'} selected
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="assign-selected-pallets-btn"
+                  onClick={() => handleAssignSelectedToContainer(false)}
+                  className="px-3 py-1.5 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text text-xs font-bold shadow-xs inline-flex items-center space-x-1 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Add to {activeContainer.containerNumber || activeContainer.label}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAssignSelectedToContainer(true)}
+                  className="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-secondary border border-divider text-xs font-semibold text-content-primary cursor-pointer"
+                  title="Create a new container and load selected pallets into it"
+                >
+                  + New Container
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRemoveSelectedFromContainers}
+                  className="px-2 py-1.5 rounded-lg text-[11px] font-medium text-content-secondary hover:text-state-error cursor-pointer"
+                >
+                  Unassign
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Invoice Accordion Blocks */}
           <div className="space-y-2.5 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
@@ -2632,44 +2699,6 @@ export function ContainerBayWorkspace({
               })
             )}
           </div>
-
-          {/* Sticky Multi-Select Action Footer */}
-          {selectedPalletKeys.size > 0 && (
-            <div
-              data-testid="pallet-batch-action-bar"
-              className="p-3 rounded-xl bg-brand-primary-soft/50 border border-brand-primary/40 flex flex-wrap items-center justify-between gap-2 shadow-sm"
-            >
-              <div className="text-xs font-bold text-content-primary">
-                {selectedPalletKeys.size} pallet{selectedPalletKeys.size === 1 ? '' : 's'} selected
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  data-testid="assign-selected-pallets-btn"
-                  onClick={() => handleAssignSelectedToContainer(false)}
-                  className="px-3 py-1.5 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text text-xs font-bold shadow-xs inline-flex items-center space-x-1 cursor-pointer"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Add to {activeContainer.containerNumber || activeContainer.label}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAssignSelectedToContainer(true)}
-                  className="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-secondary border border-divider text-xs font-semibold text-content-primary cursor-pointer"
-                  title="Create a new container and load selected pallets into it"
-                >
-                  + New Container
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRemoveSelectedFromContainers}
-                  className="px-2 py-1.5 rounded-lg text-[11px] font-medium text-content-secondary hover:text-state-error cursor-pointer"
-                >
-                  Unassign
-                </button>
-              </div>
-            </div>
-          )}
         </div>
         </div>
 
@@ -2886,195 +2915,100 @@ export function ContainerBayWorkspace({
                 <span>&larr; NOSE / FRONT</span>
               </div>
 
-              {/* 2 Rows representing container interior with Drag & Drop Slot Reordering */}
-              <div className="overflow-x-auto pb-1.5 custom-horizontal-scrollbar">
-                <div
-                  className="space-y-2"
-                  style={{ minWidth: `${Math.max(11, Math.ceil(specs.maxPallets / 2)) * 58}px` }}
-                >
-                  {/* Top Row: First half of bay slots */}
-                  <div
-                    className="grid gap-1.5"
-                    style={{ gridTemplateColumns: `repeat(${Math.ceil(specs.maxPallets / 2)}, minmax(54px, 1fr))` }}
-                  >
-                    {Array.from({ length: Math.ceil(specs.maxPallets / 2) }).map((_, slotIdx) => {
-                      const pallet = activeContainerSlots[slotIdx];
-                      const isDragTarget = dragOverSlotIdx === slotIdx;
-                      return (
-                        <div
-                          key={`top-${slotIdx}`}
-                          draggable={Boolean(pallet)}
-                          onDragStart={(e) => {
-                            if (!pallet) return;
-                            setDraggedPalletNumber(pallet.palletNumber);
-                            e.dataTransfer.setData('text/plain', pallet.palletNumber);
-                            e.dataTransfer.effectAllowed = 'move';
-                          }}
-                          onDragEnd={() => {
-                            setDraggedPalletNumber(null);
-                            setDragOverSlotIdx(null);
-                          }}
-                          onDragOver={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            e.dataTransfer.dropEffect = 'move';
-                            if (dragOverSlotIdx !== slotIdx) {
-                              setDragOverSlotIdx(slotIdx);
-                            }
-                          }}
-                          onDragLeave={(e) => {
-                            if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-                            if (dragOverSlotIdx === slotIdx) {
-                              setDragOverSlotIdx(null);
-                            }
-                          }}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            const pNum = e.dataTransfer.getData('text/plain') || draggedPalletNumber;
-                            if (pNum) {
-                              handleDropOnSlot(slotIdx, pNum);
-                            }
-                            setDragOverSlotIdx(null);
-                            setDraggedPalletNumber(null);
-                          }}
-                          className={`group relative h-13 min-w-[54px] rounded-lg border flex flex-col items-center justify-center p-1 text-center transition-all select-none ${
-                            isDragTarget
-                              ? 'ring-2 ring-brand-primary border-brand-primary bg-brand-primary-soft scale-102 shadow-md'
-                              : pallet
-                              ? 'bg-brand-primary-soft border-brand-primary/50 text-brand-primary shadow-xs hover:border-brand-primary cursor-grab active:cursor-grabbing'
-                              : 'bg-surface border-dashed border-divider text-content-muted hover:border-brand-primary/40'
-                          }`}
-                          title={pallet ? `Pallet ${pallet.palletNumber} (Slot ${slotIdx + 1}) - Drag to reorder, move or unallocate` : `Empty Slot ${slotIdx + 1} - Drag pallet here`}
-                        >
-                          {pallet ? (
-                            <>
-                              <div className="flex items-center space-x-0.5 justify-center max-w-full px-0.5">
-                                <span className="text-[9px] font-mono font-bold leading-tight truncate">
-                                  {pallet.palletNumber}
-                                </span>
-                                {pallet.isSplitPiece && (
-                                  <span className="text-[7px] font-bold px-0.5 py-0 rounded bg-purple-100 text-purple-700 shrink-0">
-                                    SPLIT
-                                  </span>
-                                )}
-                              </div>
-                              <span className="text-[8px] font-mono text-content-secondary mt-0.5">
-                                {pallet.boxCount ? `${pallet.boxCount}u · ` : ''}{pallet.grossWeightKg.toLocaleString()}k
+              {/* Unified Non-Scrolling Container Bay Interior with Drag & Drop Slot Reordering */}
+              <div
+                data-testid="container-bay-slot-grid"
+                className="grid gap-2.5"
+                style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))' }}
+              >
+                {Array.from({ length: specs.maxPallets }).map((_, slotIdx) => {
+                  const pallet = activeContainerSlots[slotIdx];
+                  const isDragTarget = dragOverSlotIdx === slotIdx;
+                  return (
+                    <div
+                      key={`slot-${slotIdx}`}
+                      data-testid={`bay-slot-card-${slotIdx}`}
+                      draggable={Boolean(pallet)}
+                      onDragStart={(e) => {
+                        if (!pallet) return;
+                        setDraggedPalletNumber(pallet.palletNumber);
+                        e.dataTransfer.setData('text/plain', pallet.palletNumber);
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      onDragEnd={() => {
+                        setDraggedPalletNumber(null);
+                        setDragOverSlotIdx(null);
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dragOverSlotIdx !== slotIdx) {
+                          setDragOverSlotIdx(slotIdx);
+                        }
+                      }}
+                      onDragLeave={(e) => {
+                        if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+                        if (dragOverSlotIdx === slotIdx) {
+                          setDragOverSlotIdx(null);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const pNum = e.dataTransfer.getData('text/plain') || draggedPalletNumber;
+                        if (pNum) {
+                          handleDropOnSlot(slotIdx, pNum);
+                        }
+                        setDragOverSlotIdx(null);
+                        setDraggedPalletNumber(null);
+                      }}
+                      className={`group relative min-h-[68px] rounded-xl border flex flex-col items-center justify-center px-1.5 py-2 text-center transition-all select-none ${
+                        isDragTarget
+                          ? 'ring-2 ring-brand-primary border-brand-primary bg-brand-primary-soft scale-102 shadow-md'
+                          : pallet
+                          ? 'bg-brand-primary-soft border-brand-primary/50 text-brand-primary shadow-xs hover:border-brand-primary cursor-grab active:cursor-grabbing'
+                          : 'bg-surface border-dashed border-divider text-content-muted hover:border-brand-primary/40'
+                      }`}
+                      title={pallet ? `Pallet ${pallet.palletNumber} (Slot ${slotIdx + 1}) - Drag to reorder, move or unallocate` : `Empty Slot ${slotIdx + 1} - Drag pallet here`}
+                    >
+                      {pallet ? (
+                        <>
+                          <span className="text-[9px] font-semibold text-content-muted leading-none mb-1">
+                            S{slotIdx + 1}
+                          </span>
+                          <div className="flex items-center justify-center gap-1 max-w-full">
+                            <span className="text-[11px] font-bold leading-tight break-words text-brand-primary">
+                              {pallet.palletNumber}
+                            </span>
+                            {pallet.isSplitPiece && (
+                              <span className="text-[8px] font-bold px-1 py-0 rounded bg-purple-100 text-purple-700 shrink-0">
+                                SPLIT
                               </span>
-                              {/* Explicit Unallocate Action on hover */}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  movePalletToContainer(pallet.palletNumber, null);
-                                }}
-                                className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-surface border border-divider text-content-muted hover:text-state-error hover:border-state-error/40 items-center justify-center shadow-xs transition-opacity hidden group-hover:flex"
-                                title={`Unallocate ${pallet.palletNumber}`}
-                              >
-                                <X className="w-2.5 h-2.5" />
-                              </button>
-                            </>
-                          ) : (
-                            <span className="text-[8px] font-mono text-content-muted">Slot {slotIdx + 1}</span>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Bottom Row: Second half of bay slots */}
-                  <div
-                    className="grid gap-1.5"
-                    style={{ gridTemplateColumns: `repeat(${Math.floor(specs.maxPallets / 2)}, minmax(54px, 1fr))` }}
-                  >
-                    {Array.from({ length: Math.floor(specs.maxPallets / 2) }).map((_, slotIdx) => {
-                      const actualIdx = Math.ceil(specs.maxPallets / 2) + slotIdx;
-                      const pallet = activeContainerSlots[actualIdx];
-                      const isDragTarget = dragOverSlotIdx === actualIdx;
-                      return (
-                        <div
-                          key={`bot-${slotIdx}`}
-                          draggable={Boolean(pallet)}
-                          onDragStart={(e) => {
-                            if (!pallet) return;
-                            setDraggedPalletNumber(pallet.palletNumber);
-                            e.dataTransfer.setData('text/plain', pallet.palletNumber);
-                            e.dataTransfer.effectAllowed = 'move';
-                          }}
-                          onDragEnd={() => {
-                            setDraggedPalletNumber(null);
-                            setDragOverSlotIdx(null);
-                          }}
-                          onDragOver={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            e.dataTransfer.dropEffect = 'move';
-                            if (dragOverSlotIdx !== actualIdx) {
-                              setDragOverSlotIdx(actualIdx);
-                            }
-                          }}
-                          onDragLeave={(e) => {
-                            if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-                            if (dragOverSlotIdx === actualIdx) {
-                              setDragOverSlotIdx(null);
-                            }
-                          }}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            const pNum = e.dataTransfer.getData('text/plain') || draggedPalletNumber;
-                            if (pNum) {
-                              handleDropOnSlot(actualIdx, pNum);
-                            }
-                            setDragOverSlotIdx(null);
-                            setDraggedPalletNumber(null);
-                          }}
-                          className={`group relative h-13 min-w-[54px] rounded-lg border flex flex-col items-center justify-center p-1 text-center transition-all select-none ${
-                            isDragTarget
-                              ? 'ring-2 ring-brand-primary border-brand-primary bg-brand-primary-soft scale-102 shadow-md'
-                              : pallet
-                              ? 'bg-brand-primary-soft border-brand-primary/50 text-brand-primary shadow-xs hover:border-brand-primary cursor-grab active:cursor-grabbing'
-                              : 'bg-surface border-dashed border-divider text-content-muted hover:border-brand-primary/40'
-                          }`}
-                          title={pallet ? `Pallet ${pallet.palletNumber} (Slot ${actualIdx + 1}) - Drag to reorder, move or unallocate` : `Empty Slot ${actualIdx + 1} - Drag pallet here`}
-                        >
-                          {pallet ? (
-                            <>
-                              <div className="flex items-center space-x-0.5 justify-center max-w-full px-0.5">
-                                <span className="text-[9px] font-mono font-bold leading-tight truncate">
-                                  {pallet.palletNumber}
-                                </span>
-                                {pallet.isSplitPiece && (
-                                  <span className="text-[7px] font-bold px-0.5 py-0 rounded bg-purple-100 text-purple-700 shrink-0">
-                                    SPLIT
-                                  </span>
-                                )}
-                              </div>
-                              <span className="text-[8px] font-mono text-content-secondary mt-0.5">
-                                {pallet.boxCount ? `${pallet.boxCount}u · ` : ''}{pallet.grossWeightKg.toLocaleString()}k
-                              </span>
-                              {/* Explicit Unallocate Action on hover */}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  movePalletToContainer(pallet.palletNumber, null);
-                                }}
-                                className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-surface border border-divider text-content-muted hover:text-state-error hover:border-state-error/40 items-center justify-center shadow-xs transition-opacity hidden group-hover:flex"
-                                title={`Unallocate ${pallet.palletNumber}`}
-                              >
-                                <X className="w-2.5 h-2.5" />
-                              </button>
-                            </>
-                          ) : (
-                            <span className="text-[8px] font-mono text-content-muted">Slot {actualIdx + 1}</span>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                            )}
+                          </div>
+                          <span className="text-[10px] font-medium text-content-secondary mt-1 whitespace-nowrap">
+                            {pallet.boxCount ? `${pallet.boxCount}u · ` : ''}{pallet.grossWeightKg.toLocaleString()} kg
+                          </span>
+                          {/* Explicit Unallocate Action on hover */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              movePalletToContainer(pallet.palletNumber, null);
+                            }}
+                            className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-surface border border-divider text-content-muted hover:text-state-error hover:border-state-error/40 items-center justify-center shadow-xs transition-opacity hidden group-hover:flex"
+                            title={`Unallocate ${pallet.palletNumber}`}
+                          >
+                            <X className="w-2.5 h-2.5" />
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-[10px] font-medium text-content-muted">Slot {slotIdx + 1}</span>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
               {/* Utilization Bars */}

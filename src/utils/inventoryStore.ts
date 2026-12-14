@@ -333,28 +333,41 @@ export function safeDiffDays(startDateStr?: string, endDateStr?: string): number
 
   function parseDateSafe(s: string): Date | null {
     const trimmed = s.trim();
+    if (!trimmed || /^[-—]+$/.test(trimmed) || /^(n\/a|null|undefined|false)$/i.test(trimmed)) {
+      return null;
+    }
     const parts = trimmed.split(/[./-]/);
     if (parts.length === 3) {
       if (parts[0].length === 4) {
         // YYYY-MM-DD
-        const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+        const yr = parseInt(parts[0], 10);
+        const mo = parseInt(parts[1], 10);
+        const dy = parseInt(parts[2], 10);
+        if (yr < 2000 || yr > 2100 || mo < 1 || mo > 12 || dy < 1 || dy > 31) return null;
+        const d = new Date(yr, mo - 1, dy);
         return isNaN(d.getTime()) ? null : d;
       } else if (parts[2].length === 4 || parts[2].length === 2) {
-        // DD.MM.YYYY
+        // DD.MM.YYYY or DD/MM/YYYY
         const yr = parts[2].length === 2 ? 2000 + parseInt(parts[2], 10) : parseInt(parts[2], 10);
-        const d = new Date(yr, parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
+        const mo = parseInt(parts[1], 10);
+        const dy = parseInt(parts[0], 10);
+        if (yr < 2000 || yr > 2100 || mo < 1 || mo > 12 || dy < 1 || dy > 31) return null;
+        const d = new Date(yr, mo - 1, dy);
         return isNaN(d.getTime()) ? null : d;
       }
     }
+    // Reject bare numeric strings like "1123" that JS Date() parses as ancient years (e.g. 1123 AD)
+    if (/^\d+$/.test(trimmed)) return null;
     const d = new Date(trimmed);
-    return isNaN(d.getTime()) ? null : d;
+    if (isNaN(d.getTime()) || d.getFullYear() < 2000 || d.getFullYear() > 2100) return null;
+    return d;
   }
 
   const start = parseDateSafe(startDateStr);
   if (!start) return 0;
 
-  const end = endDateStr && endDateStr.trim() ? parseDateSafe(endDateStr) : new Date();
-  if (!end) return 0;
+  const parsedEnd = endDateStr && endDateStr.trim() ? parseDateSafe(endDateStr) : null;
+  const end = parsedEnd && parsedEnd.getTime() >= start.getTime() ? parsedEnd : new Date();
 
   const diffMs = end.getTime() - start.getTime();
   if (diffMs < 0) return 0;
@@ -534,7 +547,19 @@ export function recomputeCFSDerivedFields(entry: CFSLedgerEntry): CFSLedgerEntry
     !hasUnarrivedPendingPallets &&
     entry.inwardStatus !== 'PENDING_INWARD';
 
-  const daysInCFS = safeDiffDays(entry.cartingInDate, entry.portGateInDate);
+  const pickCleanDate = (d?: string | null): string => {
+    const s = String(d || '').trim();
+    if (!s || s === '-' || s === '—' || /^(n\/a|null|undefined|false)$/i.test(s)) return '';
+    return s;
+  };
+  const ageingStartDate =
+    pickCleanDate(entry.cartingInDate) ||
+    pickCleanDate(entry.truckReportingDate) ||
+    pickCleanDate(entry.lastPltRecdDate) ||
+    (entry.createdAt ? formatToDDMMYYYY(new Date(entry.createdAt)) : '');
+  // Only freeze Ageing at portGateInDate once cargo is actually dispatched; while stock remains in warehouse, count up to today
+  const ageingEndDate = isFullyDispatched ? pickCleanDate(entry.portGateInDate) : undefined;
+  const daysInCFS = safeDiffDays(ageingStartDate, ageingEndDate);
 
   let remarks = entry.remarks || '';
   if (
@@ -1131,7 +1156,8 @@ export function getCFSLedgerEntries(): CFSLedgerEntry[] {
         rec.invoicedPallets !== e.invoicedPallets ||
         rec.actualReceivedPallets !== e.actualReceivedPallets ||
         rec.balancePallets !== e.balancePallets ||
-        rec.balanceBatteries !== e.balanceBatteries
+        rec.balanceBatteries !== e.balanceBatteries ||
+        rec.daysInCFS !== e.daysInCFS
       ) {
         valuesHealed = true;
       }
