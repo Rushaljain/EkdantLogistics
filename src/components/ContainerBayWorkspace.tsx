@@ -59,6 +59,7 @@ import { DateInput } from './DateInput.tsx';
 import { ShippingBillPairsEditor } from './ShippingBillPairsEditor.tsx';
 import { PullReadyInvoiceModal } from './PullReadyInvoiceModal.tsx';
 import { SavedContainerPlansModal } from './SavedContainerPlansModal.tsx';
+import { ShippingLineSelect } from './ShippingLineSelect.tsx';
 
 export interface ContainerItem {
   id: string;
@@ -3200,16 +3201,10 @@ export function ContainerBayWorkspace({
                 <label className="block text-[11px] font-medium text-content-secondary mb-1">
                   Carrier / Shipping Line *
                 </label>
-                <input
-                  type="text"
+                <ShippingLineSelect
                   value={carrierName}
-                  onChange={(e) => setCarrierName(e.target.value)}
-                  placeholder="e.g. CMA CGM / ONE LINE / MSC"
-                  className={`w-full bg-input-bg border rounded-lg px-3 py-2 text-content-primary focus:outline-none focus:border-brand-primary ${
-                    highlightMissingSpecs && !carrierName.trim()
-                      ? 'border-rose-400 bg-rose-50/40'
-                      : 'border-divider'
-                  }`}
+                  onChange={setCarrierName}
+                  hasError={Boolean(highlightMissingSpecs && !carrierName.trim())}
                 />
               </div>
 

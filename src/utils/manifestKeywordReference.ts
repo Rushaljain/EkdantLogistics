@@ -360,8 +360,8 @@ export function buildStandardDgCargoDescription(shipment: ExtractedShipmentJSON)
 
   const outerCount = shipment.outerPackagingCount || shipment.totalPallets || shipment.pallets?.length || 0;
   const innerCount = shipment.innerPackageCount || shipment.totalBoxes || shipment.totalPackages || 0;
-  const emergencyContactPhone = (shipment.emergencyContactPhone || '').trim() || '9729899131';
-  const emergencyContactName = (shipment.emergencyContactName || '').trim() || 'MR. SUJOY';
+  const emergencyContactPhone = (shipment.emergencyContactPhone || '').trim() || '9051157489';
+  const emergencyContactName = (shipment.emergencyContactName || '').trim() || 'MR. AMIT PAL';
 
   const lines: string[] = [
     `PROPER SHIPPING NAME(PSN): ${psn}`,
@@ -835,7 +835,7 @@ export function normalizeShipmentState(raw: ExtractedShipmentJSON): ExtractedShi
     clean.placeOfDelivery = clean.finalDestination || clean.portOfDischarge || '';
   }
   if (!clean.dgDeclarantName || clean.dgDeclarantName.trim() === '' || clean.dgDeclarantName === clean.shipperName || /exide/i.test(clean.dgDeclarantName)) {
-    clean.dgDeclarantName = 'MR.SUJOY EXPORT MANAGER';
+    clean.dgDeclarantName = 'MR. AMIT PAL EXPORT MANAGER';
   }
   if (!clean.dgDeclarationPlaceAndDate || clean.dgDeclarationPlaceAndDate.trim() === '' || /nhava\s*sh?eva/i.test(clean.dgDeclarationPlaceAndDate)) {
     const loc = 'Mumbai, India';
@@ -1384,7 +1384,7 @@ export const KEYWORD_RULES: KeywordRule[] = [
       if (parts.length > 0 && !/exide/i.test(parts[0])) {
         return parts.join(' - ');
       }
-      return 'MR.SUJOY EXPORT MANAGER';
+      return 'MR. AMIT PAL EXPORT MANAGER';
     }
   },
 

@@ -522,7 +522,7 @@ export function buildMappedManifest(
       );
 
     if (isDeclarantField && (!resolvedValue || /exide/i.test(resolvedValue) || resolvedValue === shipment.shipperName)) {
-      resolvedValue = 'MR.SUJOY EXPORT MANAGER';
+      resolvedValue = 'MR. AMIT PAL EXPORT MANAGER';
     }
 
     // 11. Global Keyword Reference & Cascading Fallback Engine

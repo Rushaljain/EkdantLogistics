@@ -325,9 +325,9 @@ export function DgDocumentCanvas({
                   value={getVal(
                     'box_20_container_packing_certificate',
                     isKmtc
-                      ? `SUJOY DUTTA / MANAGER EXPORTS\n${activeShipment.shipperName || 'EXIDE INDUSTRIES LTD'}`
+                      ? `MR. AMIT PAL / MANAGER EXPORTS\n${activeShipment.shipperName || 'EXIDE INDUSTRIES LTD'}`
                       : isCmaCgm
-                      ? `Mr. Sujoy Dutta, Manager - Exports,Tel: +91 9729899131\n${activeShipment.shipperName || 'EXIDE INDUSTRIES LTD'}`
+                      ? `MR. AMIT PAL, Manager - Exports, Tel: +91 9051157489\n${activeShipment.shipperName || 'EXIDE INDUSTRIES LTD'}`
                       : `${activeShipment.dgDeclarantName || 'AUTHORIZED SIGNATORY'}\n${activeShipment.shipperName || ''}`
                   )}
                   onChange={(val) => handleUpdate('box_20_container_packing_certificate', val, 'dgDeclarantName')}
@@ -345,7 +345,7 @@ export function DgDocumentCanvas({
                     <span className="text-[7.5px] font-bold text-slate-700 uppercase">Signature on Behalf of Packer</span>
                     <div className="flex items-center space-x-2 pt-1">
                       <img
-                        src="/images/carriers/signatory_stamp.jpg"
+                        src="/images/carriers/Signature_Stamp.jpeg"
                         alt="Signature Stamp"
                         className="h-9 w-auto object-contain mix-blend-multiply opacity-90"
                         onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -494,9 +494,9 @@ export function DgDocumentCanvas({
                   value={getVal(
                     'box_22_declarant_details',
                     isKmtc
-                      ? `SUJOY DUTTA / MANAGER EXPORT / ${(activeShipment.shipperName || 'EXIDE INDUSTRIES LTD').toUpperCase()}`
+                      ? `MR. AMIT PAL / MANAGER EXPORT / ${(activeShipment.shipperName || 'EXIDE INDUSTRIES LTD').toUpperCase()}`
                       : isCmaCgm
-                      ? `Mr. Sujoy Dutta, Manager - Exports,Tel: +91 9729899131`
+                      ? `MR. AMIT PAL, Manager - Exports, Tel: +91 9051157489`
                       : `${activeShipment.dgDeclarantName || 'AUTHORIZED SIGNATORY'}\n${activeShipment.shipperName || ''}`
                   )}
                   onChange={(val) => handleUpdate('box_22_declarant_details', val, 'dgDeclarantName')}
@@ -514,7 +514,7 @@ export function DgDocumentCanvas({
                     <span className="text-[7.5px] font-bold text-slate-700 uppercase">Signature on Behalf of Shipper</span>
                     <div className="flex items-center space-x-2 pt-1">
                       <img
-                        src="/images/carriers/signatory_stamp.jpg"
+                        src="/images/carriers/Signature_Stamp.jpeg"
                         alt="Signature Stamp"
                         className="h-9 w-auto object-contain mix-blend-multiply opacity-90"
                         onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -710,7 +710,7 @@ export function DgDocumentCanvas({
                   value={getVal(
                     'box_9_place_of_receipt',
                     (isOneLine || isMscLine)
-                      ? `EMERGENCY CONTACT NUMBER : : MR. SUJOY MOB : ${activeShipment.emergencyContactPhone || '9729899131'}`
+                      ? `EMERGENCY CONTACT NUMBER : : MR. AMIT PAL MOB : ${activeShipment.emergencyContactPhone || '9051157489'}`
                       : (activeShipment.emergencyContactPhone ? `EMERGENCY CONTACT NUMBER: ${activeShipment.emergencyContactPhone}` : '')
                   )}
                   onChange={(val) => handleUpdate('box_9_place_of_receipt', val, 'emergencyContactPhone')}
@@ -849,8 +849,8 @@ export function DgDocumentCanvas({
                     value={getVal(
                       'box_20_container_packing_certificate',
                       isMscLine
-                        ? `${activeShipment.shipperName || 'EXIDE INDUSTRIES LIMITED'}\nSUJOY DUTTA / EXPORT MANAGER`
-                        : `${activeShipment.shipperName || 'EXIDE INDUSTRIES LIMITED'}\nMR.SUJOY EXPORT MANAGER`
+                        ? `${activeShipment.shipperName || 'EXIDE INDUSTRIES LIMITED'}\nMR. AMIT PAL / EXPORT MANAGER`
+                        : `${activeShipment.shipperName || 'EXIDE INDUSTRIES LIMITED'}\nMR. AMIT PAL EXPORT MANAGER`
                     )}
                     onChange={(val) => handleUpdate('box_20_container_packing_certificate', val, 'dgDeclarantName')}
                     multiline
@@ -899,8 +899,8 @@ export function DgDocumentCanvas({
                     value={getVal(
                       'box_22_declarant_details_and_signature',
                       isMscLine
-                        ? `${activeShipment.shipperName || 'EXIDE INDUSTRIES LIMITED'}\nSUJOY DUTTA / EXPORT MANAGER`
-                        : `${activeShipment.shipperName || 'EXIDE INDUSTRIES LIMITED'}\nMR.SUJOY EXPORT MANAGER`
+                        ? `${activeShipment.shipperName || 'EXIDE INDUSTRIES LIMITED'}\nMR. AMIT PAL / EXPORT MANAGER`
+                        : `${activeShipment.shipperName || 'EXIDE INDUSTRIES LIMITED'}\nMR. AMIT PAL EXPORT MANAGER`
                     )}
                     onChange={(val) => handleUpdate('box_22_declarant_details_and_signature', val, 'dgDeclarantName')}
                     multiline

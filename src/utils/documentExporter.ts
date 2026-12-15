@@ -213,12 +213,12 @@ function generateDgManifestHtml(
 
   const box17CntrType = isOneLine || isMscLine ? "1x20'" : (isDiamond ? "01X20 GP" : (isNomination || isVstar ? "20 GP" : (shipment.containerType || "20' GP")));
 
-  const rawDecl20 = val((id, lbl) => id.includes('box_20') || lbl.includes('container / vehicle packing certificate')) || shipment.dgDeclarantName || 'MR.SUJOY EXPORT MANAGER';
-  const box20Declarant = (!rawDecl20 || /exide/i.test(rawDecl20) || rawDecl20 === shipment.shipperName) ? 'MR.SUJOY EXPORT MANAGER' : rawDecl20;
-  const box21Emergency = val((id, lbl) => id.includes('box_9') || id.includes('box_21') || lbl.includes('emergency')) || shipment.emergencyContactPhone || '9729899131';
+  const rawDecl20 = val((id, lbl) => id.includes('box_20') || lbl.includes('container / vehicle packing certificate')) || shipment.dgDeclarantName || 'MR. AMIT PAL EXPORT MANAGER';
+  const box20Declarant = (!rawDecl20 || /exide/i.test(rawDecl20) || rawDecl20 === shipment.shipperName) ? 'MR. AMIT PAL EXPORT MANAGER' : rawDecl20;
+  const box21Emergency = val((id, lbl) => id.includes('box_9') || id.includes('box_21') || lbl.includes('emergency')) || shipment.emergencyContactPhone || '9051157489';
   const rawDecl22 = val((id, lbl) => (id.includes('box_22') || lbl.includes("shipper's declaration") || lbl.includes('shipper declaration')) && !id.includes('place_date') && !lbl.includes('place')) ||
-    (shipment.dgDeclarantName || 'MR.SUJOY EXPORT MANAGER');
-  const box22ShipperDecl = (!rawDecl22 || /exide/i.test(rawDecl22) || rawDecl22 === shipment.shipperName) ? 'MR.SUJOY EXPORT MANAGER' : rawDecl22;
+    (shipment.dgDeclarantName || 'MR. AMIT PAL EXPORT MANAGER');
+  const box22ShipperDecl = (!rawDecl22 || /exide/i.test(rawDecl22) || rawDecl22 === shipment.shipperName) ? 'MR. AMIT PAL EXPORT MANAGER' : rawDecl22;
 
   if (isAnlHaz) {
     return `<!DOCTYPE html>
@@ -1323,12 +1323,12 @@ export async function generatePopulatedDocxBlob(
           'box_22_declarant_details',
           val(
             'box_20_container_packing_certificate',
-            val('box_20_container_packing_cert', shipment.dgDeclarantName || 'MR.SUJOY EXPORT MANAGER')
+            val('box_20_container_packing_cert', shipment.dgDeclarantName || 'MR. AMIT PAL EXPORT MANAGER')
           )
         )
       )
     );
-    const defaultDeclarant = isMscLine ? 'SUJOY DUTTA / EXPORT MANAGER' : 'MR.SUJOY EXPORT MANAGER';
+    const defaultDeclarant = isMscLine ? 'MR. AMIT PAL / EXPORT MANAGER' : 'MR. AMIT PAL EXPORT MANAGER';
     const declarant = (!rawDecl || /exide/i.test(rawDecl) || rawDecl === shipment.shipperName)
       ? defaultDeclarant
       : rawDecl;
@@ -1369,7 +1369,7 @@ export async function generatePopulatedDocxBlob(
       portOfDischarge: val('box_12_port_of_discharge', shipment.portOfDischarge || ''),
       destination: val('box_13_destination', shipment.finalDestination || shipment.portOfDischarge || ''),
       emergencyContact: (isOneLine || isMscLine)
-        ? `MR. SUJOY MOB : ${shipment.emergencyContactPhone || '9729899131'}`
+        ? `MR. AMIT PAL MOB : ${shipment.emergencyContactPhone || '9051157489'}`
         : val('box_21_emergency_contact', shipment.emergencyContactPhone || ''),
       cargoDescriptionBlock: cargoBlock,
       box14CargoBlock: cargoBlock,
@@ -1712,8 +1712,8 @@ export async function exportManifestToDocx(
           : 'KOREA MARINE TRANSPORT CO. LTD.';
         const carrier = val('box_7_carrier', shipment.carrierName || carrierDefault);
         const defaultDeclarant = tmplId === 'CMA_CGM_DG'
-          ? 'Mr. Sujoy Dutta, Manager - Exports,Tel: +91 9729899131'
-          : (tmplId === 'KMTC_DG' ? 'SUJOY DUTTA / MANAGER EXPORTS' : 'MR.SUJOY EXPORT MANAGER');
+          ? 'MR. AMIT PAL, Manager - Exports, Tel: +91 9051157489'
+          : (tmplId === 'KMTC_DG' ? 'MR. AMIT PAL / MANAGER EXPORTS' : 'MR. AMIT PAL EXPORT MANAGER');
         const rawDeclExcel = val(
           'box_20_container_packing_certificate',
           val(
@@ -1727,11 +1727,11 @@ export async function exportManifestToDocx(
 
         const shipperCompany = shipment.shipperName || 'EXIDE INDUSTRIES LTD';
         const defaultShipperDeclarant = tmplId === 'KMTC_DG'
-          ? `SUJOY DUTTA / MANAGER EXPORT / ${shipperCompany.toUpperCase()}`
-          : (tmplId === 'CMA_CGM_DG' ? defaultDeclarant : 'MR.SUJOY EXPORT MANAGER');
+          ? `MR. AMIT PAL / MANAGER EXPORT / ${shipperCompany.toUpperCase()}`
+          : (tmplId === 'CMA_CGM_DG' ? defaultDeclarant : 'MR. AMIT PAL EXPORT MANAGER');
 
         const rawShipperDecl = val('box_22_declarant_details', '');
-        const shipperDeclarant = (!rawShipperDecl || (/exide/i.test(rawShipperDecl) && !/sujoy/i.test(rawShipperDecl)))
+        const shipperDeclarant = (!rawShipperDecl || (/exide/i.test(rawShipperDecl) && !/amit\s*pal/i.test(rawShipperDecl)))
           ? defaultShipperDeclarant
           : rawShipperDecl;
 

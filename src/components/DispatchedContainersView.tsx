@@ -20,6 +20,7 @@ import {
 import { parseShippingBillPairs, type ShippingBillPair } from '../utils/containerPlanHelpers.ts';
 import { ShippingBillPairsEditor } from './ShippingBillPairsEditor.tsx';
 import { DateInput } from './DateInput.tsx';
+import { ShippingLineSelect } from './ShippingLineSelect.tsx';
 
 interface DispatchedContainersViewProps {
   searchQuery: string;
@@ -162,12 +163,10 @@ function DispatchedContainerEditorPanel({
 
           <div>
             <label className="block text-[11px] font-medium text-content-secondary mb-1">Carrier / Shipping Line</label>
-            <input
-              type="text"
+            <ShippingLineSelect
               value={carrierName}
-              onChange={(e) => setCarrierName(e.target.value)}
-              placeholder="e.g. CMA CGM / ONE LINE / MSC"
-              className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary focus:outline-none focus:border-brand-primary"
+              onChange={setCarrierName}
+              testId="dispatched-carrier-shipping-line-select"
             />
           </div>
 
