@@ -58,6 +58,7 @@ import {
 import { archiveInwardFilesToVault } from '../utils/documentVault.ts';
 import { logAppActivity } from '../utils/activityLogger.ts';
 import { parseDocumentsToJSON, parseMultiInvoiceDocuments } from '../utils/documentParser.ts';
+import { mergeDuplicatePalletsWithinInvoice, joinDistinctSlashValues } from '../utils/manifestKeywordReference.ts';
 
 interface ManualInwardModalProps {
   isOpen: boolean;
@@ -298,7 +299,7 @@ function splitShipmentIntoTabDrafts(
   const docPallets = shipment.pallets || [];
 
   const mapExtractedPalletsToRows = (list: typeof docPallets): InwardPalletRow[] =>
-    list.map((p, idx) => ({
+    mergeDuplicatePalletsWithinInvoice(list, shipment.invoiceNumbers?.[0]).map((p, idx) => ({
       id: `plt_row_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
       palletNumber: String(p.palletNumber || idx + 1),
       model: p.modelCode || 'STANDARD',
@@ -2062,6 +2063,35 @@ export function ManualInwardModal({
       });
     }
 
+    const dedupedFloorPallets: NonNullable<RecordManualInwardParams['pallets']> = [];
+    const floorIdxByNum = new Map<string, number>();
+    for (const fp of floorPallets) {
+      const k = String(fp.palletNumber || '').trim().replace(/^#/, '').toUpperCase();
+      if (!k) {
+        dedupedFloorPallets.push(fp);
+        continue;
+      }
+      const existingIdx = floorIdxByNum.get(k);
+      if (existingIdx === undefined) {
+        floorIdxByNum.set(k, dedupedFloorPallets.length);
+        dedupedFloorPallets.push({ ...fp });
+      } else {
+        const existing = dedupedFloorPallets[existingIdx];
+        dedupedFloorPallets[existingIdx] = {
+          ...existing,
+          model: joinDistinctSlashValues(existing.model, fp.model) || existing.model,
+          invoicedBatteries: (existing.invoicedBatteries || 0) + (fp.invoicedBatteries || 0),
+          receivedBatteries: (existing.receivedBatteries || 0) + (fp.receivedBatteries || 0),
+          grossWeightKg: (existing.grossWeightKg || 0) > 0 ? existing.grossWeightKg : fp.grossWeightKg,
+          netWeightKg: toExactWeight((existing.netWeightKg || 0) + (fp.netWeightKg || 0)),
+          invoicedGrossWeightKg: (existing.invoicedGrossWeightKg || 0) > 0 ? existing.invoicedGrossWeightKg : fp.invoicedGrossWeightKg,
+          invoicedNetWeightKg: toExactWeight((existing.invoicedNetWeightKg || 0) + (fp.invoicedNetWeightKg || 0)),
+          pendingUnits: (existing.pendingUnits || 0) + (fp.pendingUnits || 0),
+          partialReceipts: [...(existing.partialReceipts || []), ...(fp.partialReceipts || [])]
+        };
+      }
+    }
+
     const metrics = computeDraftMetrics(
       dRows,
       draft.invoicedPalletsStr,
@@ -2102,7 +2132,7 @@ export function ManualInwardModal({
         cartingInDate: draft.cartingInDate.trim(),
         vehicleNo: draft.vehicleNo.trim().toUpperCase(),
         truckReportingDate: draft.truckReportingDate.trim(),
-        pallets: floorPallets.length > 0 ? floorPallets : undefined,
+        pallets: dedupedFloorPallets.length > 0 ? dedupedFloorPallets : undefined,
         shortfallInputs: shortfallInputs.length > 0 ? shortfallInputs : undefined,
         shortFillInputs: shortFillInputs.length > 0 ? shortFillInputs : undefined,
         remarks: draft.remarks.trim(),

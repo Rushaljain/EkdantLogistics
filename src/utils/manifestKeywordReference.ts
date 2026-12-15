@@ -179,6 +179,82 @@ export function synthesizePalletRanges(pallets: ExtractedPallet[]): string[] {
 }
 
 /**
+ * Combines two delimited strings (e.g. model codes or brands) using " / " while preserving order and removing duplicates.
+ */
+export function joinDistinctSlashValues(a?: string, b?: string): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [a, b]) {
+    if (!raw) continue;
+    for (const part of raw.split(/\s*\/\s*/)) {
+      const clean = part.trim();
+      const key = clean.toUpperCase();
+      if (clean && !seen.has(key)) {
+        seen.add(key);
+        out.push(clean);
+      }
+    }
+  }
+  return out.join(' / ');
+}
+
+/**
+ * Merges duplicate rows sharing the same Pallet Number within the same invoice
+ * (e.g. mixed-SKU pallets with continuation row No. of Pallets = 000):
+ * - Sums `boxCount` (Qty/Pallet) and `netWeightKg`
+ * - Keeps the first non-zero row's `grossWeightKg` (avoids double-counting combined pallet gross)
+ * - Joins distinct `modelCode` and `brand` values with " / "
+ * - Preserves all other metadata from the primary (first) row so only 1 physical pallet entry lands in inventory.
+ */
+export function mergeDuplicatePalletsWithinInvoice<T extends ExtractedPallet>(
+  pallets: T[],
+  fallbackInvoiceNumber?: string
+): T[] {
+  if (!Array.isArray(pallets) || pallets.length <= 1) return pallets;
+
+  const normInv = (v?: string) => (v || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const normPlt = (v?: string) => (v || '').trim().replace(/^#/, '').toUpperCase();
+
+  const merged: T[] = [];
+  const indexByKey = new Map<string, number>();
+
+  for (const p of pallets) {
+    const pKey = normPlt(p.palletNumber);
+    if (!pKey) {
+      merged.push(p);
+      continue;
+    }
+    const iKey = normInv(p.invoiceNumber || fallbackInvoiceNumber);
+    const key = `${iKey}::${pKey}`;
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx === undefined) {
+      indexByKey.set(key, merged.length);
+      merged.push({ ...p });
+      continue;
+    }
+
+    const existing = merged[existingIdx];
+    const combinedNet = Number(((existing.netWeightKg || 0) + (p.netWeightKg || 0)).toFixed(3));
+    const keptGross = (existing.grossWeightKg || 0) > 0
+      ? existing.grossWeightKg
+      : (p.grossWeightKg || 0);
+
+    merged[existingIdx] = {
+      ...existing,
+      boxCount: (existing.boxCount || 0) + (p.boxCount || 0),
+      netWeightKg: combinedNet,
+      grossWeightKg: keptGross,
+      modelCode: joinDistinctSlashValues(existing.modelCode, p.modelCode),
+      brand: joinDistinctSlashValues(existing.brand, p.brand) || existing.brand || p.brand,
+      invoiceNumber: existing.invoiceNumber || p.invoiceNumber,
+      sourceFile: existing.sourceFile || p.sourceFile
+    };
+  }
+
+  return merged;
+}
+
+/**
  * Strips any legacy "PALLET NOS:" prefixes/lines and stale cross-invoice range lines,
  * ensures `includeConsigneeName` (when provided for BL formats) is present without duplicating,
  * and appends clean per-packing-list pallet ranges (one range per line, without "PALLET NOS:").
@@ -233,12 +309,26 @@ export function normalizeShippingMarksWithPalletRanges(
       ? baseLines.filter((l) => !/^(?:N\/?M|NIL|NONE|NO\s*MARKS?)$/i.test(l))
       : baseLines;
 
+  // Prefer extracted invoice Marks & Nos header (e.g. "EINT/ OMAN") when present.
+  // Fall back to Consignee Name only if no explicit buyer/port mark header exists.
+  const isCountOrRangeOnlyLine = (line: string): boolean => {
+    const trimmed = line.trim();
+    if (!trimmed) return true;
+    if (/^total\s+\d+\s+(?:pallets?|plts?|boxes?|pkgs?|packages?|units?)\b/i.test(trimmed)) return true;
+    if (/^[A-Z0-9_/-]*\d+[A-Z0-9_/-]*\s*(?:-|–|TO)\s*[A-Z0-9_/-]*\d+[A-Z0-9_/-]*$/i.test(trimmed)) return true;
+    return false;
+  };
+  const hasExtractedMarkHeader = meaningfulBaseLines.some((line) => !isCountOrRangeOnlyLine(line));
+
   const hasConsigneeAlready =
     Boolean(normalizedConsignee) &&
     meaningfulBaseLines.some((line) => line.replace(/\s+/g, ' ').toLowerCase().includes(normalizedConsignee));
 
+  const shouldPrependConsigneeFallback =
+    Boolean(cleanConsignee) && !hasConsigneeAlready && !hasExtractedMarkHeader;
+
   const combined = [
-    ...(cleanConsignee && !hasConsigneeAlready ? [cleanConsignee] : []),
+    ...(shouldPrependConsigneeFallback ? [cleanConsignee] : []),
     ...meaningfulBaseLines,
     ...synthesizedRanges
   ];

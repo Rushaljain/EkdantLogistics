@@ -9,7 +9,7 @@ import {
   type PreFilterResult,
   type SheetPalletQtyHint
 } from './spreadsheetPreFilter.ts';
-import { IMDG_UN_LOOKUP, normalizeShipmentState } from './manifestKeywordReference.ts';
+import { IMDG_UN_LOOKUP, normalizeShipmentState, mergeDuplicatePalletsWithinInvoice } from './manifestKeywordReference.ts';
 
 export interface ParseSessionProgress {
   stage: 'reading' | 'prefiltering' | 'ai_extracting' | 'consolidating' | 'done';
@@ -78,7 +78,7 @@ CRITICAL EXTRACTION RULES:
    - "innerPackageCount": Total inner package count (e.g. cartons, boxes, drums).
    - "innerPackageType": Inner package type description (e.g. "BOXES").
    - "innerPackingDescription": Detailed inner packing text if specified.
-   - Extract EVERY individual pallet row into the "pallets" array of objects with:
+   - Extract EVERY individual pallet row into the "pallets" array (including mixed-SKU continuation rows where No. of Pallets is 000 or Gross Weight is 0 and the same palletNumber repeats) with:
      * "palletNumber": Verbatim pallet identifier as written in the source table (never rename to generic sequences).
      * "modelCode": Model, product number, or item code.
      * "brand": Brand name associated with this pallet item if specified.
@@ -506,12 +506,27 @@ function buildFallbackInvoiceFromGrid(detected: DetectedSpreadsheetInvoice): Ext
 }
 
 function countMissingWeightPalletsInRawJson(rawJson: any): number {
-  const countInInv = (inv: any): number =>
-    Array.isArray(inv?.pallets)
-      ? inv.pallets.filter(
-          (p: any) => (Number(p?.boxCount) || 0) > 0 && (Number(p?.grossWeightKg) || 0) <= 0
-        ).length
-      : 0;
+  const countInInv = (inv: any): number => {
+    if (!Array.isArray(inv?.pallets)) return 0;
+    const byPallet = new Map<string, { hasQty: boolean; hasGross: boolean }>();
+    inv.pallets.forEach((p: any, idx: number) => {
+      const pKey = String(p?.palletNumber || '').trim().replace(/^#/, '').toUpperCase() || `__idx_${idx}`;
+      const qtyOk = (Number(p?.boxCount) || 0) > 0;
+      const grossOk = (Number(p?.grossWeightKg) || 0) > 0;
+      const prev = byPallet.get(pKey);
+      if (!prev) {
+        byPallet.set(pKey, { hasQty: qtyOk, hasGross: grossOk });
+      } else {
+        prev.hasQty = prev.hasQty || qtyOk;
+        prev.hasGross = prev.hasGross || grossOk;
+      }
+    });
+    let missing = 0;
+    for (const entry of byPallet.values()) {
+      if (entry.hasQty && !entry.hasGross) missing += 1;
+    }
+    return missing;
+  };
 
   if (Array.isArray(rawJson?.invoices)) {
     return rawJson.invoices.reduce((sum: number, inv: any) => sum + countInInv(inv), 0);
@@ -1316,7 +1331,7 @@ function normalizeExtractedJSON(
   clean.dgDeclarationPlaceAndDate = str(raw.dgDeclarationPlaceAndDate);
 
   if (Array.isArray(raw.pallets)) {
-    clean.pallets = raw.pallets.map((p: any, idx: number): ExtractedPallet => ({
+    const mapped = raw.pallets.map((p: any, idx: number): ExtractedPallet => ({
       palletNumber: str(p.palletNumber) || String(idx + 1),
       modelCode: str(p.modelCode),
       brand: str(p.brand || p.brandName || ''),
@@ -1326,6 +1341,11 @@ function normalizeExtractedJSON(
       grossWeightKg: num(p.grossWeightKg),
       sourceFile: str(p.sourceFile) || sourceFiles[0] || ''
     }));
+    clean.pallets = mergeDuplicatePalletsWithinInvoice(mapped, clean.invoiceNumbers[0]);
+    if (mapped.length > clean.pallets.length && clean.outerPackagingCount === mapped.length) {
+      clean.outerPackagingCount = clean.pallets.length;
+      clean.totalPallets = clean.pallets.length;
+    }
   }
 
   clean.sourceFiles = sourceFiles;

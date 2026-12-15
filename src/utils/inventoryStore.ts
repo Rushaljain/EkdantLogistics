@@ -2295,9 +2295,36 @@ export function buildShipmentFromStockPallets(
   const shippingBillNumbers = Array.from(new Set(matchedSbLines)).join('\n');
 
   const palletRanges = synthesizePalletRanges(palletItems);
-  const marksLines = [customerName, destinationPort].filter(Boolean);
+  // Prefer extracted Marks & Nos header (e.g. "EINT/ OMAN") across linked invoices; fall back to [customerName, destinationPort].
+  const extractedMarkHeaderLines: string[] = [];
+  const seenMarkLine = new Set<string>();
+  matchedEntries.forEach((entry) => {
+    const entrySrc =
+      entry.finalInvoiceUploaded && entry.finalInvoice?.sourceShipmentJson
+        ? entry.finalInvoice.sourceShipmentJson
+        : entry.sourceShipmentJson;
+    const raw = (entrySrc?.shippingMarks || '').trim();
+    if (!raw) return;
+    raw.split(/\r?\n/).forEach((line) => {
+      const cleanLine = line.replace(/^\s*PALLET\s*NOS?:\s*/i, '').trim();
+      if (!cleanLine || /^(?:N\/?M|NIL|NONE|NO\s*MARKS?)$/i.test(cleanLine)) return;
+      const key = cleanLine.toUpperCase();
+      if (!seenMarkLine.has(key)) {
+        seenMarkLine.add(key);
+        extractedMarkHeaderLines.push(cleanLine);
+      }
+    });
+  });
+
+  const marksLines =
+    extractedMarkHeaderLines.length > 0
+      ? [...extractedMarkHeaderLines]
+      : [customerName, destinationPort].filter(Boolean);
   palletRanges.forEach((r) => {
-    if (r) marksLines.push(r);
+    if (r && !seenMarkLine.has(r.trim().toUpperCase())) {
+      seenMarkLine.add(r.trim().toUpperCase());
+      marksLines.push(r);
+    }
   });
   const shippingMarks = marksLines.join('\n');
 

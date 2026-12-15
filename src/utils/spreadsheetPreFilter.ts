@@ -3,6 +3,7 @@
 // and extracts deterministic per-pallet unit quantity hints when packing tables include group subtotals.
 
 import * as XLSX from 'xlsx';
+import { mergeDuplicatePalletsWithinInvoice, joinDistinctSlashValues } from './manifestKeywordReference.ts';
 
 export interface SheetPalletQtyHint {
   palletNumber: string;
@@ -240,7 +241,7 @@ function extractPalletQtyHintsFromRows(rows: ExtractedRowCells[]): SheetPalletQt
   // Track last active vertically merged group value per secondary column over its merge span
   const activeGroupValues = new Map<number, { value: number; remainingRows: number }>();
 
-  return dataRows
+  const rawHintsList = dataRows
     .map(({ row, palletNo, modelCode }) => {
       const unitCell = getCell(row, primaryQtyCol.colIdx);
       const unitQty = unitCell ? parseNumericCell(unitCell.val) : 0;
@@ -278,6 +279,23 @@ function extractPalletQtyHintsFromRows(rows: ExtractedRowCells[]): SheetPalletQt
       };
     })
     .filter((h) => h.unitQty > 0);
+
+  // Merge duplicate pallet rows sharing the same palletNumber (e.g. mixed-SKU 001 + 000 rows)
+  const mergedMap = new Map<string, SheetPalletQtyHint>();
+  const mergedList: SheetPalletQtyHint[] = [];
+  for (const h of rawHintsList) {
+    const key = h.palletNumber.trim().replace(/^#/, '').toUpperCase();
+    const prev = mergedMap.get(key);
+    if (prev === undefined) {
+      const clone: SheetPalletQtyHint = { ...h };
+      mergedMap.set(key, clone);
+      mergedList.push(clone);
+    } else {
+      prev.unitQty += h.unitQty;
+      prev.modelCode = joinDistinctSlashValues(prev.modelCode, h.modelCode);
+    }
+  }
+  return mergedList;
 }
 
 /**
@@ -679,38 +697,58 @@ export function tryExtractDeterministicSpreadsheetInvoice(
   let nCol = '';
   let gCol = '';
 
-  for (let i = 0; i < pkgRows.length; i++) {
-    const map = new Map<string, string>();
-    pkgRows[i].forEach((c) => map.set(c.col, c.val));
-    if (i + 1 < pkgRows.length) {
-      pkgRows[i + 1].forEach((c) => map.set(c.col, `${map.get(c.col) || ''} ${c.val}`.trim()));
-    }
+  const detectPkgCols = (colMap: Map<string, { val: string; merged: boolean }>) => {
     let tp = '';
     let tm = '';
     let tq = '';
+    let tqMerged = true;
     let tn = '';
     let tg = '';
-    map.forEach((lbl, col) => {
+    colMap.forEach(({ val: lbl, merged }, col) => {
       if (!tp && (/\bpallet\s*(?:no|nos|number|#)\b/i.test(lbl) || /\bplt\.?\s*(?:no|nos|#)\b/i.test(lbl)) && !/qty|wt|weight|kgs/i.test(lbl)) tp = col;
       else if (!tm && /\b(?:type|model|item|code|sku|description)\b/i.test(lbl)) tm = col;
-      else if (!tq && /\b(?:qty|quantity|pcs|units|boxes)\b/i.test(lbl) && !/wt|weight|kgs|cbm|net|gross/i.test(lbl)) tq = col;
-      else if (!tn && /\b(?:net|nt)\b.*\b(?:wt|weight|kgs?)\b/i.test(lbl)) tn = col;
+      else if (/\b(?:qty|quantity|pcs|units|boxes)\b/i.test(lbl) && !/wt|weight|kgs|cbm|net|gross/i.test(lbl)) {
+        // Prefer explicit unmerged per-row Qty column (e.g. "Total Qty") over merged group columns (e.g. "Qty/Pallet")
+        const isTotalQty = /\btotal\s*qty\b/i.test(lbl);
+        if (!tq || (tqMerged && !merged) || isTotalQty) {
+          tq = col;
+          tqMerged = merged;
+        }
+      } else if (!tn && /\b(?:net|nt)\b.*\b(?:wt|weight|kgs?)\b/i.test(lbl)) tn = col;
       else if (!tg && /\b(?:gross|gr)\b.*\b(?:wt|weight|kgs?)\b/i.test(lbl)) tg = col;
     });
-    if (tp && tq && tn && tg) {
-      hdrIdx = i;
-      pCol = tp;
-      mCol = tm;
-      qCol = tq;
-      nCol = tn;
-      gCol = tg;
+    return tp && tq && tn && tg ? { tp, tm, tq, tn, tg } : null;
+  };
+
+  for (let i = 0; i < pkgRows.length; i++) {
+    const singleMap = new Map<string, { val: string; merged: boolean }>();
+    pkgRows[i].forEach((c) => singleMap.set(c.col, { val: c.val, merged: c.merged }));
+    let hit = detectPkgCols(singleMap);
+    let span = 1;
+    if (!hit && i + 1 < pkgRows.length) {
+      const twoMap = new Map(singleMap);
+      pkgRows[i + 1].forEach((c) => {
+        const prev = twoMap.get(c.col);
+        twoMap.set(c.col, { val: `${prev?.val || ''} ${c.val}`.trim(), merged: Boolean(prev?.merged || c.merged) });
+      });
+      hit = detectPkgCols(twoMap);
+      span = 2;
+    }
+    if (hit) {
+      hdrIdx = i + span - 1;
+      pCol = hit.tp;
+      mCol = hit.tm;
+      qCol = hit.tq;
+      nCol = hit.tn;
+      gCol = hit.tg;
       break;
     }
   }
 
   if (hdrIdx === -1) return null;
 
-  const pallets: DeterministicSpreadsheetInvoice['pallets'] = [];
+  const seenRawPalletNums = new Set<string>();
+  const rawPallets: DeterministicSpreadsheetInvoice['pallets'] = [];
   for (let i = hdrIdx + 1; i < pkgRows.length; i++) {
     const row = pkgRows[i];
     const rowText = row.map((c) => c.val).join(' ').toUpperCase();
@@ -722,9 +760,11 @@ export function tryExtractDeterministicSpreadsheetInvoice(
     const qVal = parseNumericCell(row.find((c) => c.col === qCol)?.val || '');
     const nVal = parseNumericCell(row.find((c) => c.col === nCol)?.val || '');
     const gVal = parseNumericCell(row.find((c) => c.col === gCol)?.val || '');
-    if (qVal <= 0 || nVal <= 0 || gVal <= 0) return null;
+    const pNorm = pNum.toUpperCase();
+    if (qVal <= 0 || nVal <= 0 || (gVal <= 0 && !seenRawPalletNums.has(pNorm))) return null;
+    seenRawPalletNums.add(pNorm);
 
-    pallets.push({
+    rawPallets.push({
       palletNumber: pNum,
       modelCode: mCol ? (row.find((c) => c.col === mCol)?.val || '').trim() : '',
       brand: brandName,
@@ -734,6 +774,11 @@ export function tryExtractDeterministicSpreadsheetInvoice(
       grossWeightKg: gVal,
       sourceFile: fr.fileName
     });
+  }
+
+  const pallets = mergeDuplicatePalletsWithinInvoice(rawPallets, invoiceNo);
+  if (pallets.some((p) => p.boxCount <= 0 || p.netWeightKg <= 0 || p.grossWeightKg <= 0)) {
+    return null;
   }
 
   // Strictly bail to Gemini unless ALL essential invoice + verified pallet totals match cleanly
