@@ -635,7 +635,24 @@ export interface PartialReceiptLog {
   arrivalDate: string;
   unitsReceived: number;
   recordedAt: string;
+  cartingDate?: string;
+  vehicleNo?: string;
   notes?: string;
+}
+
+export interface InvoiceNoteEditHistory {
+  previousMessage: string;
+  editedAt: string;
+  editedBy: string;
+}
+
+export interface InvoiceNoteEntry {
+  id: string;
+  author: string;
+  message: string;
+  createdAt: string;
+  updatedAt?: string;
+  history?: InvoiceNoteEditHistory[];
 }
 
 export interface LinkedShortFill {
@@ -850,6 +867,9 @@ export interface CFSLedgerEntry {
   // Sprint 6: Persisted full source shipment json & dispatch pallet ids
   sourceShipmentJson?: ExtractedShipmentJSON;
   dispatchedPalletIds?: string[];
+
+  // Edge-case / Operator Invoice Notes Audit Trail
+  invoiceNotes?: InvoiceNoteEntry[];
 
   // Carting vs. Final Invoice Reconciliation
   finalInvoiceUploaded?: boolean;

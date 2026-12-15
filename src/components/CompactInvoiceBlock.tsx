@@ -15,10 +15,13 @@ import {
   MoreVertical,
   Pencil,
   ArrowRight,
-  Eye
+  Eye,
+  MessageSquareText
 } from 'lucide-react';
+import { InvoiceNotesPanel } from './InvoiceNotesPanel.tsx';
 import type {
   CFSLedgerEntry,
+  InvoiceNoteEntry,
   PalletStockUnit,
   ShortfallRecord
 } from '../types/index.ts';
@@ -48,6 +51,7 @@ interface CompactInvoiceBlockProps {
   onLoadDispatchTool?: (entry: CFSLedgerEntry) => void;
   palletUnitMap?: Record<string, number>;
   onUpdatePalletUnits?: (palletId: string, count: number) => void;
+  onUpdateInvoiceNotes?: (entry: CFSLedgerEntry, nextNotes: InvoiceNoteEntry[]) => void;
 }
 
 export function CompactInvoiceBlock({
@@ -63,7 +67,8 @@ export function CompactInvoiceBlock({
   onEditInward,
   onLoadDispatchTool,
   palletUnitMap,
-  onUpdatePalletUnits
+  onUpdatePalletUnits,
+  onUpdateInvoiceNotes
 }: CompactInvoiceBlockProps): React.JSX.Element {
   // Pallet search filter inside expanded pallet table
   const [palletSearchQuery, setPalletSearchQuery] = useState('');
@@ -572,6 +577,16 @@ export function CompactInvoiceBlock({
             <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold border border-slate-200">
               {entry.month || 'OCT'}
             </span>
+            {entry.invoiceNotes && entry.invoiceNotes.length > 0 && (
+              <span
+                data-testid={`row-notes-badge-${entry.customInvoiceNo}`}
+                className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded bg-brand-primary-soft text-brand-primary border border-brand-primary/20 text-[10px] font-semibold"
+                title={entry.invoiceNotes.map((n) => `${n.author} - ${n.message}`).join('\n')}
+              >
+                <MessageSquareText className="w-3 h-3" />
+                <span>{entry.invoiceNotes.length}</span>
+              </span>
+            )}
           </div>
         </td>
 
@@ -788,8 +803,9 @@ export function CompactInvoiceBlock({
       {isExpanded && (
         <tr className="bg-surface">
           <td colSpan={10} className="p-4 sm:p-5 border-t border-divider space-y-4">
-            {/* A. FOUR SUMMARY METRICS + SHIPMENT METADATA (Horizontal 5-block grid) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+            {/* A. SUMMARY METRICS & TOP-RIGHT INVOICE NOTES */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+              <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
               {/* 1. Invoiced */}
               <div className="bg-slate-50/70 border border-slate-200/80 rounded-xl p-3 flex flex-col justify-between">
                 <span className="text-xs font-semibold text-content-secondary">Invoiced</span>
@@ -868,6 +884,18 @@ export function CompactInvoiceBlock({
                     <span className="text-content-primary truncate">{entry.shippingBillNo || '—'}</span>
                   </div>
                 </div>
+              </div>
+              </div>
+
+              {/* 6. Top-Right Synced Invoice Notes Trail */}
+              <div className="lg:col-span-4">
+                <InvoiceNotesPanel
+                  notes={entry.invoiceNotes || []}
+                  onChange={(nextNotes) => onUpdateInvoiceNotes?.(entry, nextNotes)}
+                  readOnly={isFullyDispatched || !onUpdateInvoiceNotes}
+                  compact
+                  testIdPrefix={`wh-${entry.customInvoiceNo}-`}
+                />
               </div>
             </div>
 

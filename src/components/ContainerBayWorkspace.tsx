@@ -37,7 +37,6 @@ import type {
 } from '../types/index.ts';
 import { CONTAINER_SPECS } from '../types/index.ts';
 import {
-  autoAllocate20GPContainers,
   normalizeShippingMarksWithPalletRanges
 } from '../utils/manifestKeywordReference.ts';
 import { toExactWeight, getFloorStockItems, recordMovementLog, formatToDDMMYYYY, syncStage2FieldsToLedger } from '../utils/inventoryStore.ts';
@@ -130,7 +129,8 @@ export function ContainerBayWorkspace({
     return s;
   };
 
-  // Deterministic 20' GP multi-container allocation (Max 34 Pallets / 25,000 kg)
+  // Clean-slate manual container initialization:
+  // Only load explicit containers from saved plans / dispatched shipments; newly staged stock starts with 0 containers.
   const initialContainers: ContainerItem[] = useMemo(() => {
     if (shipmentJson.containers && shipmentJson.containers.length > 0) {
       return shipmentJson.containers.map((c, idx) => ({
@@ -144,32 +144,18 @@ export function ContainerBayWorkspace({
         palletIndices: c.palletIndices || []
       }));
     }
-    const allocated = autoAllocate20GPContainers(
-      shipmentJson.pallets || [],
-      undefined,
-      sanitizeRef(shipmentJson.containerNumber),
-      sanitizeRef(shipmentJson.sealNumber)
-    );
-    return allocated.map((c, idx) => ({
-      id: c.id || `container-${idx + 1}`,
-      label: c.label || `Container ${idx + 1}`,
-      containerNumber: sanitizeRef(c.containerNumber),
-      sealNumber: sanitizeRef(c.sealNumber),
-      containerType: '20GP' as ContainerType,
-      tareWeightKg: c.tareWeightKg || 0,
-      bookingNumber: sanitizeRef(c.bookingNumber || shipmentJson.bookingNumber),
-      palletIndices: c.palletIndices || []
-    }));
-  }, [shipmentJson.containers, shipmentJson.pallets, shipmentJson.containerNumber, shipmentJson.sealNumber, shipmentJson.bookingNumber]);
+    return [];
+  }, [shipmentJson.containers, shipmentJson.bookingNumber]);
 
   // Multi-Container State
   const [containers, setContainers] = useState<ContainerItem[]>(() => initialContainers);
-  const [activeContainerId, setActiveContainerId] = useState<string>(() => initialContainers[0]?.id || 'container-1');
+  const [activeContainerId, setActiveContainerId] = useState<string>(() => initialContainers[0]?.id || '');
+  const hasActiveContainer = containers.length > 0;
 
   // Active Container and its specs (Locked to 20' GP)
   const activeContainer = containers.find((c) => c.id === activeContainerId) || containers[0] || {
-    id: 'container-1',
-    label: 'Container 1',
+    id: '',
+    label: 'No Container',
     containerNumber: '',
     sealNumber: '',
     containerType: '20GP' as ContainerType,
@@ -179,6 +165,7 @@ export function ContainerBayWorkspace({
 
   // Update active container fields
   const updateActiveContainer = (partial: Partial<ContainerItem>) => {
+    if (!hasActiveContainer || !activeContainer.id) return;
     setContainers((prev) =>
       prev.map((c) => (c.id === activeContainer.id ? { ...c, ...partial } : c))
     );
@@ -230,21 +217,6 @@ export function ContainerBayWorkspace({
       }
     });
 
-    // Fallback: assign remaining sequentially within 20' GP limits
-    let contIdx = 0;
-    let countInCont = 0;
-    prepared.forEach((p) => {
-      if (!map[p.palletNumber]) {
-        if (countInCont >= GP_SPECS.maxPallets) {
-          contIdx++;
-          countInCont = 0;
-        }
-        const targetCont = initialContainers[contIdx] || initialContainers[0];
-        const targetId = targetCont?.id || 'container-1';
-        map[p.palletNumber] = targetId;
-        countInCont++;
-      }
-    });
     return map;
   });
 
@@ -781,7 +753,7 @@ export function ContainerBayWorkspace({
 
   // Place or swap a pallet directly onto a specific slot in the active container
   const handleDropOnSlot = (targetSlotIdx: number, pNum: string) => {
-    if (!pNum || targetSlotIdx < 0 || targetSlotIdx >= specs.maxPallets) return;
+    if (!hasActiveContainer || !activeContainer.id || !pNum || targetSlotIdx < 0 || targetSlotIdx >= specs.maxPallets) return;
     const targetContId = activeContainer.id;
 
     const isAlreadyInActive = palletAllocationMap[pNum] === targetContId;
@@ -923,6 +895,10 @@ export function ContainerBayWorkspace({
 
   // Toggle allocation of a pallet to the active container (with auto-spill & auto-spawn under 25,000 kg cap)
   const togglePalletAllocation = (palletNumber: string) => {
+    if (!hasActiveContainer || !activeContainer.id) {
+      showPlanNotice('Click + New Container first to add a container before loading pallets.', 'warning');
+      return;
+    }
     const targetPallet = pallets.find((p) => p.palletNumber === palletNumber);
     const targetGross = targetPallet?.grossWeightKg || 0;
 
@@ -994,6 +970,10 @@ export function ContainerBayWorkspace({
 
   // Auto-allocate all pallets across containers grouped by invoice cleanly under 25,000 kg & 34-pallet caps
   const handleSelectAllPallets = () => {
+    if (!hasActiveContainer || !activeContainer.id) {
+      showPlanNotice('Click + New Container first to add a container before loading all pallets.', 'warning');
+      return;
+    }
     const allNums = new Set(pallets.map((p) => p.palletNumber));
     const { nextContainers, nextAllocationMap, createdContainerCount } = allocatePalletsInvoiceFirst(
       pallets,
@@ -1521,11 +1501,11 @@ export function ContainerBayWorkspace({
   };
 
   const handleDeleteContainer = (idToDelete: string) => {
-    if (containers.length <= 1) return;
-    setContainers((prev) => prev.filter((c) => c.id !== idToDelete));
+    if (containers.length === 0) return;
+    const remaining = containers.filter((c) => c.id !== idToDelete);
+    setContainers(remaining);
     if (activeContainerId === idToDelete) {
-      const remaining = containers.filter((c) => c.id !== idToDelete);
-      setActiveContainerId(remaining[0]?.id || 'container-1');
+      setActiveContainerId(remaining[0]?.id || '');
     }
     setPalletAllocationMap((prev) => {
       const next = { ...prev };
@@ -1576,7 +1556,7 @@ export function ContainerBayWorkspace({
     if (shipmentJson.dispatchedAt && shipmentJson.dispatchedAt !== lastDispatchedAtRef.current) {
       lastDispatchedAtRef.current = shipmentJson.dispatchedAt;
       setContainers(initialContainers);
-      setActiveContainerId(initialContainers[0]?.id || 'container-1');
+      setActiveContainerId(initialContainers[0]?.id || '');
       setPallets(
         initialPallets.map((p, idx) => ({
           ...p,
@@ -1690,9 +1670,10 @@ export function ContainerBayWorkspace({
 
   const handleAssignSelectedToContainer = (createNewContainerFirst = false) => {
     if (selectedPalletKeys.size === 0) return;
+    const effectiveCreate = createNewContainerFirst || !hasActiveContainer;
     let workingContainers = containers;
     let targetCont = activeContainer;
-    if (createNewContainerFirst) {
+    if (effectiveCreate) {
       targetCont = handleQuickAddContainer();
       workingContainers = [...containers, targetCont];
     }
@@ -1721,7 +1702,7 @@ export function ContainerBayWorkspace({
     const { updated } = buildSyncedShipment(nextContainers, nextAllocationMap, pallets);
     onUpdateShipment(updated);
 
-    const totalCreated = createdContainerCount + (createNewContainerFirst ? 1 : 0);
+    const totalCreated = createdContainerCount + (effectiveCreate ? 1 : 0);
     if (totalCreated > 0) {
       showPlanNotice(
         `Loaded ${targetNums.size} pallet(s) — auto-added ${totalCreated} new container(s) so invoices stay together within 25,000 kg / 34p.`,
@@ -1988,22 +1969,11 @@ export function ContainerBayWorkspace({
       bookingNumber: c.bookingNumber || restShipment.bookingNumber || '',
       palletIndices: c.palletIndices || []
     }));
-    const safeConts = restoredConts.length > 0
-      ? restoredConts
-      : [{
-          id: 'container-1',
-          label: 'Container 1',
-          containerNumber: '',
-          sealNumber: '',
-          containerType: '20GP' as ContainerType,
-          tareWeightKg: GP_SPECS.tareWeightKg,
-          bookingNumber: restShipment.bookingNumber || '',
-          palletIndices: []
-        }];
-
-    setContainers(safeConts);
+    setContainers(restoredConts);
     setActiveContainerId(
-      safeConts.some((c) => c.id === plan.activeContainerId) ? plan.activeContainerId : safeConts[0].id
+      restoredConts.some((c) => c.id === plan.activeContainerId)
+        ? plan.activeContainerId
+        : restoredConts[0]?.id || ''
     );
     setPallets(
       (restShipment.pallets || []).map((p, idx) => ({
@@ -2058,7 +2028,7 @@ export function ContainerBayWorkspace({
   }) && sharedSpecsReady;
 
   const step1Done = pallets.length > 0 && allAllocatedPallets.length === pallets.length;
-  const step2Done = allocatedPalletsList.length > 0 && !isOverweight && allocatedPalletsList.length <= specs.maxPallets;
+  const step2Done = hasActiveContainer && allocatedPalletsList.length > 0 && !isOverweight && allocatedPalletsList.length <= specs.maxPallets;
   const step3Done = allSpecsStepReady && isSaved;
 
   const renderStepStatusPill = (done: boolean, testId: string) => (
@@ -2113,9 +2083,11 @@ export function ContainerBayWorkspace({
                 2
               </span>
               <div className="min-w-0">
-                <div className="text-xs font-bold text-content-primary truncate">Load {activeContainer.containerNumber || activeContainer.label}</div>
+                <div className="text-xs font-bold text-content-primary truncate">
+                  {hasActiveContainer ? `Load ${activeContainer.containerNumber || activeContainer.label}` : 'Add Container'}
+                </div>
                 <div className="text-[11px] text-content-secondary truncate">
-                  {allocatedPalletsList.length}/{specs.maxPallets}p &bull; {cargoGrossWeight.toLocaleString()} kg
+                  {hasActiveContainer ? `${allocatedPalletsList.length}/${specs.maxPallets}p • ${cargoGrossWeight.toLocaleString()} kg` : 'Click + New Container to start'}
                 </div>
               </div>
             </div>
@@ -2237,7 +2209,9 @@ export function ContainerBayWorkspace({
                 Cargo &amp; Invoices ({invoiceGroups.length})
               </h3>
               <p className="text-[11px] text-content-secondary mt-0.5">
-                {allocatedPalletsList.length} in {activeContainer.containerNumber || activeContainer.label} &bull; {pallets.length} total pallets
+                {hasActiveContainer
+                  ? `${allocatedPalletsList.length} in ${activeContainer.containerNumber || activeContainer.label} • ${pallets.length} total pallets`
+                  : `0 containers added • ${pallets.length} unassigned pallet${pallets.length === 1 ? '' : 's'}`}
               </p>
             </div>
 
@@ -2381,19 +2355,26 @@ export function ContainerBayWorkspace({
                 {selectedPalletKeys.size} pallet{selectedPalletKeys.size === 1 ? '' : 's'} selected
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {hasActiveContainer && (
+                  <button
+                    type="button"
+                    data-testid="assign-selected-pallets-btn"
+                    onClick={() => handleAssignSelectedToContainer(false)}
+                    className="px-3 py-1.5 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text text-xs font-bold shadow-xs inline-flex items-center space-x-1 cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Add to {activeContainer.containerNumber || activeContainer.label}</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  data-testid="assign-selected-pallets-btn"
-                  onClick={() => handleAssignSelectedToContainer(false)}
-                  className="px-3 py-1.5 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text text-xs font-bold shadow-xs inline-flex items-center space-x-1 cursor-pointer"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Add to {activeContainer.containerNumber || activeContainer.label}</span>
-                </button>
-                <button
-                  type="button"
+                  data-testid="assign-selected-new-container-btn"
                   onClick={() => handleAssignSelectedToContainer(true)}
-                  className="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-secondary border border-divider text-xs font-semibold text-content-primary cursor-pointer"
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                    hasActiveContainer
+                      ? 'bg-surface hover:bg-surface-secondary border border-divider text-content-primary'
+                      : 'bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text shadow-xs font-bold'
+                  }`}
                   title="Create a new container and load selected pallets into it"
                 >
                   + New Container
@@ -2608,7 +2589,7 @@ export function ContainerBayWorkspace({
                                         <X className="w-2.5 h-2.5" />
                                       </button>
                                     </span>
-                                  ) : (
+                                  ) : hasActiveContainer ? (
                                     <button
                                       type="button"
                                       onClick={(e) => {
@@ -2620,6 +2601,10 @@ export function ContainerBayWorkspace({
                                     >
                                       + Load C{activeContainerIndex + 1}
                                     </button>
+                                  ) : (
+                                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-surface-secondary text-content-muted border border-divider">
+                                      Unallocated
+                                    </span>
                                   )}
 
                                   {(p.boxCount || 0) > 1 && (
@@ -2735,9 +2720,9 @@ export function ContainerBayWorkspace({
                   <button
                     type="button"
                     onClick={handlePrevContainer}
-                    disabled={activeContainerIndex === 0}
+                    disabled={!hasActiveContainer || activeContainerIndex === 0}
                     className={`p-1.5 rounded-lg border transition-all ${
-                      activeContainerIndex === 0
+                      !hasActiveContainer || activeContainerIndex === 0
                         ? 'border-divider text-content-muted/40 cursor-not-allowed bg-surface-secondary/40'
                         : 'border-divider bg-surface hover:bg-surface-secondary text-content-primary hover:border-brand-primary cursor-pointer shadow-xs'
                     }`}
@@ -2746,14 +2731,14 @@ export function ContainerBayWorkspace({
                     <ChevronLeft className="w-3.5 h-3.5" />
                   </button>
                   <span className="text-[11px] font-semibold text-content-secondary px-1">
-                    {activeContainerIndex + 1} / {containers.length}
+                    {containers.length === 0 ? '0 / 0' : `${activeContainerIndex + 1} / ${containers.length}`}
                   </span>
                   <button
                     type="button"
                     onClick={handleNextContainer}
-                    disabled={activeContainerIndex === containers.length - 1}
+                    disabled={!hasActiveContainer || activeContainerIndex >= containers.length - 1}
                     className={`p-1.5 rounded-lg border transition-all ${
-                      activeContainerIndex === containers.length - 1
+                      !hasActiveContainer || activeContainerIndex >= containers.length - 1
                         ? 'border-divider text-content-muted/40 cursor-not-allowed bg-surface-secondary/40'
                         : 'border-divider bg-surface hover:bg-surface-secondary text-content-primary hover:border-brand-primary cursor-pointer shadow-xs'
                     }`}
@@ -2773,7 +2758,14 @@ export function ContainerBayWorkspace({
               className="flex items-center space-x-2.5 overflow-x-auto pb-1.5 pt-0.5 max-w-full scroll-smooth select-none focus:outline-none focus:ring-0 custom-horizontal-scrollbar"
               style={{ scrollbarWidth: 'thin' }}
             >
-              {containers.map((cont, idx) => {
+              {containers.length === 0 ? (
+                <div
+                  data-testid="clean-slate-containers-banner"
+                  className="w-full py-2.5 px-3 rounded-xl border border-dashed border-divider bg-surface-secondary/40 text-xs text-content-secondary flex items-center justify-between gap-2"
+                >
+                  <span>Clean slate — no containers added yet. Click <strong>+ New Container</strong> or select pallets and choose <strong>+ New Container</strong>.</span>
+                </div>
+              ) : containers.map((cont, idx) => {
                 const isActive = cont.id === activeContainer.id;
                 const isDragOver = dragOverContainerId === cont.id;
                 const contPalletsCount = pallets.filter((p) => palletAllocationMap[p.palletNumber] === cont.id).length;
@@ -2842,7 +2834,7 @@ export function ContainerBayWorkspace({
                     >
                       {contPalletsCount}/{contSpecs.maxPallets}p
                     </span>
-                    {containers.length > 1 && (
+                    {containers.length > 0 && (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -2871,7 +2863,7 @@ export function ContainerBayWorkspace({
                   Container Bay Load Grid
                 </span>
                 <span className="text-[11px] font-semibold text-brand-primary">
-                  ({allocatedPalletsList.length}/{specs.maxPallets} Pallets)
+                  {hasActiveContainer ? `(${allocatedPalletsList.length}/${specs.maxPallets} Pallets)` : '(No Active Container)'}
                 </span>
               </div>
 
@@ -2883,6 +2875,30 @@ export function ContainerBayWorkspace({
               </div>
             </div>
 
+            {!hasActiveContainer ? (
+              <div
+                data-testid="clean-slate-empty-bay"
+                className="p-8 rounded-xl border border-dashed border-divider bg-surface-secondary/50 text-center space-y-3"
+              >
+                <Boxes className="w-8 h-8 text-content-muted mx-auto" />
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-content-primary">No Containers Planned Yet</p>
+                  <p className="text-xs text-content-secondary max-w-md mx-auto">
+                    All {pallets.length} loaded pallet{pallets.length === 1 ? '' : 's'} start unallocated on the left. Add Container 1 to begin manual bay planning.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="empty-bay-add-container-btn"
+                  onClick={handleQuickAddContainer}
+                  className="px-4 py-2 rounded-xl bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-text text-xs font-bold inline-flex items-center space-x-1.5 shadow-xs cursor-pointer transition-colors"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Add Container 1</span>
+                </button>
+              </div>
+            ) : (
+            <>
             {allocatedPalletsList.length === 0 && (
               <div className="px-3.5 py-2.5 rounded-xl bg-brand-primary-soft/40 border border-brand-primary/25 text-xs text-content-primary flex items-center justify-between gap-2">
                 <span>
@@ -3046,6 +3062,8 @@ export function ContainerBayWorkspace({
                 </div>
               </div>
             </div>
+            </>
+            )}
           </div>
 
           {/* Equipment, Transport & Customs Inputs for the Active Container (Saved to DG, BL & Warehouse Ledger) */}
@@ -3060,12 +3078,15 @@ export function ContainerBayWorkspace({
                 </h3>
               </div>
               <span className="text-[10px] font-mono text-content-muted">
-                Editing: {activeContainer.containerNumber || activeContainer.label}
+                {hasActiveContainer ? `Editing: ${activeContainer.containerNumber || activeContainer.label}` : 'Add a container for Container/Seal specs'}
               </span>
             </div>
 
             {highlightMissingSpecs && (() => {
               const missingList: string[] = [];
+              if (containers.length === 0) {
+                missingList.push('Add at least 1 container and assign pallets');
+              }
               containers.forEach((c, idx) => {
                 const cLabel = c.label || `Container ${idx + 1}`;
                 const cMissing: string[] = [];
@@ -3107,11 +3128,12 @@ export function ContainerBayWorkspace({
                 </div>
                 <input
                   type="text"
+                  disabled={!hasActiveContainer}
                   value={activeContainer.containerNumber}
                   onChange={(e) => updateActiveContainer({ containerNumber: e.target.value.toUpperCase() })}
-                  placeholder="e.g. MSKU1234567"
-                  className={`w-full bg-input-bg border rounded-lg px-3 py-2 text-content-primary font-mono uppercase focus:outline-none focus:border-brand-primary ${
-                    highlightMissingSpecs && (!activeContainer.containerNumber.trim() || /^Container\s+\d+$/i.test(activeContainer.containerNumber.trim()))
+                  placeholder={hasActiveContainer ? 'e.g. MSKU1234567' : 'Add a container first'}
+                  className={`w-full bg-input-bg border rounded-lg px-3 py-2 text-content-primary font-mono uppercase focus:outline-none focus:border-brand-primary disabled:opacity-50 disabled:cursor-not-allowed ${
+                    hasActiveContainer && highlightMissingSpecs && (!activeContainer.containerNumber.trim() || /^Container\s+\d+$/i.test(activeContainer.containerNumber.trim()))
                       ? 'border-rose-400 bg-rose-50/40'
                       : 'border-divider'
                   }`}
@@ -3127,11 +3149,12 @@ export function ContainerBayWorkspace({
                 </div>
                 <input
                   type="text"
+                  disabled={!hasActiveContainer}
                   value={activeContainer.sealNumber}
                   onChange={(e) => updateActiveContainer({ sealNumber: e.target.value.toUpperCase() })}
-                  placeholder="e.g. SL987654"
-                  className={`w-full bg-input-bg border rounded-lg px-3 py-2 text-content-primary font-mono uppercase focus:outline-none focus:border-brand-primary ${
-                    highlightMissingSpecs && !activeContainer.sealNumber.trim()
+                  placeholder={hasActiveContainer ? 'e.g. SL987654' : 'Add a container first'}
+                  className={`w-full bg-input-bg border rounded-lg px-3 py-2 text-content-primary font-mono uppercase focus:outline-none focus:border-brand-primary disabled:opacity-50 disabled:cursor-not-allowed ${
+                    hasActiveContainer && highlightMissingSpecs && !activeContainer.sealNumber.trim()
                       ? 'border-rose-400 bg-rose-50/40'
                       : 'border-divider'
                   }`}
@@ -3148,10 +3171,11 @@ export function ContainerBayWorkspace({
                 <input
                   type="number"
                   min={0}
+                  disabled={!hasActiveContainer}
                   value={activeContainer.tareWeightKg || ''}
                   onChange={(e) => updateActiveContainer({ tareWeightKg: Math.max(0, Number(e.target.value) || 0) })}
-                  placeholder="e.g. 2200"
-                  className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary font-mono focus:outline-none focus:border-brand-primary"
+                  placeholder={hasActiveContainer ? 'e.g. 2200' : 'Add a container first'}
+                  className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary font-mono focus:outline-none focus:border-brand-primary disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
 
@@ -3969,7 +3993,8 @@ export function ContainerBayWorkspace({
         onClose={() => setShowPullInvoiceModal(false)}
         currentShipment={shipmentJson}
         currentPlanId={activeSavedPlanId}
-        activeContainerLabel={activeContainer.containerNumber || activeContainer.label}
+        activeContainerLabel={hasActiveContainer ? (activeContainer.containerNumber || activeContainer.label) : ''}
+        hasActiveContainer={hasActiveContainer}
         onConfirmPull={handleConfirmPullInvoices}
       />
 

@@ -9,6 +9,7 @@ import type {
   ExtractedShipmentJSON,
   InventoryMovementRecord,
   InventoryMovementStatus,
+  InvoiceNoteEntry,
   PalletItem,
   PalletStockUnit,
   PalletRowReceiptStatus,
@@ -28,7 +29,6 @@ import type {
 } from '../types/index.ts';
 import { CONTAINER_SPECS, createEmptyShipmentJSON } from '../types/index.ts';
 import {
-  autoAllocate20GPContainers,
   synthesizePalletRanges,
   cleanTechnicalName,
   resolveShipmentBrandsLabel
@@ -1218,6 +1218,32 @@ export function addOrUpdateCFSEntry(entry: CFSLedgerEntry): CFSLedgerEntry {
 }
 
 /**
+ * Updates per-invoice user-tracked notes & audit trail cleanly without altering physical quantities.
+ */
+export function updateLedgerEntryInvoiceNotes(
+  entryId: string,
+  notes: InvoiceNoteEntry[]
+): CFSLedgerEntry[] {
+  const existing = getCFSLedgerEntries();
+  const nowIso = new Date().toISOString();
+  let updatedTarget: CFSLedgerEntry | null = null;
+  const next = existing.map((e) => {
+    if (e.id !== entryId) return e;
+    updatedTarget = recomputeCFSDerivedFields({
+      ...e,
+      invoiceNotes: notes,
+      updatedAt: nowIso
+    });
+    return updatedTarget;
+  });
+  if (updatedTarget) {
+    saveCFSLedgerEntries(next);
+    syncEntryToCloud(updatedTarget);
+  }
+  return next;
+}
+
+/**
  * Deletes an entry by ID with soft-delete to Recycle Bin and cascading rollback of shortfills
  */
 export function deleteCFSEntry(id: string, reason?: string): void {
@@ -2275,9 +2301,9 @@ export function buildShipmentFromStockPallets(
   });
   const shippingMarks = marksLines.join('\n');
 
-  // Run deterministic 20' GP multi-container planner
-  const allocatedContainers = autoAllocate20GPContainers(palletItems, [], '', '');
-  const totalTare = allocatedContainers.reduce((sum, c) => sum + (c.tareWeightKg || 2150), 0);
+  // Clean slate for manual Container Planning: start with 0 containers & unallocated cargo
+  const allocatedContainers: ExtractedShipmentJSON['containers'] = [];
+  const totalTare = 0;
 
   const base = createEmptyShipmentJSON(uniqueInvoices.length > 1 ? 'MULTI_INVOICE' : 'SINGLE_INVOICE');
 
@@ -2339,9 +2365,9 @@ export function buildShipmentFromStockPallets(
     netWeightKg,
     volumeCbm: Number((totalPallets * 1.15).toFixed(2)),
     containerType: '20GP',
-    tareWeightKg: totalTare || 2150,
-    containerNumber: allocatedContainers[0]?.containerNumber || firstEntry?.containerNo || '',
-    sealNumber: allocatedContainers[0]?.sealNumber || firstEntry?.sealNo || '',
+    tareWeightKg: totalTare,
+    containerNumber: '',
+    sealNumber: '',
     containers: allocatedContainers,
     pallets: palletItems,
     selectedPalletIds: dispatchablePallets.map((p) => p.id),
@@ -2432,8 +2458,10 @@ export function buildShipmentFromInventoryInvoices(
     source.innerPackageCount = source.totalBoxes;
     source.grossWeightKg = toExactWeight(filteredPallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0));
     source.netWeightKg = toExactWeight(filteredPallets.reduce((s, p) => s + (p.netWeightKg || 0), 0));
-    source.containers = filteredPallets.length > 0 ? autoAllocate20GPContainers(filteredPallets, [], '', '') : [];
-    source.tareWeightKg = source.containers.reduce((sum, c) => sum + (c.tareWeightKg || 2150), 0);
+    source.containers = [];
+    source.tareWeightKg = 0;
+    source.containerNumber = '';
+    source.sealNumber = '';
     source.volumeCbm = Number((filteredPallets.length * 1.15).toFixed(2));
     if (Object.keys(selectedPalletUnits).length > 0) {
       source.selectedPalletUnits = selectedPalletUnits;
@@ -4324,6 +4352,7 @@ export interface RecordManualInwardParams {
   shortFillInputs?: ManualInwardShortFillInput[];
   month?: string;
   remarks?: string;
+  invoiceNotes?: InvoiceNoteEntry[];
   finalInvoiceUploaded?: boolean;
   finalInvoice?: FinalInvoiceSnapshot;
   suppressActivityLog?: boolean;
@@ -4871,6 +4900,7 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
     portGateInDate: existingEntry?.portGateInDate || '',
     daysInCFS: existingEntry?.daysInCFS || 0,
     remarks: params.remarks || (existingEntry?.remarks) || (isInwardPending ? 'Carting In-Progress' : (totalShortfallBatteries > 0 ? 'FACTORY SHORTFALL' : 'IN CFS - READY')),
+    invoiceNotes: params.invoiceNotes ?? existingEntry?.invoiceNotes ?? [],
     pallets: finalPalletUnits
   });
 
@@ -6065,8 +6095,10 @@ export function prepareShipmentWithLooseAllocations(
       shipment.innerPackageCount = shipment.totalBoxes;
       shipment.grossWeightKg = toExactWeight(shipment.pallets.reduce((s, p) => s + (p.grossWeightKg || 0), 0));
       shipment.netWeightKg = toExactWeight(shipment.pallets.reduce((s, p) => s + (p.netWeightKg || 0), 0));
-      shipment.containers = shipment.pallets.length > 0 ? autoAllocate20GPContainers(shipment.pallets, [], '', '') : [];
-      shipment.tareWeightKg = shipment.containers.reduce((sum, c) => sum + (c.tareWeightKg || 2150), 0);
+      shipment.containers = [];
+      shipment.containerNumber = '';
+      shipment.sealNumber = '';
+      shipment.tareWeightKg = 0;
     }
   }
 

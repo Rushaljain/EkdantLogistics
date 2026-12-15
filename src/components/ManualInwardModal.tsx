@@ -4,6 +4,7 @@
 
 import React, { useState, useMemo, useRef } from 'react';
 import { DateInput } from './DateInput.tsx';
+import { InvoiceNotesPanel } from './InvoiceNotesPanel.tsx';
 import {
   X,
   Minus,
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react';
 import type {
   CFSLedgerEntry,
+  InvoiceNoteEntry,
   ReceiptMode,
   ExtractedShipmentJSON,
   PalletRowReceiptStatus,
@@ -79,6 +81,8 @@ export interface InwardPalletRow {
   // Multi-part intake tracking
   partialReceipts?: PartialReceiptLog[];
   currentArrivalDate?: string;
+  currentCartingDate?: string;
+  currentVehicleNo?: string;
   currentReceivedUnits?: number | '';
   // Shortfall options
   isFullMissing?: boolean;
@@ -112,6 +116,7 @@ export interface InwardInvoiceTabDraft {
   vehicleNo: string;
   cartingSlipNo: string;
   remarks: string;
+  invoiceNotes?: InvoiceNoteEntry[];
   palletRows: InwardPalletRow[];
   sourceShipmentJson?: ExtractedShipmentJSON;
   uploadedFileName?: string;
@@ -136,6 +141,7 @@ function createEmptyTabDraft(overrides?: Partial<InwardInvoiceTabDraft>): Inward
     vehicleNo: '',
     cartingSlipNo: '',
     remarks: '',
+    invoiceNotes: [],
     palletRows: [],
     sourceShipmentJson: undefined,
     uploadedFileName: undefined,
@@ -715,6 +721,7 @@ function buildInitialModalValues(
       vehicleNo: editingEntry.vehicleNo || '',
       cartingSlipNo: editingEntry.shippingBillNo || '',
       remarks: editingEntry.remarks || '',
+      invoiceNotes: editingEntry.invoiceNotes || [],
       palletRows: rows,
       activeSourceShipmentJson: editingEntry.sourceShipmentJson,
       finalInvoiceData: editingEntry.finalInvoice || null,
@@ -781,6 +788,7 @@ function buildInitialModalValues(
     vehicleNo: '',
     cartingSlipNo: '',
     remarks: '',
+    invoiceNotes: [] as InvoiceNoteEntry[],
     palletRows: preRows,
     activeSourceShipmentJson: undefined as ExtractedShipmentJSON | undefined,
     finalInvoiceData: null as FinalInvoiceSnapshot | null,
@@ -885,6 +893,7 @@ export function ManualInwardModal({
   const [vehicleNo, setVehicleNo] = useState(() => initialSnap.vehicleNo);
   const [cartingSlipNo, setCartingSlipNo] = useState(() => initialSnap.cartingSlipNo);
   const [remarks, setRemarks] = useState(() => initialSnap.remarks);
+  const [invoiceNotes, setInvoiceNotes] = useState<InvoiceNoteEntry[]>(() => initialSnap.invoiceNotes);
 
   // Form State: Pallet Rows Breakdown
   const [palletRows, setPalletRows] = useState<InwardPalletRow[]>(() => initialSnap.palletRows);
@@ -986,6 +995,7 @@ export function ManualInwardModal({
       vehicleNo,
       cartingSlipNo,
       remarks,
+      invoiceNotes,
       palletRows,
       sourceShipmentJson: activeSourceShipmentJson,
       packingListFound: activePackingListFound
@@ -1008,6 +1018,7 @@ export function ManualInwardModal({
     setVehicleNo(draft.vehicleNo);
     setCartingSlipNo(draft.cartingSlipNo);
     setRemarks(draft.remarks);
+    setInvoiceNotes(draft.invoiceNotes || []);
     setPalletRows(draft.palletRows);
     setActiveSourceShipmentJson(draft.sourceShipmentJson);
     setActivePackingListFound(draft.packingListFound);
@@ -1096,6 +1107,7 @@ export function ManualInwardModal({
     setVehicleNo('');
     setCartingSlipNo('');
     setRemarks('');
+    setInvoiceNotes([]);
     setPalletRows([]);
     setActiveSourceShipmentJson(undefined);
     setActivePackingListFound(undefined);
@@ -2094,6 +2106,7 @@ export function ManualInwardModal({
         shortfallInputs: shortfallInputs.length > 0 ? shortfallInputs : undefined,
         shortFillInputs: shortFillInputs.length > 0 ? shortFillInputs : undefined,
         remarks: draft.remarks.trim(),
+        invoiceNotes: draft.invoiceNotes || [],
         finalInvoiceUploaded: editingEntry ? Boolean(finalInvoiceData || editingEntry.finalInvoiceUploaded) : undefined,
         finalInvoice: editingEntry && finalInvoiceData ? finalInvoiceData : undefined
       }
@@ -2808,6 +2821,9 @@ export function ManualInwardModal({
 
           <fieldset disabled={isReadOnly} className="contents">
 
+          {/* TOP AREA: Section 1 & 2 (Left) + Top-Right Invoice Notes Trail Card (Right) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-8 space-y-5">
           {/* SECTION 1: COMMERCIAL IDENTITY & CONSIGNEE */}
           <div className="space-y-2.5">
             <div className="flex items-center space-x-2 pb-1.5 border-b border-divider/60">
@@ -2816,7 +2832,7 @@ export function ManualInwardModal({
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs items-end">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs items-end">
               <div>
                 <label className="block text-content-secondary font-medium mb-1 truncate" title="Custom Invoice No.">
                   Invoice No. <span className="text-red-500">*</span>
@@ -3009,6 +3025,19 @@ export function ManualInwardModal({
                 })()}
               </div>
             </div>
+          </div>
+          </div>
+
+          {/* TOP-RIGHT INVOICE NOTES CARD */}
+          <div className="lg:col-span-4">
+            <InvoiceNotesPanel
+              notes={invoiceNotes}
+              onChange={setInvoiceNotes}
+              readOnly={isReadOnly}
+              compact
+              testIdPrefix="inward-"
+            />
+          </div>
           </div>
 
           {/* SECTION 2B: PALLET VERIFICATION & BREAKDOWN */}
@@ -3496,10 +3525,10 @@ export function ManualInwardModal({
                                   </div>
                                 </div>
 
-                                {/* Intake Controls */}
+                                {/* Intake Controls (Arrival Date, Carting Date, Truck/Vehicle No., Qty & Action) */}
                                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end pt-1 bg-surface p-2.5 rounded-lg border border-divider">
-                                  <div className="sm:col-span-4">
-                                    <label className="block text-[10px] text-content-secondary font-medium mb-1">
+                                  <div className="sm:col-span-2">
+                                    <label className="block text-[10px] text-content-secondary font-medium mb-1 truncate" title="Date of Arrival">
                                       Date of Arrival
                                     </label>
                                     <DateInput
@@ -3508,9 +3537,34 @@ export function ManualInwardModal({
                                     />
                                   </div>
 
-                                  <div className="sm:col-span-4">
-                                    <label className="block text-[10px] text-content-secondary font-medium mb-1">
-                                      Quantity Received (Units)
+                                  <div className="sm:col-span-3">
+                                    <label className="block text-[10px] text-content-secondary font-medium mb-1 truncate" title="Carting Date">
+                                      Carting Date
+                                    </label>
+                                    <DateInput
+                                      value={row.currentCartingDate !== undefined ? row.currentCartingDate : (cartingInDate || '')}
+                                      onChange={(d) => handleUpdatePalletRow(row.id, { currentCartingDate: d })}
+                                      placeholder="DD/MM/YYYY"
+                                    />
+                                  </div>
+
+                                  <div className="sm:col-span-2">
+                                    <label className="block text-[10px] text-content-secondary font-medium mb-1 truncate" title="Truck / Vehicle No.">
+                                      Truck / Vehicle No.
+                                    </label>
+                                    <input
+                                      type="text"
+                                      data-testid={`intake-vehicle-input-${row.palletNumber}`}
+                                      value={row.currentVehicleNo !== undefined ? row.currentVehicleNo : vehicleNo}
+                                      placeholder="e.g. MH 04 5238"
+                                      onChange={(e) => handleUpdatePalletRow(row.id, { currentVehicleNo: e.target.value.toUpperCase() })}
+                                      className="w-full px-2.5 py-2 rounded-lg border font-mono font-medium bg-surface border-divider text-content-primary uppercase outline-none focus:border-brand-primary text-xs"
+                                    />
+                                  </div>
+
+                                  <div className="sm:col-span-2">
+                                    <label className="block text-[10px] text-content-secondary font-medium mb-1 truncate" title="Quantity Received (Units)">
+                                      Qty (Units)
                                     </label>
                                     <input
                                       type="number"
@@ -3524,11 +3578,11 @@ export function ManualInwardModal({
                                         handleUpdatePalletRow(row.id, { currentReceivedUnits: val });
                                       }}
                                       onWheel={(e) => e.currentTarget.blur()}
-                                      className="w-full px-2.5 py-1.5 rounded-lg border font-mono font-medium bg-surface border-divider text-content-primary outline-none focus:border-brand-primary text-xs"
+                                      className="w-full px-2.5 py-2 rounded-lg border font-mono font-medium bg-surface border-divider text-content-primary outline-none focus:border-brand-primary text-xs"
                                     />
                                   </div>
 
-                                  <div className="sm:col-span-4 flex items-center justify-end">
+                                  <div className="sm:col-span-3 flex items-center justify-end">
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -3542,10 +3596,14 @@ export function ManualInwardModal({
                                           return;
                                         }
                                         const arrDate = row.currentArrivalDate || cartingInDate || formatToDDMMYYYY(new Date());
+                                        const rowCartDate = (row.currentCartingDate !== undefined ? row.currentCartingDate : cartingInDate).trim();
+                                        const rowVehNo = (row.currentVehicleNo !== undefined ? row.currentVehicleNo : vehicleNo).trim().toUpperCase();
                                         const newLog: PartialReceiptLog = {
                                           id: `pr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
                                           arrivalDate: arrDate,
                                           unitsReceived: val,
+                                          ...(rowCartDate ? { cartingDate: rowCartDate } : {}),
+                                          ...(rowVehNo ? { vehicleNo: rowVehNo } : {}),
                                           recordedAt: new Date().toISOString()
                                         };
                                         const updatedLogs = [...pastReceipts, newLog];
@@ -3555,12 +3613,14 @@ export function ManualInwardModal({
                                         handleUpdatePalletRow(row.id, {
                                           partialReceipts: updatedLogs,
                                           currentReceivedUnits: '',
+                                          currentCartingDate: undefined,
+                                          currentVehicleNo: undefined,
                                           isSaved: isNowFullyReceived,
                                           ...(isNowFullyReceived ? { receiptStatus: 'RECEIVED' } : {})
                                         });
                                         setErrorMsg(null);
                                       }}
-                                      className="w-full px-3 py-1.5 rounded-lg bg-brand-primary hover:bg-brand-primary/90 text-white font-medium text-xs flex items-center justify-center space-x-1 shadow-xs cursor-pointer transition-colors"
+                                      className="w-full px-3 py-2 rounded-lg bg-brand-primary hover:bg-brand-primary/90 text-white font-medium text-xs flex items-center justify-center space-x-1 shadow-xs cursor-pointer transition-colors whitespace-nowrap"
                                     >
                                       <Plus className="w-3.5 h-3.5" />
                                       <span>Log Intake Batch</span>
@@ -3580,6 +3640,8 @@ export function ManualInwardModal({
                                           <tr>
                                             <th className="py-1 px-2 text-left">#</th>
                                             <th className="py-1 px-2 text-left">Date of Arrival</th>
+                                            <th className="py-1 px-2 text-left">Carting Date</th>
+                                            <th className="py-1 px-2 text-left">Truck / Vehicle No.</th>
                                             <th className="py-1 px-2 text-right">Units Received</th>
                                             <th className="py-1 px-2 text-right">Action</th>
                                           </tr>
@@ -3589,6 +3651,8 @@ export function ManualInwardModal({
                                             <tr key={log.id}>
                                               <td className="py-1 px-2 text-content-muted">{lIdx + 1}</td>
                                               <td className="py-1 px-2 font-medium text-content-primary">{log.arrivalDate}</td>
+                                              <td className="py-1 px-2 text-content-secondary">{log.cartingDate || '—'}</td>
+                                              <td className="py-1 px-2 text-content-secondary">{log.vehicleNo || '—'}</td>
                                               <td className="py-1 px-2 text-right font-semibold text-emerald-600">+{log.unitsReceived} u</td>
                                               <td className="py-1 px-2 text-right">
                                                 <button

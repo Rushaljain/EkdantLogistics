@@ -54,6 +54,7 @@ import {
   deleteMovementLog,
   recordMovementLog,
   hydrateInventoryFromSupabase,
+  updateLedgerEntryInvoiceNotes,
   toExactWeight,
   getShortfallStatusForMonth,
   markLedgerDocumentCreated,
@@ -2153,6 +2154,9 @@ export function WarehouseInventoryHub({
                           setShowManualInwardModal(true);
                         }}
                         palletUnitMap={palletUnitMap}
+                        onUpdateInvoiceNotes={(invEntry, nextNotes) => {
+                          setEntries(updateLedgerEntryInvoiceNotes(invEntry.id, nextNotes));
+                        }}
                         onUpdatePalletUnits={handleUpdatePalletUnits}
                       />
                     );

@@ -21,6 +21,7 @@ interface PullReadyInvoiceModalProps {
   currentShipment: ExtractedShipmentJSON;
   currentPlanId?: string | null;
   activeContainerLabel: string;
+  hasActiveContainer?: boolean;
   onConfirmPull: (
     selections: Array<{ entry: CFSLedgerEntry; palletIds: string[] }>,
     assignToActiveContainer: boolean
@@ -33,13 +34,14 @@ export function PullReadyInvoiceModal({
   currentShipment,
   currentPlanId,
   activeContainerLabel,
+  hasActiveContainer = true,
   onConfirmPull
 }: PullReadyInvoiceModalProps): React.JSX.Element | null {
   const [includeOtherCustomers, setIncludeOtherCustomers] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedEntryIds, setExpandedEntryIds] = useState<Set<string>>(new Set());
   const [selectedPalletIds, setSelectedPalletIds] = useState<Set<string>>(new Set());
-  const [assignToActiveContainer, setAssignToActiveContainer] = useState(true);
+  const [assignToActiveContainer, setAssignToActiveContainer] = useState(false);
 
   const readyInvoices: ReadyWarehouseInvoiceItem[] = useMemo(() => {
     if (!isOpen) return [];
@@ -308,17 +310,23 @@ export function PullReadyInvoiceModal({
 
         {/* Footer */}
         <div className="px-5 py-3.5 border-t border-divider bg-surface flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <label className="inline-flex items-center space-x-2 text-xs text-content-secondary cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={assignToActiveContainer}
-              onChange={(e) => setAssignToActiveContainer(e.target.checked)}
-              className="rounded border-divider text-brand-primary focus:ring-0 cursor-pointer"
-            />
-            <span>
-              Auto-place selected pallets into <strong className="text-content-primary">{activeContainerLabel}</strong> (within 34p limit)
+          {hasActiveContainer ? (
+            <label className="inline-flex items-center space-x-2 text-xs text-content-secondary cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={assignToActiveContainer}
+                onChange={(e) => setAssignToActiveContainer(e.target.checked)}
+                className="rounded border-divider text-brand-primary focus:ring-0 cursor-pointer"
+              />
+              <span>
+                Auto-place selected pallets into <strong className="text-content-primary">{activeContainerLabel}</strong> (within 34p limit)
+              </span>
+            </label>
+          ) : (
+            <span className="text-xs text-content-secondary">
+              Pallets load <strong>Unallocated</strong> — add containers manually to plan them.
             </span>
-          </label>
+          )}
 
           <div className="flex items-center justify-end space-x-2 shrink-0">
             <button
