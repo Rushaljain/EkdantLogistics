@@ -11,6 +11,7 @@ import {
   sanitizeDgCargoOverride,
   resolveShipmentBrandsLabel,
   normalizeShipmentState,
+  formatIntegerToWordsUpper,
   IMDG_UN_LOOKUP
 } from './manifestKeywordReference.ts';
 
@@ -380,7 +381,7 @@ export function buildMappedManifest(
       const innerType = shipment.innerPackageType ? shipment.innerPackageType.trim() : 'BOXES';
 
       if (outerCount > 0) {
-        descLines.push(`TOTAL ${outerCount} ${outerType}`);
+        descLines.push(`TOTAL ${outerCount} ${outerType} (${formatIntegerToWordsUpper(outerCount)})`);
       } else if (innerCount > 0) {
         descLines.push(`TOTAL ${innerCount} ${innerType}`);
       }

@@ -6,7 +6,8 @@ import { cleanTechnicalName } from '../utils/dgTemplates.ts';
 import { formatPairedShippingBillsForDoc } from '../utils/containerPlanHelpers.ts';
 import {
   normalizeShippingMarksWithPalletRanges,
-  resolveShipmentBrandsLabel
+  resolveShipmentBrandsLabel,
+  formatIntegerToWordsUpper
 } from '../utils/manifestKeywordReference.ts';
 
 // Builds the standard clean BL commodity & package description without hardcoded values
@@ -21,7 +22,7 @@ const buildStandardBlCargoDescription = (s: ExtractedShipmentJSON): string => {
   const contType = rawType.includes('40') ? "40' FCL" : "20' FCL";
   const headerLines = [`${contCount} X ${contType} SAID TO CONTAIN`];
   if (pCount > 0) {
-    headerLines.push(`TOTAL ${pCount} PALLETS`);
+    headerLines.push(`TOTAL ${pCount} PALLETS (${formatIntegerToWordsUpper(pCount)})`);
   }
   sections.push(headerLines.join('\n'));
 

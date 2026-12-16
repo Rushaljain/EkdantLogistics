@@ -255,6 +255,41 @@ export function mergeDuplicatePalletsWithinInvoice<T extends ExtractedPallet>(
 }
 
 /**
+ * Converts a non-negative integer into uppercase English words (e.g. 5 -> "FIVE", 34 -> "THIRTY-FOUR").
+ */
+export function formatIntegerToWordsUpper(num: number): string {
+  const n = Math.floor(Math.abs(Number(num) || 0));
+  if (n === 0) return 'ZERO';
+
+  const ones = [
+    '', 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE',
+    'TEN', 'ELEVEN', 'TWELVE', 'THIRTEEN', 'FOURTEEN', 'FIFTEEN', 'SIXTEEN',
+    'SEVENTEEN', 'EIGHTEEN', 'NINETEEN'
+  ];
+  const tens = ['', '', 'TWENTY', 'THIRTY', 'FORTY', 'FIFTY', 'SIXTY', 'SEVENTY', 'EIGHTY', 'NINETY'];
+
+  const belowThousand = (v: number): string => {
+    if (v === 0) return '';
+    if (v < 20) return ones[v];
+    if (v < 100) {
+      const t = Math.floor(v / 10);
+      const r = v % 10;
+      return r > 0 ? `${tens[t]}-${ones[r]}` : tens[t];
+    }
+    const h = Math.floor(v / 100);
+    const rem = v % 100;
+    return rem > 0 ? `${ones[h]} HUNDRED ${belowThousand(rem)}` : `${ones[h]} HUNDRED`;
+  };
+
+  if (n < 1000) return belowThousand(n);
+  const thousands = Math.floor(n / 1000);
+  const rem = n % 1000;
+  return rem > 0
+    ? `${belowThousand(thousands)} THOUSAND ${belowThousand(rem)}`
+    : `${belowThousand(thousands)} THOUSAND`;
+}
+
+/**
  * Strips any legacy "PALLET NOS:" prefixes/lines and stale cross-invoice range lines,
  * ensures `includeConsigneeName` (when provided for BL formats) is present without duplicating,
  * and appends clean per-packing-list pallet ranges (one range per line, without "PALLET NOS:").

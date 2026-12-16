@@ -11,7 +11,8 @@ import {
   normalizeShippingMarksWithPalletRanges,
   buildStandardDgCargoDescription,
   sanitizeDgCargoOverride,
-  resolveShipmentBrandsLabel
+  resolveShipmentBrandsLabel,
+  formatIntegerToWordsUpper
 } from './manifestKeywordReference.ts';
 import { formatPairedShippingBillsForDoc } from './containerPlanHelpers.ts';
 import {
@@ -734,7 +735,7 @@ function buildStandardBlCargoDescription(s: ExtractedShipmentJSON): string {
   const contType = rawType.includes('40') ? "40' FCL" : "20' FCL";
   const headerLines = [`${contCount} X ${contType} SAID TO CONTAIN`];
   if (pCount > 0) {
-    headerLines.push(`TOTAL ${pCount} PALLETS`);
+    headerLines.push(`TOTAL ${pCount} PALLETS (${formatIntegerToWordsUpper(pCount)})`);
   }
   sections.push(headerLines.join('\n'));
 
