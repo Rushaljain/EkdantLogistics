@@ -69,9 +69,7 @@ import { logAppActivity, subscribeActivityLogsRealtime } from './utils/activityL
 import { sanitizeGeminiKey } from './utils/documentParser.ts';
 import {
   getActiveAuthSession,
-  isAdminActive,
   isAdminOrITActive,
-  isAdminRole,
   isPrivilegedRole,
   subscribeAccountsRealtime,
   type AuthSession
@@ -110,7 +108,7 @@ function loadInitialActivePage(hasDraft: boolean): PageId {
       return hasDraft ? 'workspace' : 'inventory';
     }
     if (raw === 'activity') {
-      return isAdminActive() ? 'activity' : 'inventory';
+      return isAdminOrITActive() ? 'activity' : 'inventory';
     }
     if (raw === 'inventory' || raw === 'docs' || raw === 'files' || raw === 'formats') {
       return raw;
@@ -201,7 +199,7 @@ export function App(): React.JSX.Element {
     const handleAuthUpdated = () => setAuthSession(getActiveAuthSession());
     const handleNavigateEvent = (ev: Event) => {
       const target = (ev as CustomEvent<PageId>).detail;
-      if (target === 'activity' && !isAdminActive()) return;
+      if (target === 'activity' && !isAdminOrITActive()) return;
       if (target) setActivePage(target);
     };
     window.addEventListener('ekdant-custom-key-cleared', handleCustomKeyCleared);
@@ -713,7 +711,7 @@ export function App(): React.JSX.Element {
   }
 
   const canManageSystem = isPrivilegedRole(authSession?.role);
-  const canViewActivityLogs = isAdminRole(authSession?.role);
+  const canViewActivityLogs = isPrivilegedRole(authSession?.role);
   const effectiveActivePage: PageId =
     activePage === 'activity' && !canViewActivityLogs ? 'inventory' : activePage;
 

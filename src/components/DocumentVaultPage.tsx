@@ -34,7 +34,7 @@ import type {
 import type { PageId } from './NavigationSidebar.tsx';
 import { AccountMenuButton } from './AccountMenuButton.tsx';
 import { logAppActivity } from '../utils/activityLogger.ts';
-import { isAdminActive } from '../utils/authStore.ts';
+import { isAdminOrITActive } from '../utils/authStore.ts';
 import { getCFSLedgerEntries, getInvoiceCartingStatus } from '../utils/inventoryStore.ts';
 import {
   VAULT_DOC_SLOTS,
@@ -95,7 +95,7 @@ export function DocumentVaultPage({
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [previewState, setPreviewState] = useState<PreviewModalState | null>(null);
-  const [isAdminOnly, setIsAdminOnly] = useState<boolean>(() => isAdminActive());
+  const [isAdminOnly, setIsAdminOnly] = useState<boolean>(() => isAdminOrITActive());
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -110,7 +110,7 @@ export function DocumentVaultPage({
       setCloudStatus(getVaultCloudStatus());
     };
     const refreshAuthRole = () => {
-      setIsAdminOnly(isAdminActive());
+      setIsAdminOnly(isAdminOrITActive());
     };
     window.addEventListener('ekdant-ledger-updated', refreshLedger);
     window.addEventListener('cfs_ledger_updated', refreshLedger);

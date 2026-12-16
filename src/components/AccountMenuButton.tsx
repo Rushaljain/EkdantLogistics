@@ -13,7 +13,7 @@ import {
 import {
   changeUserPassword,
   getActiveUserAccount,
-  isAdminRole,
+  isPrivilegedRole,
   signOutUser,
   type StoredUserAccount
 } from '../utils/authStore.ts';
@@ -273,7 +273,7 @@ export function AccountMenuButton(): React.JSX.Element | null {
                 <Activity className="w-3.5 h-3.5 text-brand-primary" />
                 <span>Account Activity</span>
               </span>
-              {isAdminRole(account.role) && (
+              {isPrivilegedRole(account.role) && (
                 <button
                   type="button"
                   data-testid="view-all-logs-btn"
