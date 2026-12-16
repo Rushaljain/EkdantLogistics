@@ -179,6 +179,17 @@ export function synthesizePalletRanges(pallets: ExtractedPallet[]): string[] {
 }
 
 /**
+ * Returns today's date formatted as DD.MM.YYYY for DG declaration defaults.
+ */
+export function getTodayDgFormattedDate(): string {
+  const now = new Date();
+  const dd = String(now.getDate()).padStart(2, '0');
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const yyyy = now.getFullYear();
+  return `${dd}.${mm}.${yyyy}`;
+}
+
+/**
  * Combines two delimited strings (e.g. model codes or brands) using " / " while preserving order and removing duplicates.
  */
 export function joinDistinctSlashValues(a?: string, b?: string): string {
@@ -963,13 +974,7 @@ export function normalizeShipmentState(raw: ExtractedShipmentJSON): ExtractedShi
     clean.dgDeclarantName = 'MR. AMIT PAL EXPORT MANAGER';
   }
   if (!clean.dgDeclarationPlaceAndDate || clean.dgDeclarationPlaceAndDate.trim() === '' || /nhava\s*sh?eva/i.test(clean.dgDeclarationPlaceAndDate)) {
-    const loc = 'Mumbai, India';
-    const dateStr = clean.invoiceDates?.[clean.invoiceDates.length - 1] || clean.invoiceDates?.[0] || '';
-    if (dateStr) {
-      clean.dgDeclarationPlaceAndDate = `${loc} / ${dateStr}`;
-    } else {
-      clean.dgDeclarationPlaceAndDate = loc;
-    }
+    clean.dgDeclarationPlaceAndDate = `Mumbai, India / ${getTodayDgFormattedDate()}`;
   } else {
     clean.dgDeclarationPlaceAndDate = clean.dgDeclarationPlaceAndDate.replace(/nhava\s*sh?eva(,\s*india)?/gi, 'Mumbai, India');
   }
@@ -1531,8 +1536,7 @@ export const KEYWORD_RULES: KeywordRule[] = [
     resolver: (shipment) => {
       let placeDate = (shipment.dgDeclarationPlaceAndDate && shipment.dgDeclarationPlaceAndDate.trim()) || '';
       if (!placeDate || /nhava\s*sh?eva/i.test(placeDate)) {
-        const date = shipment.invoiceDates && shipment.invoiceDates.length > 0 ? shipment.invoiceDates[0] : '';
-        placeDate = date ? `Mumbai, India / ${date}` : 'Mumbai, India';
+        placeDate = `Mumbai, India / ${getTodayDgFormattedDate()}`;
       }
       return placeDate.replace(/nhava\s*sh?eva(,\s*india)?/gi, 'Mumbai, India');
     }

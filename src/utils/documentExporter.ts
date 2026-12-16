@@ -12,7 +12,8 @@ import {
   buildStandardDgCargoDescription,
   sanitizeDgCargoOverride,
   resolveShipmentBrandsLabel,
-  formatIntegerToWordsUpper
+  formatIntegerToWordsUpper,
+  getTodayDgFormattedDate
 } from './manifestKeywordReference.ts';
 import { formatPairedShippingBillsForDoc } from './containerPlanHelpers.ts';
 import {
@@ -76,9 +77,9 @@ function escapeHtml(str: string): string {
 /**
  * Normalizes DG Place and Date to Mumbai, India (replacing Nhava Sheva/Seva)
  */
-function normalizeDgPlaceDate(val?: string, defaultDate?: string): string {
+function normalizeDgPlaceDate(val?: string): string {
   if (!val || !val.trim() || val.trim() === '---') {
-    return defaultDate ? `Mumbai, India / ${defaultDate}` : 'Mumbai, India';
+    return `Mumbai, India / ${getTodayDgFormattedDate()}`;
   }
   let cleaned = val.replace(/nhava\s*sh?eva(,\s*india)?/gi, 'Mumbai, India');
   cleaned = cleaned.replace(/jnpt(,\s*india)?/gi, 'Mumbai, India');
@@ -321,7 +322,7 @@ function generateDgManifestHtml(
             <tr>
               <td style="width: 50%;">
                 <span class="box-num">Place and Date</span>
-                <div class="box-val">${escapeHtml(normalizeDgPlaceDate(shipment.dgDeclarationPlaceAndDate, shipment.invoiceDates?.[0]))}</div>
+                <div class="box-val">${escapeHtml(normalizeDgPlaceDate(val((id, lbl) => id.includes('place_date') || lbl.includes('place and date')) || shipment.dgDeclarationPlaceAndDate))}</div>
               </td>
               <td style="width: 50%;">
                 <span class="box-num">Signature on Behalf of Packer</span>
@@ -411,7 +412,7 @@ function generateDgManifestHtml(
             <tr>
               <td style="width: 50%;">
                 <span class="box-num">Place and Date</span>
-                <div class="box-val">${escapeHtml(normalizeDgPlaceDate(shipment.dgDeclarationPlaceAndDate, shipment.invoiceDates?.[0]))}</div>
+                <div class="box-val">${escapeHtml(normalizeDgPlaceDate(val((id, lbl) => id.includes('place_date') || lbl.includes('place and date')) || shipment.dgDeclarationPlaceAndDate))}</div>
               </td>
               <td style="width: 50%;">
                 <span class="box-num">Signature on Behalf of Shipper</span>
@@ -684,7 +685,7 @@ function generateDgManifestHtml(
           </div>
           <div style="margin-top: 6px; font-size: 7.5px;">
             <div>Name/Status: <strong>${escapeHtml(box20Declarant || 'AUTHORIZED SIGNATORY')}</strong></div>
-            <div>Place and Date: ${escapeHtml(normalizeDgPlaceDate(shipment.dgDeclarationPlaceAndDate, shipment.invoiceDates?.[0]))}</div>
+            <div>Place and Date: ${escapeHtml(normalizeDgPlaceDate(val((id, lbl) => id.includes('place_date') || lbl.includes('place and date')) || shipment.dgDeclarationPlaceAndDate))}</div>
             <div style="margin-top: 2px;">Signature of Declarant:</div>
             <div style="height: 16px; border-bottom: 1px dotted #94a3b8; margin-top: 2px;"></div>
           </div>
@@ -709,7 +710,7 @@ function generateDgManifestHtml(
           <div style="margin-top: 6px; font-size: 7.5px;">
             <div>Company Name: <strong>${escapeHtml(shipment.shipperName || '---')}</strong></div>
             <div>Declarant: ${escapeHtml(box22ShipperDecl || shipment.dgDeclarantName || 'AUTHORIZED SIGNATORY')}</div>
-            <div>Place &amp; Date: ${escapeHtml(normalizeDgPlaceDate(shipment.dgDeclarationPlaceAndDate, shipment.invoiceDates?.[0]))}</div>
+            <div>Place &amp; Date: ${escapeHtml(normalizeDgPlaceDate(val((id, lbl) => id.includes('place_date') || lbl.includes('place and date')) || shipment.dgDeclarationPlaceAndDate))}</div>
             <div style="margin-top: 2px;">Signature of Declarant:</div>
             <div style="height: 16px; border-bottom: 1px dotted #94a3b8; margin-top: 2px;"></div>
           </div>
@@ -1389,8 +1390,8 @@ export async function generatePopulatedDocxBlob(
       shipperCompany: shipment.shipperName || 'EXIDE INDUSTRIES LIMITED',
       declarantName: declarant,
       shipperDeclarantName: declarant,
-      placeAndDate: normalizeDgPlaceDate(val('box_22_place_date', shipment.dgDeclarationPlaceAndDate || ''), shipment.invoiceDates?.[0]),
-      shipperPlaceAndDate: normalizeDgPlaceDate(val('box_22_place_date', shipment.dgDeclarationPlaceAndDate || ''), shipment.invoiceDates?.[0]),
+      placeAndDate: normalizeDgPlaceDate(val('box_22_place_date', shipment.dgDeclarationPlaceAndDate || '')),
+      shipperPlaceAndDate: normalizeDgPlaceDate(val('box_22_place_date', shipment.dgDeclarationPlaceAndDate || '')),
       haulierName: '',
       vehicleRegNo: '',
       unNumber: unNo,
@@ -1736,7 +1737,7 @@ export async function exportManifestToDocx(
           ? defaultShipperDeclarant
           : rawShipperDecl;
 
-        const placeDate = normalizeDgPlaceDate(val('box_22_place_date', shipment.dgDeclarationPlaceAndDate || ''), shipment.invoiceDates?.[0]);
+        const placeDate = normalizeDgPlaceDate(val('box_22_place_date', shipment.dgDeclarationPlaceAndDate || ''));
 
         const rawEmergency = val('box_21_emergency_contact', shipment.emergencyContactPhone || '');
         const cleanEmergency = (/handling\s*instructions/i.test(rawEmergency) || !rawEmergency.trim()) ? '' : rawEmergency.trim();
