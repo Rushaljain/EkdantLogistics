@@ -1220,6 +1220,31 @@ export function addOrUpdateCFSEntry(entry: CFSLedgerEntry): CFSLedgerEntry {
 /**
  * Updates per-invoice user-tracked notes & audit trail cleanly without altering physical quantities.
  */
+function mergeInvoiceNotesLists(
+  a?: InvoiceNoteEntry[],
+  b?: InvoiceNoteEntry[]
+): InvoiceNoteEntry[] {
+  const byId = new Map<string, InvoiceNoteEntry>();
+  const absorb = (n: InvoiceNoteEntry) => {
+    if (!n || !n.id) return;
+    const prev = byId.get(n.id);
+    if (!prev) {
+      byId.set(n.id, n);
+      return;
+    }
+    const prevTs = prev.updatedAt || prev.createdAt || '';
+    const nextTs = n.updatedAt || n.createdAt || '';
+    if (nextTs >= prevTs) {
+      byId.set(n.id, n);
+    }
+  };
+  (a || []).forEach(absorb);
+  (b || []).forEach(absorb);
+  return Array.from(byId.values()).sort((x, y) =>
+    (y.createdAt || '').localeCompare(x.createdAt || '')
+  );
+}
+
 export function updateLedgerEntryInvoiceNotes(
   entryId: string,
   notes: InvoiceNoteEntry[]
@@ -1238,6 +1263,7 @@ export function updateLedgerEntryInvoiceNotes(
   });
   if (updatedTarget) {
     saveCFSLedgerEntries(next);
+    dispatchLedgerSyncEvents();
     syncEntryToCloud(updatedTarget);
   }
   return next;
@@ -3820,15 +3846,25 @@ export async function hydrateInventoryFromSupabase(): Promise<{
         if (cloudRec) {
           cloudEntryMap.delete(local.id);
           const localUpdatedMs = new Date(local.updatedAt || local.createdAt || 0).getTime();
+          const mergedNotes = mergeInvoiceNotesLists(
+            local.invoiceNotes,
+            cloudRec.cloudEntry.invoiceNotes
+          );
           if (localUpdatedMs > cloudRec.cloudUpdatedMs) {
-            nextEntries.push(local);
+            const withMergedNotes =
+              mergedNotes.length !== (local.invoiceNotes?.length || 0)
+                ? recomputeCFSDerivedFields({ ...local, invoiceNotes: mergedNotes })
+                : local;
+            if (withMergedNotes !== local) entriesChanged = true;
+            nextEntries.push(withMergedNotes);
             if (!inFlightUpsertLedgerIds.has(local.id)) {
-              unsyncedEntriesToPush.push(local);
+              unsyncedEntriesToPush.push(withMergedNotes);
             }
           } else {
             const mergedEntry = recomputeCFSDerivedFields({
               ...local,
               ...cloudRec.cloudEntry,
+              ...(mergedNotes.length > 0 ? { invoiceNotes: mergedNotes } : {}),
               cloudSyncedAt: cloudRec.syncedIso
             });
             const localComparable = JSON.stringify({ ...local, cloudSyncedAt: undefined });
@@ -4015,7 +4051,12 @@ function handleLedgerRealtimePayload(payload: any): void {
     }
 
     const updated = [...existing];
-    updated[idx] = recomputeCFSDerivedFields({ ...current, ...incoming });
+    const mergedNotes = mergeInvoiceNotesLists(current.invoiceNotes, incoming.invoiceNotes);
+    updated[idx] = recomputeCFSDerivedFields({
+      ...current,
+      ...incoming,
+      ...(mergedNotes.length > 0 ? { invoiceNotes: mergedNotes } : {})
+    });
     saveCFSLedgerEntries(updated);
     dispatchLedgerSyncEvents();
   }

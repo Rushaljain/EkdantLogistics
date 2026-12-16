@@ -16,8 +16,17 @@ import {
   toExactWeight
 } from './inventoryStore.ts';
 import { resolveShipmentBrandsLabel } from './manifestKeywordReference.ts';
+import {
+  hydrateCollectionFromCloud,
+  pushCollectionToCloud,
+  readDeletedTombstones,
+  writeDeletedTombstones
+} from './cloudJsonSync.ts';
 
 export const SAVED_CONTAINER_PLANS_KEY = 'ekdant_saved_container_plans_v1';
+const SAVED_CONTAINER_PLANS_DELETED_KEY = 'ekdant_saved_container_plans_deleted_v1';
+const SAVED_CONTAINER_PLANS_CLOUD_PATH = '__sync__/saved_container_plans_v1.json';
+export const SAVED_PLANS_UPDATED_EVENT = 'ekdant-saved-plans-updated';
 
 export interface SavedContainerPlan {
   id: string;
@@ -31,6 +40,10 @@ export interface SavedContainerPlan {
   readyContainerCount: number;
   totalAllocatedPallets: number;
   reservedLedgerPalletIds: string[];
+  dgCustomOverrides?: Record<string, string>;
+  blCustomOverrides?: Record<string, string>;
+  selectedDgFormatId?: string;
+  selectedBlFormatId?: string;
 }
 
 export interface InvoicePalletGroup {
@@ -216,14 +229,27 @@ export function upsertSavedContainerPlan(plan: SavedContainerPlan): SavedContain
   const next = [plan, ...existing.filter((p) => p.id !== plan.id)].slice(0, 30);
   try {
     window.localStorage.setItem(SAVED_CONTAINER_PLANS_KEY, JSON.stringify(next));
+    const deleted = readDeletedTombstones(SAVED_CONTAINER_PLANS_DELETED_KEY);
+    if (deleted[plan.id]) {
+      delete deleted[plan.id];
+      writeDeletedTombstones(SAVED_CONTAINER_PLANS_DELETED_KEY, deleted);
+    }
+    window.dispatchEvent(new Event(SAVED_PLANS_UPDATED_EVENT));
   } catch (err) {
     console.warn('[containerPlanHelpers] Failed saving container plan:', err);
   }
+  void pushCollectionToCloud({
+    remotePath: SAVED_CONTAINER_PLANS_CLOUD_PATH,
+    localItems: next,
+    deletedStorageKey: SAVED_CONTAINER_PLANS_DELETED_KEY,
+    maxItems: 30,
+    getTimestamp: (p) => p.updatedAt || ''
+  });
   return next;
 }
 
 /**
- * Deletes a SavedContainerPlan by ID.
+ * Deletes a SavedContainerPlan by ID and propagates deletion to cloud sync.
  */
 export function deleteSavedContainerPlan(planId: string): SavedContainerPlan[] {
   if (typeof window === 'undefined') return [];
@@ -231,10 +257,36 @@ export function deleteSavedContainerPlan(planId: string): SavedContainerPlan[] {
   const next = existing.filter((p) => p.id !== planId);
   try {
     window.localStorage.setItem(SAVED_CONTAINER_PLANS_KEY, JSON.stringify(next));
+    const deleted = readDeletedTombstones(SAVED_CONTAINER_PLANS_DELETED_KEY);
+    deleted[planId] = new Date().toISOString();
+    writeDeletedTombstones(SAVED_CONTAINER_PLANS_DELETED_KEY, deleted);
+    window.dispatchEvent(new Event(SAVED_PLANS_UPDATED_EVENT));
   } catch (err) {
     console.warn('[containerPlanHelpers] Failed deleting saved container plan:', err);
   }
+  void pushCollectionToCloud({
+    remotePath: SAVED_CONTAINER_PLANS_CLOUD_PATH,
+    localItems: next,
+    deletedStorageKey: SAVED_CONTAINER_PLANS_DELETED_KEY,
+    maxItems: 30,
+    getTimestamp: (p) => p.updatedAt || ''
+  });
   return next;
+}
+
+/**
+ * Pulls and merges Saved Container Plans from Supabase cloud storage across all PCs.
+ */
+export async function hydrateSavedContainerPlansFromCloud(): Promise<SavedContainerPlan[]> {
+  const merged = await hydrateCollectionFromCloud<SavedContainerPlan>({
+    remotePath: SAVED_CONTAINER_PLANS_CLOUD_PATH,
+    itemsStorageKey: SAVED_CONTAINER_PLANS_KEY,
+    deletedStorageKey: SAVED_CONTAINER_PLANS_DELETED_KEY,
+    eventName: SAVED_PLANS_UPDATED_EVENT,
+    maxItems: 30,
+    getTimestamp: (p) => p.updatedAt || ''
+  });
+  return merged || getSavedContainerPlans();
 }
 
 /**

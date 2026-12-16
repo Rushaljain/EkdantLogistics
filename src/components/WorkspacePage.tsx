@@ -78,6 +78,12 @@ interface WorkspacePageProps {
   onFieldChange: (field: MappedManifestField, docType: FormatDocumentType, newValue: string) => void;
   dgCustomOverrides?: Record<string, string>;
   blCustomOverrides?: Record<string, string>;
+  onRestoreDgBlState?: (state: {
+    dgCustomOverrides?: Record<string, string>;
+    blCustomOverrides?: Record<string, string>;
+    selectedDgFormatId?: string;
+    selectedBlFormatId?: string;
+  }) => void;
 
   // Header & Modal Actions
   onOpenContainerModal: () => void;
@@ -119,6 +125,7 @@ export function WorkspacePage({
   onFieldChange,
   dgCustomOverrides,
   blCustomOverrides,
+  onRestoreDgBlState,
   onOpenContainerModal: _onOpenContainerModal,
   onNewUpload: _onNewUpload,
   onSaveWork,
@@ -212,6 +219,7 @@ export function WorkspacePage({
   // Sprint 6: Invoice Selection Modal, Closed-Loop Dispatch & Download Choice
   const [showInvoiceSelectorModal, setShowInvoiceSelectorModal] = useState(false);
   const [showDownloadChoiceModal, setShowDownloadChoiceModal] = useState(false);
+  const [showDispatchConfirmModal, setShowDispatchConfirmModal] = useState(false);
   const [partialDispatchPrompt, setPartialDispatchPrompt] = useState<{
     readyContainers: NonNullable<ExtractedShipmentJSON['containers']>;
     draftContainers: NonNullable<ExtractedShipmentJSON['containers']>;
@@ -482,7 +490,7 @@ export function WorkspacePage({
       return;
     }
 
-    await runDispatchForSubset(shipmentJson);
+    setShowDispatchConfirmModal(true);
   };
 
   const handleConfirmPartialDispatch = async () => {
@@ -1119,6 +1127,11 @@ export function WorkspacePage({
               }}
               highlightMissingSpecs={highlightMissingSpecs}
               onClearMissingSpecsHighlight={() => setHighlightMissingSpecs(false)}
+              dgCustomOverrides={dgCustomOverrides}
+              blCustomOverrides={blCustomOverrides}
+              selectedDgFormatId={selectedDgFormatId}
+              selectedBlFormatId={selectedBlFormatId}
+              onRestoreDgBlState={onRestoreDgBlState}
             />
           </div>
         )}
@@ -1795,6 +1808,82 @@ export function WorkspacePage({
           </div>
         </div>
       )}
+
+      {/* Modal: Two-Step Dispatch Confirmation */}
+      {showDispatchConfirmModal && (() => {
+        const containers = shipmentJson.containers || [];
+        const containerNumbers = containers.length > 0
+          ? containers.map((c) => c.containerNumber?.trim()).filter(Boolean).join(', ')
+          : shipmentJson.containerNumber?.trim() || '—';
+        const totalPallets = shipmentJson.pallets?.length || 0;
+        const totalUnits = shipmentJson.totalBoxes || 0;
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
+            <div
+              data-testid="confirm-dispatch-modal"
+              className="bg-surface border border-divider rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl animate-scale-in"
+            >
+              <div className="flex items-center justify-between pb-2.5 border-b border-divider">
+                <div className="flex items-center space-x-2 text-sm font-bold text-content-primary">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  <span>Confirm Container Dispatch</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDispatchConfirmModal(false)}
+                  className="text-content-muted hover:text-content-primary cursor-pointer p-1"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5 text-xs text-content-secondary leading-relaxed">
+                <p className="text-sm font-semibold text-content-primary">
+                  Are you sure you want to dispatch the container?
+                </p>
+                <div className="p-3 rounded-xl bg-surface-secondary/70 border border-divider/70 space-y-1">
+                  <div>
+                    <span className="text-content-muted">Container(s):</span>{' '}
+                    <span className="font-mono font-bold text-content-primary">{containerNumbers}</span>
+                  </div>
+                  <div>
+                    <span className="text-content-muted">Stock-Out Summary:</span>{' '}
+                    <span className="font-semibold text-content-primary">
+                      {totalPallets} pallet(s) &bull; {totalUnits} unit(s)
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-content-muted">
+                  Confirming will deduct these pallets from active warehouse inventory and archive the dispatch documents.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-divider">
+                <button
+                  type="button"
+                  data-testid="cancel-dispatch-btn"
+                  onClick={() => setShowDispatchConfirmModal(false)}
+                  className="px-4 py-2 rounded-xl border border-divider bg-surface hover:bg-surface-secondary text-xs font-semibold text-content-primary cursor-pointer transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-dispatch-yes-btn"
+                  onClick={() => {
+                    setShowDispatchConfirmModal(false);
+                    void runDispatchForSubset(shipmentJson);
+                  }}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm cursor-pointer transition-colors"
+                >
+                  Yes
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal: Download Scope Choice (Current Document vs All Documents as individual files) */}
       {showDownloadChoiceModal && (() => {

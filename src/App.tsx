@@ -66,6 +66,8 @@ import {
   subscribeVaultRealtime
 } from './utils/documentVault.ts';
 import { logAppActivity, subscribeActivityLogsRealtime } from './utils/activityLogger.ts';
+import { hydrateSavedContainerPlansFromCloud } from './utils/containerPlanHelpers.ts';
+import { hydrateDispatchedContainersFromCloud } from './utils/dispatchedContainersStore.ts';
 import { sanitizeGeminiKey } from './utils/documentParser.ts';
 import {
   getActiveAuthSession,
@@ -219,7 +221,17 @@ export function App(): React.JSX.Element {
     const stopInventoryRealtime = subscribeInventoryRealtime();
     const stopVaultRealtime = subscribeVaultRealtime();
     const stopActivityRealtime = subscribeActivityLogsRealtime();
+
+    const syncSavedCollections = () => {
+      void hydrateSavedContainerPlansFromCloud();
+      void hydrateDispatchedContainersFromCloud();
+    };
+    syncSavedCollections();
+    const handleFocusSync = () => syncSavedCollections();
+    window.addEventListener('focus', handleFocusSync);
+
     return () => {
+      window.removeEventListener('focus', handleFocusSync);
       stopInventoryRealtime();
       stopVaultRealtime();
       stopActivityRealtime();
@@ -740,6 +752,12 @@ export function App(): React.JSX.Element {
                 onFieldChange={handleFieldChange}
                 dgCustomOverrides={dgCustomOverrides}
                 blCustomOverrides={blCustomOverrides}
+                onRestoreDgBlState={(state) => {
+                  setDgCustomOverrides(state.dgCustomOverrides || {});
+                  setBlCustomOverrides(state.blCustomOverrides || {});
+                  if (state.selectedDgFormatId) setSelectedDgFormatId(state.selectedDgFormatId);
+                  if (state.selectedBlFormatId) setSelectedBlFormatId(state.selectedBlFormatId);
+                }}
                 onOpenContainerModal={() => {}}
                 onNewUpload={handleFlushAndNewShipment}
                 onSaveWork={handleSaveCurrentWork}

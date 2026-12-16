@@ -892,7 +892,7 @@ export function CompactInvoiceBlock({
                 <InvoiceNotesPanel
                   notes={entry.invoiceNotes || []}
                   onChange={(nextNotes) => onUpdateInvoiceNotes?.(entry, nextNotes)}
-                  readOnly={isFullyDispatched || !onUpdateInvoiceNotes}
+                  readOnly={!onUpdateInvoiceNotes}
                   compact
                   testIdPrefix={`wh-${entry.customInvoiceNo}-`}
                 />

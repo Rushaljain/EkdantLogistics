@@ -53,6 +53,8 @@ import {
   getSavedContainerPlans,
   upsertSavedContainerPlan,
   deleteSavedContainerPlan,
+  hydrateSavedContainerPlansFromCloud,
+  SAVED_PLANS_UPDATED_EVENT,
   type SavedContainerPlan
 } from '../utils/containerPlanHelpers.ts';
 import { DateInput } from './DateInput.tsx';
@@ -85,6 +87,16 @@ interface ContainerBayWorkspaceProps {
   registerSyncHandler?: (handler: () => void) => void;
   highlightMissingSpecs?: boolean;
   onClearMissingSpecsHighlight?: () => void;
+  dgCustomOverrides?: Record<string, string>;
+  blCustomOverrides?: Record<string, string>;
+  selectedDgFormatId?: string;
+  selectedBlFormatId?: string;
+  onRestoreDgBlState?: (state: {
+    dgCustomOverrides?: Record<string, string>;
+    blCustomOverrides?: Record<string, string>;
+    selectedDgFormatId?: string;
+    selectedBlFormatId?: string;
+  }) => void;
 }
 
 function formatLoosePalletNumber(baseNum: string): string {
@@ -101,7 +113,12 @@ export function ContainerBayWorkspace({
   onSwitchTab: _onSwitchTab,
   registerSyncHandler,
   highlightMissingSpecs = false,
-  onClearMissingSpecsHighlight
+  onClearMissingSpecsHighlight,
+  dgCustomOverrides,
+  blCustomOverrides,
+  selectedDgFormatId,
+  selectedBlFormatId,
+  onRestoreDgBlState
 }: ContainerBayWorkspaceProps): React.JSX.Element {
   // Hard-locked 20' GP container type and default tare
   const initialPallets: ExtractedPallet[] = useMemo(() => {
@@ -1532,7 +1549,11 @@ export function ContainerBayWorkspace({
       shippingBillDate,
       shippingBillEntries,
       stuffingDate,
-      portGateInDate
+      portGateInDate,
+      dgCustomOverrides,
+      blCustomOverrides,
+      selectedDgFormatId,
+      selectedBlFormatId
     });
   }, [
     containers,
@@ -1546,7 +1567,11 @@ export function ContainerBayWorkspace({
     shippingBillDate,
     shippingBillEntries,
     stuffingDate,
-    portGateInDate
+    portGateInDate,
+    dgCustomOverrides,
+    blCustomOverrides,
+    selectedDgFormatId,
+    selectedBlFormatId
   ]);
 
   const isSaved = savedPlanSignature !== null && savedPlanSignature === currentPlanSignature;
@@ -1953,10 +1978,23 @@ export function ContainerBayWorkspace({
       reservedLedgerPalletIds: [
         ...(updated.selectedPalletIds || []),
         ...pallets.map((p) => p.id || '').filter((id) => id && !id.startsWith('plt_'))
-      ]
+      ],
+      dgCustomOverrides: { ...(dgCustomOverrides || {}) },
+      blCustomOverrides: { ...(blCustomOverrides || {}) },
+      selectedDgFormatId,
+      selectedBlFormatId
     };
     setSavedPlans(upsertSavedContainerPlan(planSnapshot));
   };
+
+  useEffect(() => {
+    const refreshPlans = () => setSavedPlans(getSavedContainerPlans());
+    window.addEventListener(SAVED_PLANS_UPDATED_EVENT, refreshPlans);
+    void hydrateSavedContainerPlansFromCloud();
+    return () => {
+      window.removeEventListener(SAVED_PLANS_UPDATED_EVENT, refreshPlans);
+    };
+  }, []);
 
   const handleLoadSavedPlan = (plan: SavedContainerPlan) => {
     const restShipment = plan.shipmentJson;
@@ -2002,8 +2040,14 @@ export function ContainerBayWorkspace({
     setSelectedPalletKeys(new Set());
     setSavedPlanSignature(null);
     setShowSavedPlansModal(false);
+    onRestoreDgBlState?.({
+      dgCustomOverrides: plan.dgCustomOverrides || {},
+      blCustomOverrides: plan.blCustomOverrides || {},
+      selectedDgFormatId: plan.selectedDgFormatId,
+      selectedBlFormatId: plan.selectedBlFormatId
+    });
     onUpdateShipment(restShipment);
-    showPlanNotice(`Loaded saved plan "${plan.title}".`, 'info');
+    showPlanNotice(`Loaded saved plan "${plan.title}" with its DG & BL.`, 'info');
   };
 
   const handleDeletePlanFromModal = (planId: string) => {
@@ -2129,6 +2173,7 @@ export function ContainerBayWorkspace({
             onClick={() => {
               setSavedPlans(getSavedContainerPlans());
               setShowSavedPlansModal(true);
+              void hydrateSavedContainerPlansFromCloud();
             }}
             className="px-3 py-2 rounded-xl border border-divider bg-surface hover:bg-surface-secondary text-xs font-semibold text-content-primary inline-flex items-center space-x-1.5 cursor-pointer shadow-2xs transition-colors"
             title="View, resume or switch saved container plans"

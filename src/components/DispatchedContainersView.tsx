@@ -14,6 +14,7 @@ import type { ExtractedShipmentJSON } from '../types/index.ts';
 import {
   getDispatchedContainers,
   getVaultDocsForDispatchedContainer,
+  hydrateDispatchedContainersFromCloud,
   regenerateDispatchedContainerDocuments,
   type DispatchedContainerRecord
 } from '../utils/dispatchedContainersStore.ts';
@@ -300,6 +301,7 @@ export function DispatchedContainersView({
     window.addEventListener('ekdant-dispatched-containers-updated', handler);
     window.addEventListener('ekdant-vault-updated', handler);
     window.addEventListener('cfs_ledger_updated', handler);
+    void hydrateDispatchedContainersFromCloud();
     return () => {
       window.removeEventListener('ekdant-dispatched-containers-updated', handler);
       window.removeEventListener('ekdant-vault-updated', handler);

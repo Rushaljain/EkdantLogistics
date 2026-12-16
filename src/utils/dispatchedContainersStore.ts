@@ -32,8 +32,11 @@ import {
   type ShippingBillPair
 } from './containerPlanHelpers.ts';
 import { logAppActivity } from './activityLogger.ts';
+import { hydrateCollectionFromCloud, pushCollectionToCloud } from './cloudJsonSync.ts';
 
 export const DISPATCHED_CONTAINERS_KEY = 'ekdant_dispatched_containers_v1';
+const DISPATCHED_CONTAINERS_DELETED_KEY = 'ekdant_dispatched_containers_deleted_v1';
+const DISPATCHED_CONTAINERS_CLOUD_PATH = '__sync__/dispatched_containers_v1.json';
 
 export interface DispatchedContainerRecord {
   id: string;
@@ -79,12 +82,35 @@ function loadStoredRecords(): DispatchedContainerRecord[] {
 
 function saveStoredRecords(records: DispatchedContainerRecord[]): void {
   if (typeof window === 'undefined') return;
+  const trimmed = records.slice(0, 150);
   try {
-    window.localStorage.setItem(DISPATCHED_CONTAINERS_KEY, JSON.stringify(records.slice(0, 150)));
+    window.localStorage.setItem(DISPATCHED_CONTAINERS_KEY, JSON.stringify(trimmed));
     window.dispatchEvent(new Event('ekdant-dispatched-containers-updated'));
   } catch (err) {
     console.warn('[dispatchedContainersStore] Failed saving records:', err);
   }
+  void pushCollectionToCloud({
+    remotePath: DISPATCHED_CONTAINERS_CLOUD_PATH,
+    localItems: trimmed,
+    deletedStorageKey: DISPATCHED_CONTAINERS_DELETED_KEY,
+    maxItems: 150,
+    getTimestamp: (r) => r.updatedAt || r.dispatchedAt || ''
+  });
+}
+
+/**
+ * Pulls and merges Dispatched Container records from Supabase cloud storage across all PCs.
+ */
+export async function hydrateDispatchedContainersFromCloud(): Promise<DispatchedContainerRecord[]> {
+  const merged = await hydrateCollectionFromCloud<DispatchedContainerRecord>({
+    remotePath: DISPATCHED_CONTAINERS_CLOUD_PATH,
+    itemsStorageKey: DISPATCHED_CONTAINERS_KEY,
+    deletedStorageKey: DISPATCHED_CONTAINERS_DELETED_KEY,
+    eventName: 'ekdant-dispatched-containers-updated',
+    maxItems: 150,
+    getTimestamp: (r) => r.updatedAt || r.dispatchedAt || ''
+  });
+  return merged || loadStoredRecords();
 }
 
 /**
