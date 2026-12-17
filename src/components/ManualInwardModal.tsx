@@ -2,7 +2,7 @@
 // Document-First SmartFill + Row-by-Row Tallying (Received, Shortfall, Shortfill)
 // Strict Floor Inventory Hygiene (0 phantom stock, exact decimal weights, zero drift)
 
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { DateInput } from './DateInput.tsx';
 import { InvoiceNotesPanel } from './InvoiceNotesPanel.tsx';
 import {
@@ -940,8 +940,36 @@ export function ManualInwardModal({
   // Per-Pallet Trucking Details Floating Popover & Sync Scope Prompt
   const [openTruckingRowId, setOpenTruckingRowId] = useState<string | null>(null);
   const [syncPromptRowId, setSyncPromptRowId] = useState<string | null>(null);
+  const [flipTruckingPopoverUp, setFlipTruckingPopoverUp] = useState(false);
   const [showMissingPalletPopup, setShowMissingPalletPopup] = useState(false);
   const palletInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  useEffect(() => {
+    setOpenTruckingRowId(null);
+    setSyncPromptRowId(null);
+  }, [activeTabIndex]);
+
+  useEffect(() => {
+    if (!openTruckingRowId) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('[data-trucking-popover-area="true"]')) return;
+      setOpenTruckingRowId(null);
+      setSyncPromptRowId(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenTruckingRowId(null);
+        setSyncPromptRowId(null);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openTruckingRowId]);
 
   const handleSyncPalletTrucking = (
     sourceRow: InwardPalletRow,
@@ -3353,14 +3381,20 @@ export function ManualInwardModal({
                       ))}
 
                       {/* ROW TOP HEADER: Pallet No, Model, Billed Units, Net kg, Gross kg, Pallet Wt, Status, Delete */}
-                      <div className="grid grid-cols-12 gap-2.5 items-center relative">
+                      <div
+                        className="grid grid-cols-12 gap-2.5 items-center relative"
+                        data-trucking-popover-area={openTruckingRowId === row.id ? 'true' : undefined}
+                      >
                         <div className="col-span-12 sm:col-span-1 text-content-muted font-mono font-medium text-[11px] flex flex-col justify-center gap-1">
                           <div className="flex items-center gap-1.5">
                             <span>#{idx + 1}</span>
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={(e) => {
                                 setSyncPromptRowId(null);
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const shouldFlipUp = rect.bottom + 300 > window.innerHeight && rect.top > 280;
+                                setFlipTruckingPopoverUp(shouldFlipUp);
                                 setOpenTruckingRowId((prev) => (prev === row.id ? null : row.id));
                               }}
                               title="Trucking & Carting Details for this pallet"
@@ -3394,7 +3428,11 @@ export function ManualInwardModal({
                         </div>
 
                         {openTruckingRowId === row.id && (
-                          <div className="absolute left-0 top-full mt-1.5 z-40 w-[330px] sm:w-[440px] bg-surface border border-divider rounded-xl shadow-2xl p-3.5 space-y-3">
+                          <div
+                            className={`absolute left-0 ${
+                              flipTruckingPopoverUp ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+                            } z-40 w-[330px] sm:w-[440px] bg-surface border border-divider rounded-xl shadow-2xl p-3.5 space-y-3`}
+                          >
                             <div className="flex items-center justify-between pb-2 border-b border-divider/70">
                               <div className="flex items-center gap-2">
                                 <div className="p-1.5 rounded-lg bg-brand-primary/10 text-brand-primary">
@@ -3906,34 +3944,34 @@ export function ManualInwardModal({
                                 {/* Intake Controls (Arrival Date, Carting Date, Truck/Vehicle No., Qty & Action) */}
                                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end pt-1 bg-surface p-2.5 rounded-lg border border-divider">
                                   <div className="sm:col-span-2">
-                                    <label className="block text-[10px] text-content-secondary font-medium mb-1 truncate" title="Date of Arrival">
-                                      Date of Arrival
+                                    <label className="block text-[10px] text-content-secondary font-medium mb-1 truncate" title="Batch Arrival Date">
+                                      Batch Arrival Date
                                     </label>
                                     <DateInput
-                                      value={row.currentArrivalDate || cartingInDate || ''}
+                                      value={row.currentArrivalDate || row.cartingInDate || cartingInDate || ''}
                                       onChange={(d) => handleUpdatePalletRow(row.id, { currentArrivalDate: d })}
                                     />
                                   </div>
 
                                   <div className="sm:col-span-3">
-                                    <label className="block text-[10px] text-content-secondary font-medium mb-1 truncate" title="Carting Date">
-                                      Carting Date
+                                    <label className="block text-[10px] text-content-secondary font-medium mb-1 truncate" title="Batch Carting Date">
+                                      Batch Carting Date
                                     </label>
                                     <DateInput
-                                      value={row.currentCartingDate !== undefined ? row.currentCartingDate : (cartingInDate || '')}
+                                      value={row.currentCartingDate !== undefined ? row.currentCartingDate : (row.cartingInDate || cartingInDate || '')}
                                       onChange={(d) => handleUpdatePalletRow(row.id, { currentCartingDate: d })}
                                       placeholder="DD/MM/YYYY"
                                     />
                                   </div>
 
                                   <div className="sm:col-span-2">
-                                    <label className="block text-[10px] text-content-secondary font-medium mb-1 truncate" title="Truck / Vehicle No.">
-                                      Truck / Vehicle No.
+                                    <label className="block text-[10px] text-content-secondary font-medium mb-1 truncate" title="Batch Truck / Vehicle No.">
+                                      Batch Truck No.
                                     </label>
                                     <input
                                       type="text"
                                       data-testid={`intake-vehicle-input-${row.palletNumber}`}
-                                      value={row.currentVehicleNo !== undefined ? row.currentVehicleNo : vehicleNo}
+                                      value={row.currentVehicleNo !== undefined ? row.currentVehicleNo : (row.vehicleNo || vehicleNo)}
                                       placeholder="e.g. MH 04 5238"
                                       onChange={(e) => handleUpdatePalletRow(row.id, { currentVehicleNo: e.target.value.toUpperCase() })}
                                       className="w-full px-2.5 py-2 rounded-lg border font-mono font-medium bg-surface border-divider text-content-primary uppercase outline-none focus:border-brand-primary text-xs"
