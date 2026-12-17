@@ -224,7 +224,7 @@ export function mergeDuplicatePalletsWithinInvoice<T extends ExtractedPallet>(
 
   for (const p of pallets) {
     const pKey = normPlt(p.palletNumber);
-    if (!pKey) {
+    if (!pKey || pKey === 'NULL') {
       merged.push(p);
       continue;
     }

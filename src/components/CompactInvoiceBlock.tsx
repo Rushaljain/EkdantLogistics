@@ -30,7 +30,8 @@ import {
   formatToDDMMYYYY,
   getSuppliedShortFillsForInvoice,
   isEntryReadyForDispatch,
-  cleanPalletNumber
+  cleanPalletNumber,
+  hasMissingPalletNumbers
 } from '../utils/inventoryStore.ts';
 
 interface CompactInvoiceBlockProps {
@@ -629,36 +630,51 @@ export function CompactInvoiceBlock({
 
         {/* Col 7: Carting Status */}
         <td className="p-3 border-r border-divider/50 text-center whitespace-nowrap min-w-[135px]">
-          {cartingStatus === 'Fully Received' && (
-            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-200 border border-emerald-400 text-emerald-950 select-none shadow-2xs">
-              <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-700 mr-1.5" />
-              <span>Fully Received</span>
-            </span>
-          )}
-          {cartingStatus === 'Partially Received' && (
-            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-orange-200 border border-orange-400 text-orange-950 select-none shadow-2xs">
-              <span className="inline-block w-1.5 h-1.5 rounded-full bg-orange-700 mr-1.5" />
-              <span>Partially Received</span>
-            </span>
-          )}
-          {cartingStatus === 'Not Received' && (
-            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-red-200 border border-red-400 text-red-950 select-none shadow-2xs">
-              <span className="inline-block w-1.5 h-1.5 rounded-full bg-red-700 mr-1.5" />
-              <span>Not Received</span>
-            </span>
-          )}
-          {cartingStatus === 'Shortfall' && (
-            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-yellow-200 border border-yellow-400 text-yellow-950 select-none shadow-2xs">
-              <span className="inline-block w-1.5 h-1.5 rounded-full bg-yellow-700 mr-1.5" />
-              <span>Shortfall</span>
-            </span>
-          )}
-          {cartingStatus === 'Shortfill' && (
-            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-200 border border-blue-400 text-blue-950 select-none shadow-2xs">
-              <span className="inline-block w-1.5 h-1.5 rounded-full bg-blue-700 mr-1.5" />
-              <span>Shortfill</span>
-            </span>
-          )}
+          <div className="inline-flex flex-col items-center gap-1">
+            {cartingStatus === 'Fully Received' && (
+              <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-200 border border-emerald-400 text-emerald-950 select-none shadow-2xs">
+                <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-700 mr-1.5" />
+                <span>Fully Received</span>
+              </span>
+            )}
+            {cartingStatus === 'Partially Received' && (
+              <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-orange-200 border border-orange-400 text-orange-950 select-none shadow-2xs">
+                <span className="inline-block w-1.5 h-1.5 rounded-full bg-orange-700 mr-1.5" />
+                <span>Partially Received</span>
+              </span>
+            )}
+            {cartingStatus === 'Not Received' && (
+              <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-red-200 border border-red-400 text-red-950 select-none shadow-2xs">
+                <span className="inline-block w-1.5 h-1.5 rounded-full bg-red-700 mr-1.5" />
+                <span>Not Received</span>
+              </span>
+            )}
+            {cartingStatus === 'Shortfall' && (
+              <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-yellow-200 border border-yellow-400 text-yellow-950 select-none shadow-2xs">
+                <span className="inline-block w-1.5 h-1.5 rounded-full bg-yellow-700 mr-1.5" />
+                <span>Shortfall</span>
+              </span>
+            )}
+            {cartingStatus === 'Shortfill' && (
+              <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-200 border border-blue-400 text-blue-950 select-none shadow-2xs">
+                <span className="inline-block w-1.5 h-1.5 rounded-full bg-blue-700 mr-1.5" />
+                <span>Shortfill</span>
+              </span>
+            )}
+            {hasMissingPalletNumbers(entry) && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEditInward?.(entry);
+                }}
+                className="text-[10px] font-bold text-rose-700 hover:text-rose-900 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded underline cursor-pointer"
+                title="Pallet number is missing — click to open Edit Inward and update"
+              >
+                Missing Pallet No.
+              </button>
+            )}
+          </div>
         </td>
 
         {/* Col 8: Stock Status */}

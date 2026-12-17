@@ -432,6 +432,14 @@ export function resolveEarliestPalletTruckingSummary(pallets?: PalletStockUnit[]
   return bestSummary || firstNonEmptyTruck || empty;
 }
 
+export function hasMissingPalletNumbers(entry: CFSLedgerEntry): boolean {
+  if (!entry.pallets || entry.pallets.length === 0) return false;
+  return entry.pallets.some((p) => {
+    const val = String(p.palletNumber ?? '').trim().toUpperCase();
+    return !val || val === 'NULL';
+  });
+}
+
 export function safeDiffDays(startDateStr?: string, endDateStr?: string): number {
   if (!startDateStr || !startDateStr.trim()) return 0;
 
@@ -4759,9 +4767,11 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
       }
     }
 
+    const rawPltNum = String(p.palletNumber ?? '').trim();
+    const safePltNum = !rawPltNum || rawPltNum.toUpperCase() === 'NULL' ? 'NULL' : p.palletNumber;
     return {
-      id: `plt-${params.customInvoiceNo}-${p.palletNumber || idx + 1}-${Date.now()}-${idx}`,
-      palletNumber: p.palletNumber || idx + 1,
+      id: `plt-${params.customInvoiceNo}-${safePltNum}-${Date.now()}-${idx}`,
+      palletNumber: safePltNum,
       model: p.model || 'STANDARD',
       brand: p.brand || '',
       invoicedBatteries: invBat,

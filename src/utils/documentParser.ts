@@ -79,7 +79,7 @@ CRITICAL EXTRACTION RULES:
    - "innerPackageType": Inner package type description (e.g. "BOXES").
    - "innerPackingDescription": Detailed inner packing text if specified.
    - Extract EVERY individual pallet row into the "pallets" array (including mixed-SKU continuation rows where No. of Pallets is 000 or Gross Weight is 0 and the same palletNumber repeats) with:
-     * "palletNumber": Verbatim pallet identifier as written in the source table (never rename to generic sequences).
+     * "palletNumber": Verbatim pallet identifier as written in the source table (never rename to generic sequences; if the source table has no pallet number for a row, return "").
      * "modelCode": Model, product number, or item code.
      * "brand": Brand name associated with this pallet item if specified.
      * "invoiceNumber": Source invoice number associated with this pallet if specified.
@@ -1331,8 +1331,8 @@ function normalizeExtractedJSON(
   clean.dgDeclarationPlaceAndDate = str(raw.dgDeclarationPlaceAndDate);
 
   if (Array.isArray(raw.pallets)) {
-    const mapped = raw.pallets.map((p: any, idx: number): ExtractedPallet => ({
-      palletNumber: str(p.palletNumber) || String(idx + 1),
+    const mapped = raw.pallets.map((p: any): ExtractedPallet => ({
+      palletNumber: str(p.palletNumber) || 'NULL',
       modelCode: str(p.modelCode),
       brand: str(p.brand || p.brandName || ''),
       invoiceNumber: str(p.invoiceNumber || p.invoiceNo || p.invoice || ''),

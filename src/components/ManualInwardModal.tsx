@@ -309,9 +309,12 @@ function splitShipmentIntoTabDrafts(
   const docPallets = shipment.pallets || [];
 
   const mapExtractedPalletsToRows = (list: typeof docPallets): InwardPalletRow[] =>
-    mergeDuplicatePalletsWithinInvoice(list, shipment.invoiceNumbers?.[0]).map((p, idx) => ({
-      id: `plt_row_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
-      palletNumber: String(p.palletNumber || idx + 1),
+    mergeDuplicatePalletsWithinInvoice(list, shipment.invoiceNumbers?.[0]).map((p, idx) => {
+      const rawPlt = String(p.palletNumber ?? '').trim();
+      const safePlt = !rawPlt || rawPlt.toUpperCase() === 'NULL' ? 'NULL' : rawPlt;
+      return {
+        id: `plt_row_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
+        palletNumber: safePlt,
       model: p.modelCode || 'STANDARD',
       billedUnits: p.boxCount || '',
       grossWeightKg: p.grossWeightKg ? toExactWeight(p.grossWeightKg) : undefined,
@@ -329,7 +332,8 @@ function splitShipmentIntoTabDrafts(
       regularUnits: 0,
       palletNumberChanged: false,
       arrivedPalletNumber: ''
-    }));
+    };
+    });
 
   // Single invoice or no distinct invoice numbers found
   if (invNumbers.length <= 1) {
@@ -936,6 +940,8 @@ export function ManualInwardModal({
   // Per-Pallet Trucking Details Floating Popover & Sync Scope Prompt
   const [openTruckingRowId, setOpenTruckingRowId] = useState<string | null>(null);
   const [syncPromptRowId, setSyncPromptRowId] = useState<string | null>(null);
+  const [showMissingPalletPopup, setShowMissingPalletPopup] = useState(false);
+  const palletInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const handleSyncPalletTrucking = (
     sourceRow: InwardPalletRow,
@@ -1980,7 +1986,8 @@ export function ManualInwardModal({
 
     if (dRows.length > 0) {
       dRows.forEach((row, idx) => {
-        const pNum = row.palletNumber.trim() || String(idx + 1);
+        const rawPNum = row.palletNumber.trim();
+        const pNum = !rawPNum || rawPNum.toUpperCase() === 'NULL' ? 'NULL' : rawPNum;
         const bUnits = typeof row.billedUnits === 'number' ? row.billedUnits : 0;
         const billedGross = row.grossWeightKg && row.grossWeightKg > 0 ? row.grossWeightKg : row.baseGrossWeightKg;
         const billedNet = row.netWeightKg && row.netWeightKg > 0 ? row.netWeightKg : row.baseNetWeightKg;
@@ -2136,7 +2143,7 @@ export function ManualInwardModal({
     const floorIdxByNum = new Map<string, number>();
     for (const fp of floorPallets) {
       const k = String(fp.palletNumber || '').trim().replace(/^#/, '').toUpperCase();
-      if (!k) {
+      if (!k || k === 'NULL') {
         dedupedFloorPallets.push(fp);
         continue;
       }
@@ -2465,7 +2472,17 @@ export function ManualInwardModal({
                 {!isReadOnly && (
                   <button
                     type="button"
-                    onClick={() => fileInputRef.current?.click()}
+                    onClick={() => {
+                      const hasMissing = palletRows.some((r) => {
+                        const val = r.palletNumber.trim().toUpperCase();
+                        return !val || val === 'NULL';
+                      });
+                      if (hasMissing) {
+                        setShowMissingPalletPopup(true);
+                        return;
+                      }
+                      fileInputRef.current?.click();
+                    }}
                     className="px-3 py-1.5 rounded-lg bg-surface border border-divider hover:border-brand-primary/40 hover:bg-surface-secondary text-brand-primary font-semibold text-xs flex items-center space-x-1.5 cursor-pointer shadow-2xs transition-colors"
                     title="Upload Final Invoice to compare against Carting Invoice & unlock Dispatch"
                   >
@@ -3569,18 +3586,58 @@ export function ManualInwardModal({
 
                         {/* Pallet No */}
                         <div className="col-span-6 sm:col-span-2">
-                          <label className="block text-[10px] text-content-secondary font-medium mb-0.5">
-                            Pallet No. <span className="text-red-500">*</span>
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            value={row.palletNumber}
-                            onChange={(e) =>
-                              handleUpdatePalletRow(row.id, { palletNumber: e.target.value })
-                            }
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-surface border border-divider text-content-primary font-mono outline-none focus:border-brand-primary"
-                          />
+                          {(() => {
+                            const isMissingPalletNo =
+                              !row.palletNumber.trim() ||
+                              row.palletNumber.trim().toUpperCase() === 'NULL';
+                            return (
+                              <>
+                                <div className="flex items-center justify-between gap-1 mb-0.5">
+                                  <label className="block text-[10px] text-content-secondary font-medium">
+                                    Pallet No. <span className="text-red-500">*</span>
+                                  </label>
+                                  {isMissingPalletNo && (
+                                    <span className="px-1.5 py-0.2 rounded bg-rose-100 text-rose-700 border border-rose-300 text-[9px] font-bold uppercase tracking-tight">
+                                      Missing Pallet No.
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="relative flex items-center">
+                                  <input
+                                    ref={(el) => {
+                                      palletInputRefs.current[row.id] = el;
+                                    }}
+                                    type="text"
+                                    required
+                                    value={row.palletNumber}
+                                    onChange={(e) =>
+                                      handleUpdatePalletRow(row.id, { palletNumber: e.target.value })
+                                    }
+                                    className={`w-full px-2.5 py-1.5 rounded-lg border font-mono outline-none transition-colors ${
+                                      isMissingPalletNo
+                                        ? 'pr-8 bg-rose-50/70 border-rose-400 text-rose-600 font-bold focus:border-rose-500'
+                                        : 'bg-surface border-divider text-content-primary focus:border-brand-primary'
+                                    }`}
+                                  />
+                                  {isMissingPalletNo && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        handleUpdatePalletRow(row.id, { palletNumber: '' });
+                                        setTimeout(() => {
+                                          palletInputRefs.current[row.id]?.focus();
+                                        }, 0);
+                                      }}
+                                      title="Add pallet number manually"
+                                      className="absolute right-1.5 p-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white transition-colors cursor-pointer"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </>
+                            );
+                          })()}
                         </div>
 
                         {/* Model */}
@@ -4969,6 +5026,35 @@ export function ManualInwardModal({
                 className="px-5 py-2 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
               >
                 Close Comparison
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Missing Pallet Number Blocker Pop-up for Final Invoice Upload */}
+      {showMissingPalletPopup && (
+        <div className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
+          <div className="bg-surface border border-rose-300 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-3.5 animate-scale-in">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-rose-100 text-rose-700 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-content-primary">
+                  Missing Pallet Number
+                </h3>
+                <p className="text-xs text-content-secondary leading-relaxed">
+                  The pallet number is missing. Please update the missing pallet number before proceeding forward.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end pt-2 border-t border-divider">
+              <button
+                type="button"
+                onClick={() => setShowMissingPalletPopup(false)}
+                className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+              >
+                OK, Update Pallet No.
               </button>
             </div>
           </div>
