@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Boxes,
   FileText,
@@ -18,7 +18,10 @@ import {
   Save,
   X,
   PanelRightClose,
-  PanelRightOpen
+  PanelRightOpen,
+  ZoomIn,
+  ZoomOut,
+  FolderOpen
 } from 'lucide-react';
 import type {
   ExtractedShipmentJSON,
@@ -29,6 +32,14 @@ import type {
 import { DgDocumentCanvas } from './DgDocumentCanvas.tsx';
 import { BlDocumentCanvas } from './BlDocumentCanvas.tsx';
 import { ContainerBayWorkspace } from './ContainerBayWorkspace.tsx';
+import { SavedContainerPlansModal } from './SavedContainerPlansModal.tsx';
+import {
+  getSavedContainerPlans,
+  deleteSavedContainerPlan,
+  hydrateSavedContainerPlansFromCloud,
+  SAVED_PLANS_UPDATED_EVENT,
+  type SavedContainerPlan
+} from '../utils/containerPlanHelpers.ts';
 import { AccountMenuButton } from './AccountMenuButton.tsx';
 import { BrandLogo } from './BrandLogo.tsx';
 import {
@@ -219,6 +230,33 @@ export function WorkspacePage({
   // Sprint 6: Invoice Selection Modal, Closed-Loop Dispatch & Download Choice
   const [showInvoiceSelectorModal, setShowInvoiceSelectorModal] = useState(false);
   const [showDownloadChoiceModal, setShowDownloadChoiceModal] = useState(false);
+  const [isWorkspaceSaved, setIsWorkspaceSaved] = useState(false);
+  const [docZoom, setDocZoom] = useState<number>(100);
+  const [savedPlans, setSavedPlans] = useState<SavedContainerPlan[]>(() => getSavedContainerPlans());
+  const [showSavedPlansModal, setShowSavedPlansModal] = useState(false);
+
+  useEffect(() => {
+    setIsWorkspaceSaved(false);
+  }, [shipmentJson, dgCustomOverrides, blCustomOverrides, selectedDgFormatId, selectedBlFormatId]);
+
+  useEffect(() => {
+    const refreshPlans = () => setSavedPlans(getSavedContainerPlans());
+    window.addEventListener(SAVED_PLANS_UPDATED_EVENT, refreshPlans);
+    return () => window.removeEventListener(SAVED_PLANS_UPDATED_EVENT, refreshPlans);
+  }, []);
+
+  const handleLoadSavedPlanFromHeader = (plan: SavedContainerPlan) => {
+    onUpdateShipment(plan.shipmentJson);
+    onRestoreDgBlState?.({
+      dgCustomOverrides: plan.dgCustomOverrides || {},
+      blCustomOverrides: plan.blCustomOverrides || {},
+      selectedDgFormatId: plan.selectedDgFormatId,
+      selectedBlFormatId: plan.selectedBlFormatId
+    });
+    setShowSavedPlansModal(false);
+    setIsWorkspaceSaved(true);
+    showWorkspaceToast(`Loaded "${plan.title}"`, 'success');
+  };
   const [showDispatchConfirmModal, setShowDispatchConfirmModal] = useState(false);
   const [partialDispatchPrompt, setPartialDispatchPrompt] = useState<{
     readyContainers: NonNullable<ExtractedShipmentJSON['containers']>;
@@ -772,7 +810,24 @@ export function WorkspacePage({
 
         {/* Right: Header Utilities */}
         <div className="flex items-center space-x-2 shrink-0">
-          {/* Save Work Button (Saves BL, per-container DGs, layouts, and truth JSON for files repository) */}
+          {/* Saved Plans Pill (accessible in DG & BL views as well as Container Plan) */}
+          {activeTab !== 'container_bay' && (
+            <button
+              type="button"
+              onClick={() => {
+                setSavedPlans(getSavedContainerPlans());
+                setShowSavedPlansModal(true);
+                void hydrateSavedContainerPlansFromCloud();
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-divider bg-surface hover:bg-surface-secondary text-xs font-semibold text-content-primary inline-flex items-center space-x-1.5 cursor-pointer shadow-2xs transition-colors"
+              title="View, resume or switch saved dispatch plans"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-brand-primary" />
+              <span>Saved Plans ({savedPlans.length})</span>
+            </button>
+          )}
+
+          {/* Save Work Button (Saves Container Plan + DG + BL into Saved Plans) */}
           {onSaveWork && (
             <button
               type="button"
@@ -781,13 +836,18 @@ export function WorkspacePage({
                   containerSyncRef.current?.();
                 }
                 onSaveWork();
+                setIsWorkspaceSaved(true);
               }}
               data-testid="workspace-save-btn"
-              className="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-secondary text-content-primary text-xs font-semibold border border-divider transition-all flex items-center space-x-1.5 cursor-pointer shadow-xs hover:border-brand-primary/50"
-              title="Save per-container DGs & BL to Docs Vault and store draft in Files repository"
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center space-x-1.5 cursor-pointer ${
+                isWorkspaceSaved
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                  : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+              }`}
+              title="Save entire Dispatch Tool plan (Container Plan + DG + BL) to Saved Plans"
             >
-              <Save className="w-3.5 h-3.5 text-brand-primary" />
-              <span>Save</span>
+              {isWorkspaceSaved ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
+              <span>{isWorkspaceSaved ? 'Saved' : 'Save'}</span>
             </button>
           )}
 
@@ -1064,25 +1124,59 @@ export function WorkspacePage({
             VIEW 2: DG Manifest (IMO Boxes 1–22) Centered Interactive A4 Canvas
             --------------------------------------------------------------------- */}
         {activeTab === 'dg_manifest' && (
-          <div className="flex-1 overflow-y-auto p-4 sm:p-8 flex justify-center bg-slate-200/60">
-            <DgDocumentCanvas
-              shipmentJson={activeFilteredDgShipment}
-              onUpdateShipment={handleScopedDgUpdateShipment}
-              templateId={selectedDgFormatId}
-              onFieldChange={(fieldId, val) => {
-                const field = mappedDgFields.find((f) => f.fieldId === fieldId) || {
-                  fieldId,
-                  labelInTemplate: fieldId,
-                  sectionName: 'IMO Boxes',
-                  fieldType: 'text' as const,
-                  mappedShipmentKey: '',
-                  value: val,
-                  status: 'POPULATED' as const
-                };
-                onFieldChange(field, 'DG', val);
-              }}
-              customOverrides={dgCustomOverrides || {}}
-            />
+          <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-slate-200/60 relative">
+            {/* Top-Left Zoom In / Zoom Out Pill */}
+            <div className="sticky top-0 left-0 z-20 inline-flex items-center gap-1 bg-white/95 backdrop-blur-xs border border-slate-300 rounded-full px-2 py-1 shadow-sm mb-3">
+              <button
+                type="button"
+                onClick={() => setDocZoom((z) => Math.max(60, z - 10))}
+                disabled={docZoom <= 60}
+                className="p-1 rounded-full hover:bg-slate-100 text-slate-700 disabled:opacity-40 cursor-pointer"
+                title="Zoom Out"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDocZoom(100)}
+                className="px-1.5 text-[11px] font-semibold text-slate-800 hover:text-brand-primary cursor-pointer tabular-nums"
+                title="Reset Zoom to 100%"
+              >
+                {docZoom}%
+              </button>
+              <button
+                type="button"
+                onClick={() => setDocZoom((z) => Math.min(130, z + 10))}
+                disabled={docZoom >= 130}
+                className="p-1 rounded-full hover:bg-slate-100 text-slate-700 disabled:opacity-40 cursor-pointer"
+                title="Zoom In"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div
+              className="flex justify-center transition-transform duration-150"
+              style={{ transform: `scale(${docZoom / 100})`, transformOrigin: 'top center' }}
+            >
+              <DgDocumentCanvas
+                shipmentJson={activeFilteredDgShipment}
+                onUpdateShipment={handleScopedDgUpdateShipment}
+                templateId={selectedDgFormatId}
+                onFieldChange={(fieldId, val) => {
+                  const field = mappedDgFields.find((f) => f.fieldId === fieldId) || {
+                    fieldId,
+                    labelInTemplate: fieldId,
+                    sectionName: 'IMO Boxes',
+                    fieldType: 'text' as const,
+                    mappedShipmentKey: '',
+                    value: val,
+                    status: 'POPULATED' as const
+                  };
+                  onFieldChange(field, 'DG', val);
+                }}
+                customOverrides={dgCustomOverrides || {}}
+              />
+            </div>
           </div>
         )}
 
@@ -1090,9 +1184,42 @@ export function WorkspacePage({
             VIEW 3: Bill of Lading (BOL) Full-Width Interactive A4 Canvas
             --------------------------------------------------------------------- */}
         {activeTab === 'bl_manifest' && (
-          <div className="flex-1 overflow-y-auto p-4 sm:p-8 flex justify-center bg-slate-200/60">
-            <BlDocumentCanvas
-              shipmentJson={shipmentJson}
+          <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-slate-200/60 relative">
+            {/* Top-Left Zoom In / Zoom Out Pill */}
+            <div className="sticky top-0 left-0 z-20 inline-flex items-center gap-1 bg-white/95 backdrop-blur-xs border border-slate-300 rounded-full px-2 py-1 shadow-sm mb-3">
+              <button
+                type="button"
+                onClick={() => setDocZoom((z) => Math.max(60, z - 10))}
+                disabled={docZoom <= 60}
+                className="p-1 rounded-full hover:bg-slate-100 text-slate-700 disabled:opacity-40 cursor-pointer"
+                title="Zoom Out"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDocZoom(100)}
+                className="px-1.5 text-[11px] font-semibold text-slate-800 hover:text-brand-primary cursor-pointer tabular-nums"
+                title="Reset Zoom to 100%"
+              >
+                {docZoom}%
+              </button>
+              <button
+                type="button"
+                onClick={() => setDocZoom((z) => Math.min(130, z + 10))}
+                disabled={docZoom >= 130}
+                className="p-1 rounded-full hover:bg-slate-100 text-slate-700 disabled:opacity-40 cursor-pointer"
+                title="Zoom In"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div
+              className="flex justify-center transition-transform duration-150"
+              style={{ transform: `scale(${docZoom / 100})`, transformOrigin: 'top center' }}
+            >
+              <BlDocumentCanvas
+                shipmentJson={shipmentJson}
               onUpdateShipment={onUpdateShipment}
               onFieldChange={(fieldId, val) => {
                 const targetFieldId = fieldId === 'free_time_clause' ? 'bl_free_time' : fieldId;
@@ -1109,6 +1236,7 @@ export function WorkspacePage({
               }}
               customOverrides={blCustomOverrides || {}}
             />
+            </div>
           </div>
         )}
 
@@ -1969,6 +2097,16 @@ export function WorkspacePage({
           </div>
         );
       })()}
+      <SavedContainerPlansModal
+        isOpen={showSavedPlansModal}
+        onClose={() => setShowSavedPlansModal(false)}
+        plans={savedPlans}
+        activePlanId=""
+        onSelectPlan={handleLoadSavedPlanFromHeader}
+        onDeletePlan={(planId) => {
+          setSavedPlans(deleteSavedContainerPlan(planId));
+        }}
+      />
     </div>
   );
 }

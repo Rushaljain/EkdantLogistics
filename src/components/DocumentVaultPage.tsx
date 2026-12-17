@@ -550,8 +550,9 @@ export function DocumentVaultPage({
         {/* Expanded 10-Document Vault Grid */}
         {isExpanded && (
           <div className="px-4 py-3.5 bg-surface-secondary/30 border-t border-divider grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            {resolvedSlots.map(({ definition, document: docRec, sharedViaContainer }) => {
+            {resolvedSlots.map(({ definition, document: docRec, documents: slotDocs, sharedViaContainer }) => {
               const isBusy = busySlotKey === `${entry.id}_${definition.slot}`;
+              const hasMultipleDocs = slotDocs.length > 1;
               const linkedInvoiceSourceSlot = docRec && definition.slot === 'PACKING_LIST'
                 ? resolvedSlots.find(
                     (other) =>
@@ -575,6 +576,11 @@ export function DocumentVaultPage({
                     <div className="flex items-start justify-between gap-2">
                       <span className="text-xs font-bold text-content-primary leading-tight">
                         {definition.label}
+                        {hasMultipleDocs && (
+                          <span className="ml-1.5 inline-flex items-center px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-800 font-mono text-[9px] font-bold">
+                            {slotDocs.length} files
+                          </span>
+                        )}
                       </span>
                       <span
                         className={`text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded uppercase shrink-0 border ${
@@ -587,7 +593,69 @@ export function DocumentVaultPage({
                       </span>
                     </div>
 
-                    {docRec ? (
+                    {hasMultipleDocs ? (
+                      <div className="mt-2 space-y-1.5">
+                        {slotDocs.map((itemDoc) => (
+                          <div
+                            key={itemDoc.id}
+                            className="p-1.5 rounded-lg bg-surface-secondary/60 border border-divider/80 space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-1 text-[10px]">
+                              <span className="font-mono font-bold text-indigo-700 truncate">
+                                {itemDoc.containerNo || 'Container'}
+                              </span>
+                              <span className="font-mono text-[9px] text-content-muted">
+                                {formatBytesCompact(itemDoc.compressedSize)}
+                              </span>
+                            </div>
+                            <div className="flex items-center space-x-1 text-[10px] font-medium text-emerald-800">
+                              <FileCheck2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                              <span className="truncate" title={itemDoc.fileName}>
+                                {itemDoc.fileName}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1 pt-0.5">
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenPreview(itemDoc, false)}
+                                  className="px-1.5 py-0.5 rounded bg-brand-primary/10 hover:bg-brand-primary/20 text-brand-primary text-[10px] font-semibold flex items-center space-x-0.5 cursor-pointer"
+                                  title={`View ${itemDoc.fileName}`}
+                                >
+                                  <Eye className="w-2.5 h-2.5" />
+                                  <span>View</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenPreview(itemDoc, true)}
+                                  className="p-1 rounded bg-surface hover:bg-slate-200 text-content-primary cursor-pointer"
+                                  title={`Print ${itemDoc.fileName}`}
+                                >
+                                  <Printer className="w-2.5 h-2.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void downloadVaultDocument(itemDoc.id)}
+                                  className="p-1 rounded bg-surface hover:bg-slate-200 text-content-primary cursor-pointer"
+                                  title={`Download ${itemDoc.fileName}`}
+                                >
+                                  <Download className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
+                              <button
+                                type="button"
+                                data-testid="vault-delete-doc-btn"
+                                onClick={() => void handleDeleteDoc(itemDoc)}
+                                className="p-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer"
+                                title="Remove from Vault"
+                              >
+                                <Trash2 className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : docRec ? (
                       <div className="mt-2 space-y-1">
                         <div className="flex items-center space-x-1.5 text-[11px] font-medium text-emerald-800">
                           <FileCheck2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -638,7 +706,35 @@ export function DocumentVaultPage({
                   </div>
 
                   {/* Slot Actions */}
-                  {docRec ? (
+                  {hasMultipleDocs ? (
+                    <div className="pt-2 border-t border-divider/60 flex flex-wrap items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          for (let i = 0; i < slotDocs.length; i++) {
+                            await downloadVaultDocument(slotDocs[i].id);
+                            if (i < slotDocs.length - 1) {
+                              await new Promise((r) => setTimeout(r, 300));
+                            }
+                          }
+                        }}
+                        className="px-2 py-1 rounded-md bg-brand-primary/10 hover:bg-brand-primary/20 text-brand-primary text-[11px] font-semibold flex items-center space-x-1 cursor-pointer transition-colors"
+                        title={`Download all ${slotDocs.length} files`}
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>Download All ({slotDocs.length})</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleOpenUploadPicker(entry, definition.slot)}
+                        className="p-1.5 rounded-md text-content-secondary hover:text-brand-primary hover:bg-surface-secondary cursor-pointer transition-colors"
+                        title="Upload / replace document"
+                      >
+                        <Upload className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ) : docRec ? (
                     <div className="pt-2 border-t border-divider/60 flex flex-wrap items-center justify-between gap-1.5">
                       <div className="flex items-center gap-1">
                         <button

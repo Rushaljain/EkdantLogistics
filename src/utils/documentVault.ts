@@ -926,6 +926,7 @@ export function subscribeVaultRealtime(): () => void {
 export interface ResolvedInvoiceVaultSlot {
   definition: VaultSlotDefinition;
   document: VaultDocumentRecord | null;
+  documents: VaultDocumentRecord[];
   sharedViaContainer: boolean;
 }
 
@@ -957,8 +958,9 @@ export function resolveVaultSlotsForInvoice(
       return byInvoice || byContainer;
     });
 
-    // Latest uploaded/generated match wins
-    const best = matches.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] || null;
+    // Latest uploaded/generated match wins as primary, while preserving all container files
+    const sortedMatches = [...matches].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const best = sortedMatches[0] || null;
     const sharedViaContainer = Boolean(
       best &&
         definition.scope === 'CONTAINER' &&
@@ -969,6 +971,7 @@ export function resolveVaultSlotsForInvoice(
     return {
       definition,
       document: best,
+      documents: sortedMatches,
       sharedViaContainer
     };
   });

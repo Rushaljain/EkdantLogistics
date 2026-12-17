@@ -35,7 +35,6 @@ import {
 import { detectRecommendedDgTemplate } from './utils/dgTemplates.ts';
 import {
   buildMappedManifest,
-  buildContainerScopedShipment,
   buildSafeContainerOverrides,
   updateShipmentFromManifestField,
   getManifestStats
@@ -44,8 +43,7 @@ import {
   downloadManifestHtml,
   printManifestToPdf,
   downloadManifestDocx,
-  downloadCompleteShipmentPackage,
-  generateManifestHtml
+  downloadCompleteShipmentPackage
 } from './utils/documentExporter.ts';
 
 // UI Components
@@ -57,16 +55,19 @@ import { WarehouseInventoryHub } from './components/WarehouseInventoryHub.tsx';
 import { DocumentVaultPage } from './components/DocumentVaultPage.tsx';
 import { ActivityLogsPage } from './components/ActivityLogsPage.tsx';
 import {
-  markLedgerDocumentCreated,
   syncStage2FieldsToLedger,
   subscribeInventoryRealtime
 } from './utils/inventoryStore.ts';
 import {
-  archiveGeneratedManifestToVault,
   subscribeVaultRealtime
 } from './utils/documentVault.ts';
 import { logAppActivity, subscribeActivityLogsRealtime } from './utils/activityLogger.ts';
-import { hydrateSavedContainerPlansFromCloud } from './utils/containerPlanHelpers.ts';
+import {
+  hydrateSavedContainerPlansFromCloud,
+  getSavedContainerPlans,
+  upsertSavedContainerPlan,
+  type SavedContainerPlan
+} from './utils/containerPlanHelpers.ts';
 import { hydrateDispatchedContainersFromCloud } from './utils/dispatchedContainersStore.ts';
 import { sanitizeGeminiKey } from './utils/documentParser.ts';
 import {
@@ -550,53 +551,68 @@ export function App(): React.JSX.Element {
       dgCustomOverrides,
       blCustomOverrides
     );
-    try {
-      const containers = shipmentJson.containers || [];
-      if (containers.length > 1) {
-        containers.forEach((c) => {
-          const scoped = buildContainerScopedShipment(shipmentJson, c.id);
-          const scopedFields = buildMappedManifest(
-            scoped,
-            activeDgFormat,
-            buildSafeContainerOverrides(dgCustomOverrides || {}, true)
-          );
-          archiveGeneratedManifestToVault(
-            'DG',
-            scoped,
-            generateManifestHtml(scoped, activeDgFormat, scopedFields),
-            true
-          );
-        });
-      } else {
-        archiveGeneratedManifestToVault(
-          'DG',
-          shipmentJson,
-          generateManifestHtml(shipmentJson, activeDgFormat, mappedDgFields)
-        );
-      }
-      archiveGeneratedManifestToVault(
-        'BL',
-        shipmentJson,
-        generateManifestHtml(shipmentJson, activeBlFormat, mappedBlFields)
-      );
-      if (shipmentJson.sourceLedgerIds && shipmentJson.sourceLedgerIds.length > 0) {
-        markLedgerDocumentCreated(shipmentJson.sourceLedgerIds, 'DG');
-        markLedgerDocumentCreated(shipmentJson.sourceLedgerIds, 'BL');
-      }
-    } catch (err) {
-      console.warn('[App] Failed archiving DG/BL to Vault on Save:', err);
-    }
+
+    const containers = shipmentJson.containers || [];
+    const pallets = shipmentJson.pallets || [];
+    const palletAllocationMap: Record<string, string> = {};
+    containers.forEach((c) => {
+      (c.palletIndices || []).forEach((pIdx) => {
+        const plt = pallets[pIdx];
+        if (plt?.palletNumber) {
+          palletAllocationMap[plt.palletNumber] = c.id;
+        }
+      });
+    });
+
+    const reservedLedgerPalletIds = Array.from(
+      new Set(
+        pallets
+          .filter((p) => p.palletNumber && palletAllocationMap[p.palletNumber])
+          .map((p) => p.id)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+
+    const existingPlans = getSavedContainerPlans();
+    const invKey = (shipmentJson.invoiceNumbers || []).join(', ');
+    const matchedPlan = existingPlans.find(
+      (p) =>
+        (invKey && (p.shipmentJson?.invoiceNumbers || []).join(', ') === invKey) ||
+        p.title === record.title
+    );
+
+    const planToSave: SavedContainerPlan = {
+      id: matchedPlan?.id || `plan_${Date.now()}`,
+      title: record.title || invKey || 'Shipment Plan',
+      customer: shipmentJson.consigneeName || shipmentJson.shipperName || 'Shipment Plan',
+      updatedAt: new Date().toISOString(),
+      activeContainerId: containers[0]?.id || '',
+      shipmentJson: JSON.parse(JSON.stringify(shipmentJson)),
+      palletAllocationMap,
+      containerCount: containers.length,
+      readyContainerCount: containers.filter(
+        (c) => (c.containerNumber || '').trim() && (c.sealNumber || '').trim()
+      ).length,
+      totalAllocatedPallets: Object.keys(palletAllocationMap).length,
+      reservedLedgerPalletIds,
+      dgCustomOverrides: { ...(dgCustomOverrides || {}) },
+      blCustomOverrides: { ...(blCustomOverrides || {}) },
+      selectedDgFormatId: activeDgFormat.formatId,
+      selectedBlFormatId: activeBlFormat.formatId
+    };
+    upsertSavedContainerPlan(planToSave);
+
     setSavedWorkSessions(getSavedWorkSessions());
     logAppActivity({
       category: 'DISPATCH',
-      action: 'Saved Work Session',
-      summary: `Saved "${record.title}" & archived DG/BL to Docs Vault`,
+      action: 'Saved Dispatch Plan',
+      summary: `Saved "${record.title}" (Container Plan + DG + BL) to Saved Plans`,
       invoiceNo: shipmentJson.invoiceNumbers?.join(', '),
       containerNo: shipmentJson.containerNumber,
       customer: shipmentJson.consigneeName,
       details: { pallets: shipmentJson.pallets?.length || 0, boxes: shipmentJson.totalBoxes || 0 }
     });
-    setSaveToastMessage(`Saved "${record.title}" + DG/BL to Docs Vault!`);
+    setSaveToastMessage(`Saved "${record.title}" to Saved Plans!`);
     setTimeout(() => {
       setSaveToastMessage(null);
     }, 3000);
