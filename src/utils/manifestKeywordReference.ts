@@ -788,7 +788,7 @@ export function normalizeShipmentState(raw: ExtractedShipmentJSON): ExtractedShi
     clean.unNumber = clean.unNumber.replace(/^(?:UN\s*(?:NO\.?)?\s*[:.-]?\s*)+/i, '').trim();
     const unDigits = clean.unNumber.replace(/\D/g, '');
     if (unDigits === '2794' || unDigits === '2627') {
-      clean.unNumber = '2627';
+      clean.unNumber = '2794';
     } else if (unDigits.length === 4) {
       clean.unNumber = unDigits;
     }

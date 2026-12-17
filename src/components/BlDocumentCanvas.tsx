@@ -51,7 +51,7 @@ const buildStandardBlCargoDescription = (s: ExtractedShipmentJSON): string => {
       .join('\n');
     sections.push(sbFormatted);
   }
-  const un = (s.unNumber && s.unNumber !== '2794') ? s.unNumber : '2627';
+  const un = (s.unNumber && s.unNumber.trim()) ? s.unNumber.trim() : '2794';
   const imo = s.imoClass ? s.imoClass : '8';
   const pg = s.packingGroup ? s.packingGroup : 'III';
   sections.push(`UN NO. ${un}\nIMCO CLASS: ${imo}\nPG: ${pg}`);

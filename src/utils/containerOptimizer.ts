@@ -155,7 +155,7 @@ export function clusterLineItemsIntoPallets(
         modelOrDescription: defaultDescription,
         isDangerousGoods: Boolean(dgItem || isBattery),
         imoClass: dgItem?.imoClass || (isBattery ? 'Class 8 (Corrosive)' : undefined),
-        unNumber: dgItem?.unNumber || (isBattery ? 'UN 2627' : undefined),
+        unNumber: dgItem?.unNumber || (isBattery ? 'UN 2794' : undefined),
         packingGroup: dgItem?.packingGroup || (isBattery ? 'III' : undefined),
         lineItemIds: lineItems.map(it => it.id)
       });
