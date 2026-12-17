@@ -328,6 +328,110 @@ export function getMonthFromDate(dateInput?: string | Date | null): string {
  * Safe day difference calculation avoiding negative serial-date bugs
  * Accurately parses DD.MM.YYYY, YYYY-MM-DD, or ISO date strings
  */
+export interface PalletTruckingSummary {
+  cartingInDate: string;
+  truckReportingDate: string;
+  vehicleNo: string;
+  cartingSlipNo: string;
+  remarks: string;
+}
+
+function parseSortableDateTs(dateStr?: string): number | null {
+  const s = String(dateStr || '').trim();
+  if (!s || /^[-—]+$/.test(s) || /^(n\/a|null|undefined|false)$/i.test(s)) return null;
+  const parts = s.split(/[./-]/);
+  if (parts.length === 3) {
+    if (parts[0].length === 4) {
+      const yr = parseInt(parts[0], 10);
+      const mo = parseInt(parts[1], 10);
+      const dy = parseInt(parts[2], 10);
+      if (yr >= 2000 && yr <= 2100 && mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
+        const d = new Date(yr, mo - 1, dy);
+        if (!isNaN(d.getTime())) return d.getTime();
+      }
+    } else if (parts[2].length === 4 || parts[2].length === 2) {
+      const dy = parseInt(parts[0], 10);
+      const mo = parseInt(parts[1], 10);
+      const yr = parts[2].length === 2 ? 2000 + parseInt(parts[2], 10) : parseInt(parts[2], 10);
+      if (yr >= 2000 && yr <= 2100 && mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
+        const d = new Date(yr, mo - 1, dy);
+        if (!isNaN(d.getTime())) return d.getTime();
+      }
+    }
+  }
+  const iso = new Date(s);
+  return isNaN(iso.getTime()) ? null : iso.getTime();
+}
+
+/**
+ * Resolves the earliest carting start date and corresponding first-truck details
+ * across a shipment's pallets (preserving row order on date ties).
+ */
+export function resolveEarliestPalletTruckingSummary(pallets?: PalletStockUnit[]): PalletTruckingSummary {
+  const empty: PalletTruckingSummary = {
+    cartingInDate: '',
+    truckReportingDate: '',
+    vehicleNo: '',
+    cartingSlipNo: '',
+    remarks: ''
+  };
+  if (!pallets || pallets.length === 0) return empty;
+
+  let bestTs: number | null = null;
+  let bestSummary: PalletTruckingSummary | null = null;
+  let firstNonEmptyTruck: PalletTruckingSummary | null = null;
+
+  for (const p of pallets) {
+    const pCartDate = String(p.cartingInDate || '').trim();
+    const pTruckDate = String(p.truckReportingDate || '').trim();
+    const pVeh = String(p.vehicleNo || '').trim().toUpperCase();
+    const pSlip = String(p.cartingSlipNo || '').trim();
+    const pRem = String(p.remarks || '').trim();
+
+    if (!firstNonEmptyTruck && (pCartDate || pTruckDate || pVeh || pSlip || pRem)) {
+      firstNonEmptyTruck = {
+        cartingInDate: pCartDate,
+        truckReportingDate: pTruckDate,
+        vehicleNo: pVeh,
+        cartingSlipNo: pSlip,
+        remarks: pRem
+      };
+    }
+
+    // Check direct cartingInDate, or earliest partialReceipt arrivalDate
+    let candidateDate = pCartDate;
+    let candidateTs = parseSortableDateTs(candidateDate);
+    let candidateVeh = pVeh;
+
+    if (p.partialReceipts && p.partialReceipts.length > 0) {
+      for (const pr of p.partialReceipts) {
+        const prDate = String(pr.cartingDate || pr.arrivalDate || '').trim();
+        const prTs = parseSortableDateTs(prDate);
+        if (prTs !== null && (candidateTs === null || prTs < candidateTs)) {
+          candidateTs = prTs;
+          candidateDate = prDate;
+          if (!candidateVeh && pr.vehicleNo) {
+            candidateVeh = pr.vehicleNo.trim().toUpperCase();
+          }
+        }
+      }
+    }
+
+    if (candidateTs !== null && (bestTs === null || candidateTs < bestTs)) {
+      bestTs = candidateTs;
+      bestSummary = {
+        cartingInDate: candidateDate,
+        truckReportingDate: pTruckDate,
+        vehicleNo: candidateVeh || pVeh,
+        cartingSlipNo: pSlip,
+        remarks: pRem
+      };
+    }
+  }
+
+  return bestSummary || firstNonEmptyTruck || empty;
+}
+
 export function safeDiffDays(startDateStr?: string, endDateStr?: string): number {
   if (!startDateStr || !startDateStr.trim()) return 0;
 
@@ -552,8 +656,11 @@ export function recomputeCFSDerivedFields(entry: CFSLedgerEntry): CFSLedgerEntry
     if (!s || s === '-' || s === '—' || /^(n\/a|null|undefined|false)$/i.test(s)) return '';
     return s;
   };
+  const earliestPalletTrucking = resolveEarliestPalletTruckingSummary(entry.pallets);
   const ageingStartDate =
+    pickCleanDate(earliestPalletTrucking.cartingInDate) ||
     pickCleanDate(entry.cartingInDate) ||
+    pickCleanDate(earliestPalletTrucking.truckReportingDate) ||
     pickCleanDate(entry.truckReportingDate) ||
     pickCleanDate(entry.lastPltRecdDate) ||
     (entry.createdAt ? formatToDDMMYYYY(new Date(entry.createdAt)) : '');
@@ -2913,8 +3020,11 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
     rows.forEach((e, idx) => {
       const r = idx + 3; // 1-based Excel row number
       const invoiceDate = e.invoiceDate || (e.createdAt ? formatToDDMMYYYY(new Date(e.createdAt)) : '');
-      const truckDate = e.truckReportingDate || e.lastPltRecdDate || e.cartingInDate || '';
-      const slipNo = e.cartingSlipNo || e.gateInStatus || '';
+      const firstTruck = resolveEarliestPalletTruckingSummary(e.pallets);
+      const effectiveCartingDate = firstTruck.cartingInDate || e.cartingInDate || '';
+      const truckDate = firstTruck.truckReportingDate || e.truckReportingDate || e.lastPltRecdDate || effectiveCartingDate || '';
+      const effectiveVehicleNo = firstTruck.vehicleNo || e.vehicleNo || '';
+      const slipNo = firstTruck.cartingSlipNo || e.cartingSlipNo || e.gateInStatus || '';
       const sbSummary = [e.shippingBillNo, e.shippingBillDate].filter(Boolean).join(' / ');
       const combinedRemarks = [e.remarks, e.unloadingRemarks].filter(Boolean).join(' | ');
 
@@ -2927,8 +3037,8 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
         e.invoicedPallets || 0,                        // 6: Invoiced Pallets
         e.invoicedBatteries || 0,                      // 7: Invoiced Batteries
         truckDate,                                     // 8: Truck Reporting Date
-        e.cartingInDate || '',                         // 9: Carting In Date
-        e.vehicleNo || '',                             // 10: Vehicle / Truck No.
+        effectiveCartingDate,                          // 9: Carting In Date
+        effectiveVehicleNo,                            // 10: Vehicle / Truck No.
         slipNo,                                        // 11: Carting Slip / Gate Pass No.
         e.actualReceivedPallets || 0,                  // 12: Actual Received Pallets
         e.actualReceivedBatteries || 0,                // 13: Actual Received Batteries
@@ -4402,6 +4512,7 @@ export interface RecordManualInwardParams {
   cartingInDate?: string;
   vehicleNo?: string;
   truckReportingDate?: string;
+  cartingSlipNo?: string;
   pallets?: {
     palletNumber: number | string;
     model: string;
@@ -4415,6 +4526,11 @@ export interface RecordManualInwardParams {
     receiptStatus?: PalletRowReceiptStatus;
     partialReceipts?: PartialReceiptLog[];
     pendingUnits?: number;
+    truckReportingDate?: string;
+    cartingInDate?: string;
+    vehicleNo?: string;
+    cartingSlipNo?: string;
+    remarks?: string;
   }[];
   shortfallInputs?: ManualInwardShortfallInput[];
   shortFillInputs?: ManualInwardShortFillInput[];
@@ -4664,7 +4780,12 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
       invoicedGrossWeightKg: (p.invoicedGrossWeightKg || 0) > 0 ? p.invoicedGrossWeightKg : undefined,
       invoicedNetWeightKg: (p.invoicedNetWeightKg || 0) > 0 ? p.invoicedNetWeightKg : undefined,
       status: floorStatus,
-      invoiceNumber: params.customInvoiceNo
+      invoiceNumber: params.customInvoiceNo,
+      truckReportingDate: p.truckReportingDate || undefined,
+      cartingInDate: p.cartingInDate || undefined,
+      vehicleNo: p.vehicleNo ? p.vehicleNo.trim().toUpperCase() : undefined,
+      cartingSlipNo: p.cartingSlipNo || undefined,
+      remarks: p.remarks || undefined
     };
   });
 
@@ -4943,17 +5064,32 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
     blCreated: existingEntry ? existingEntry.blCreated : false,
     finalInvoiceUploaded: params.finalInvoiceUploaded ?? existingEntry?.finalInvoiceUploaded ?? false,
     finalInvoice: params.finalInvoice ?? existingEntry?.finalInvoice,
-    cartingInDate: (params.cartingInDate && params.cartingInDate !== '-' && params.cartingInDate !== '—')
-      ? params.cartingInDate
-      : ((existingEntry?.cartingInDate && existingEntry?.cartingInDate !== '-' && existingEntry?.cartingInDate !== '—')
-        ? existingEntry.cartingInDate
-        : today),
-    vehicleNo: params.vehicleNo || (existingEntry?.vehicleNo) || '',
-    truckReportingDate: (params.truckReportingDate && params.truckReportingDate !== '-' && params.truckReportingDate !== '—')
-      ? params.truckReportingDate
-      : ((existingEntry?.truckReportingDate && existingEntry?.truckReportingDate !== '-' && existingEntry?.truckReportingDate !== '—')
-        ? existingEntry.truckReportingDate
-        : today),
+    ...(() => {
+      const earliestTruck = resolveEarliestPalletTruckingSummary(finalPalletUnits);
+      const validStr = (v?: string) => (v && v !== '-' && v !== '—' ? v.trim() : '');
+      return {
+        cartingInDate:
+          validStr(earliestTruck.cartingInDate) ||
+          validStr(params.cartingInDate) ||
+          validStr(existingEntry?.cartingInDate) ||
+          today,
+        vehicleNo:
+          validStr(earliestTruck.vehicleNo) ||
+          validStr(params.vehicleNo) ||
+          validStr(existingEntry?.vehicleNo) ||
+          '',
+        truckReportingDate:
+          validStr(earliestTruck.truckReportingDate) ||
+          validStr(params.truckReportingDate) ||
+          validStr(existingEntry?.truckReportingDate) ||
+          today,
+        cartingSlipNo:
+          validStr(earliestTruck.cartingSlipNo) ||
+          validStr(params.cartingSlipNo) ||
+          validStr(existingEntry?.cartingSlipNo) ||
+          ''
+      };
+    })(),
     lastPltRecdDate: actualRecPallets === computedInvoicedPallets ? today : (existingEntry?.lastPltRecdDate || ''),
     actualStuffedPallets: stuffedPallets,
     actualStuffedBatteries: stuffedBatteries,

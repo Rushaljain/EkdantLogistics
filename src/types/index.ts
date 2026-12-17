@@ -727,6 +727,12 @@ export interface PalletStockUnit {
   receiptStatus?: PalletRowReceiptStatus;
   partialReceipts?: PartialReceiptLog[];
   pendingUnits?: number;
+  // Per-Pallet Trucking & Gate-In Details
+  truckReportingDate?: string;
+  cartingInDate?: string;
+  vehicleNo?: string;
+  cartingSlipNo?: string;
+  remarks?: string;
 }
 
 export interface FinalInvoicePalletRow {

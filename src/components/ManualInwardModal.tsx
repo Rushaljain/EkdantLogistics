@@ -25,7 +25,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Upload,
-  Scale
+  Scale,
+  Truck,
+  RefreshCw
 } from 'lucide-react';
 import type {
   CFSLedgerEntry,
@@ -98,6 +100,14 @@ export interface InwardPalletRow {
   arrivedPalletNumber?: string;
   // Per-pallet Saved state
   isSaved?: boolean;
+  // Per-pallet Trucking & Gate-In Details
+  truckReportingDate?: string;
+  cartingInDate?: string;
+  vehicleNo?: string;
+  cartingSlipNo?: string;
+  remarks?: string;
+  truckingDirty?: boolean;
+  truckingSaved?: boolean;
 }
 
 export interface InwardInvoiceTabDraft {
@@ -656,7 +666,14 @@ function buildInitialModalValues(
         regularUnits,
         palletNumberChanged: Boolean(sfi?.arrivedPalletNumber && String(sfi.arrivedPalletNumber) !== String(sfi.palletNumber)),
         arrivedPalletNumber: sfi?.arrivedPalletNumber ? String(sfi.arrivedPalletNumber) : '',
-        isSaved: true
+        isSaved: true,
+        truckReportingDate: p.truckReportingDate || '',
+        cartingInDate: p.cartingInDate || '',
+        vehicleNo: p.vehicleNo || '',
+        cartingSlipNo: p.cartingSlipNo || '',
+        remarks: p.remarks || '',
+        truckingDirty: false,
+        truckingSaved: Boolean(p.truckReportingDate || p.cartingInDate || p.vehicleNo || p.cartingSlipNo || p.remarks)
       };
     });
 
@@ -905,6 +922,35 @@ export function ManualInwardModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isMinimised, setIsMinimised] = useState(false);
+
+  // Per-Pallet Trucking Details Floating Popover & Sync Scope Prompt
+  const [openTruckingRowId, setOpenTruckingRowId] = useState<string | null>(null);
+  const [syncPromptRowId, setSyncPromptRowId] = useState<string | null>(null);
+
+  const handleSyncPalletTrucking = (
+    sourceRow: InwardPalletRow,
+    scope: 'CURRENT_INVOICE' | 'ALL_INVOICES'
+  ) => {
+    const payload: Partial<InwardPalletRow> = {
+      truckReportingDate: sourceRow.truckReportingDate ?? truckReportingDate,
+      cartingInDate: sourceRow.cartingInDate ?? cartingInDate,
+      vehicleNo: sourceRow.vehicleNo ?? vehicleNo,
+      cartingSlipNo: sourceRow.cartingSlipNo ?? cartingSlipNo,
+      remarks: sourceRow.remarks ?? remarks,
+      truckingDirty: false,
+      truckingSaved: true
+    };
+    setPalletRows((prev) => prev.map((r) => ({ ...r, ...payload })));
+    if (scope === 'ALL_INVOICES') {
+      setInvoiceTabs((prevTabs) =>
+        prevTabs.map((tab) => ({
+          ...tab,
+          palletRows: tab.palletRows.map((r) => ({ ...r, ...payload }))
+        }))
+      );
+    }
+    setSyncPromptRowId(null);
+  };
 
   // Pallet Transfer State (Move units from source pallet to target pallet)
   const [transferSourceRow, setTransferSourceRow] = useState<InwardPalletRow | null>(null);
@@ -1929,6 +1975,14 @@ export function ManualInwardModal({
         const billedGross = row.grossWeightKg && row.grossWeightKg > 0 ? row.grossWeightKg : row.baseGrossWeightKg;
         const billedNet = row.netWeightKg && row.netWeightKg > 0 ? row.netWeightKg : row.baseNetWeightKg;
 
+        const rowTrucking = {
+          truckReportingDate: row.truckReportingDate?.trim() || undefined,
+          cartingInDate: row.cartingInDate?.trim() || undefined,
+          vehicleNo: row.vehicleNo?.trim() ? row.vehicleNo.trim().toUpperCase() : undefined,
+          cartingSlipNo: row.cartingSlipNo?.trim() || undefined,
+          remarks: row.remarks?.trim() || undefined
+        };
+
         if (row.receiptStatus === 'RECEIVED') {
           floorPallets.push({
             palletNumber: pNum,
@@ -1941,7 +1995,8 @@ export function ManualInwardModal({
             invoicedNetWeightKg: billedNet,
             receiptStatus: 'RECEIVED',
             partialReceipts: [],
-            pendingUnits: 0
+            pendingUnits: 0,
+            ...rowTrucking
           });
         } else if (row.receiptStatus === 'NOT_RECEIVED') {
           floorPallets.push({
@@ -1955,7 +2010,8 @@ export function ManualInwardModal({
             invoicedNetWeightKg: billedNet,
             receiptStatus: 'NOT_RECEIVED',
             partialReceipts: [],
-            pendingUnits: bUnits
+            pendingUnits: bUnits,
+            ...rowTrucking
           });
         } else if (row.receiptStatus === 'PARTIALLY_RECEIVED') {
           const landedUnits = row.partialReceipts && row.partialReceipts.length > 0
@@ -1979,7 +2035,8 @@ export function ManualInwardModal({
               unitsReceived: landedUnits,
               recordedAt: new Date().toISOString()
             }] : []),
-            pendingUnits: pendUnits
+            pendingUnits: pendUnits,
+            ...rowTrucking
           });
         } else if (row.receiptStatus === 'SHORTFALL') {
           if (row.isFullMissing) {
@@ -2002,7 +2059,8 @@ export function ManualInwardModal({
                 netWeightKg: billedNet,
                 invoicedGrossWeightKg: billedGross,
                 invoicedNetWeightKg: billedNet,
-                receiptStatus: 'SHORTFALL'
+                receiptStatus: 'SHORTFALL',
+                ...rowTrucking
               });
             }
             if (sfUnits > 0) {
@@ -2033,7 +2091,8 @@ export function ManualInwardModal({
               netWeightKg: billedNet,
               invoicedGrossWeightKg: billedGross,
               invoicedNetWeightKg: billedNet,
-              receiptStatus: 'SHORTFILL'
+              receiptStatus: 'SHORTFILL',
+              ...rowTrucking
             });
           }
 
@@ -2087,7 +2146,12 @@ export function ManualInwardModal({
           invoicedGrossWeightKg: (existing.invoicedGrossWeightKg || 0) > 0 ? existing.invoicedGrossWeightKg : fp.invoicedGrossWeightKg,
           invoicedNetWeightKg: toExactWeight((existing.invoicedNetWeightKg || 0) + (fp.invoicedNetWeightKg || 0)),
           pendingUnits: (existing.pendingUnits || 0) + (fp.pendingUnits || 0),
-          partialReceipts: [...(existing.partialReceipts || []), ...(fp.partialReceipts || [])]
+          partialReceipts: [...(existing.partialReceipts || []), ...(fp.partialReceipts || [])],
+          truckReportingDate: existing.truckReportingDate || fp.truckReportingDate,
+          cartingInDate: existing.cartingInDate || fp.cartingInDate,
+          vehicleNo: existing.vehicleNo || fp.vehicleNo,
+          cartingSlipNo: existing.cartingSlipNo || fp.cartingSlipNo,
+          remarks: existing.remarks || fp.remarks
         };
       }
     }
@@ -2132,6 +2196,7 @@ export function ManualInwardModal({
         cartingInDate: draft.cartingInDate.trim(),
         vehicleNo: draft.vehicleNo.trim().toUpperCase(),
         truckReportingDate: draft.truckReportingDate.trim(),
+        cartingSlipNo: draft.cartingSlipNo.trim(),
         pallets: dedupedFloorPallets.length > 0 ? dedupedFloorPallets : undefined,
         shortfallInputs: shortfallInputs.length > 0 ? shortfallInputs : undefined,
         shortFillInputs: shortFillInputs.length > 0 ? shortFillInputs : undefined,
@@ -3261,9 +3326,33 @@ export function ManualInwardModal({
                       ))}
 
                       {/* ROW TOP HEADER: Pallet No, Model, Billed Units, Net kg, Gross kg, Pallet Wt, Status, Delete */}
-                      <div className="grid grid-cols-12 gap-2.5 items-center">
-                        <div className="col-span-12 sm:col-span-1 text-content-muted font-mono font-medium text-[11px] flex flex-col justify-center">
-                          <span>#{idx + 1}</span>
+                      <div className="grid grid-cols-12 gap-2.5 items-center relative">
+                        <div className="col-span-12 sm:col-span-1 text-content-muted font-mono font-medium text-[11px] flex flex-col justify-center gap-1">
+                          <div className="flex items-center gap-1.5">
+                            <span>#{idx + 1}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSyncPromptRowId(null);
+                                setOpenTruckingRowId((prev) => (prev === row.id ? null : row.id));
+                              }}
+                              title="Trucking & Carting Details for this pallet"
+                              className={`relative p-1 rounded-md border transition-colors ${
+                                openTruckingRowId === row.id
+                                  ? 'bg-brand-primary text-white border-brand-primary shadow-xs'
+                                  : row.truckingDirty
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
+                                  : row.truckingSaved || row.vehicleNo || row.cartingInDate || row.truckReportingDate
+                                  ? 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100'
+                                  : 'bg-surface-secondary text-content-secondary border-divider hover:border-brand-primary/50 hover:text-brand-primary'
+                              }`}
+                            >
+                              <Truck className="w-3.5 h-3.5" />
+                              {(row.truckingSaved || row.vehicleNo || row.cartingInDate || row.truckReportingDate) && !row.truckingDirty && (
+                                <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                              )}
+                            </button>
+                          </div>
                           {hasAttachedFills && (
                             <span className="text-[8px] font-bold uppercase px-1 py-0.2 rounded bg-purple-100 text-purple-800 font-mono tracking-tight mt-0.5 w-fit" title="Shortfill Attached">
                               +SF
@@ -3275,6 +3364,197 @@ export function ManualInwardModal({
                             </span>
                           )}
                         </div>
+
+                        {openTruckingRowId === row.id && (
+                          <div className="absolute left-0 top-full mt-1.5 z-40 w-[330px] sm:w-[440px] bg-surface border border-divider rounded-xl shadow-2xl p-3.5 space-y-3">
+                            <div className="flex items-center justify-between pb-2 border-b border-divider/70">
+                              <div className="flex items-center gap-2">
+                                <div className="p-1.5 rounded-lg bg-brand-primary/10 text-brand-primary">
+                                  <Truck className="w-3.5 h-3.5" />
+                                </div>
+                                <div>
+                                  <h4 className="text-xs font-bold text-content-primary">
+                                    Trucking &amp; Carting Details
+                                  </h4>
+                                  <p className="text-[10px] text-content-muted font-mono">
+                                    Pallet #{row.palletNumber || idx + 1}
+                                  </p>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenTruckingRowId(null);
+                                  setSyncPromptRowId(null);
+                                }}
+                                className="p-1 rounded-lg text-content-muted hover:text-content-primary hover:bg-surface-secondary transition-colors"
+                                title="Close"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                              <div>
+                                <label className="block text-[10px] text-content-secondary font-medium mb-1">
+                                  Truck Reporting Date
+                                </label>
+                                <DateInput
+                                  value={row.truckReportingDate !== undefined ? row.truckReportingDate : truckReportingDate}
+                                  onChange={(val) =>
+                                    handleUpdatePalletRow(row.id, {
+                                      truckReportingDate: val,
+                                      truckingDirty: true,
+                                      truckingSaved: false
+                                    })
+                                  }
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-[10px] text-content-secondary font-medium mb-1">
+                                  Carting In Date
+                                </label>
+                                <DateInput
+                                  value={row.cartingInDate !== undefined ? row.cartingInDate : cartingInDate}
+                                  onChange={(val) =>
+                                    handleUpdatePalletRow(row.id, {
+                                      cartingInDate: val,
+                                      truckingDirty: true,
+                                      truckingSaved: false
+                                    })
+                                  }
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-[10px] text-content-secondary font-medium mb-1">
+                                  Vehicle / Truck No.
+                                </label>
+                                <input
+                                  type="text"
+                                  value={row.vehicleNo !== undefined ? row.vehicleNo : vehicleNo}
+                                  placeholder="e.g. MH 04 AB 1234"
+                                  onChange={(e) =>
+                                    handleUpdatePalletRow(row.id, {
+                                      vehicleNo: e.target.value.toUpperCase(),
+                                      truckingDirty: true,
+                                      truckingSaved: false
+                                    })
+                                  }
+                                  className="w-full px-2.5 py-1.5 rounded-lg bg-surface-secondary/50 border border-divider focus:border-brand-primary text-content-primary font-mono uppercase outline-none transition-colors text-xs"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-[10px] text-content-secondary font-medium mb-1">
+                                  Carting Slip / Gate Pass
+                                </label>
+                                <input
+                                  type="text"
+                                  value={row.cartingSlipNo !== undefined ? row.cartingSlipNo : cartingSlipNo}
+                                  placeholder="Slip / Gate Pass No."
+                                  onChange={(e) =>
+                                    handleUpdatePalletRow(row.id, {
+                                      cartingSlipNo: e.target.value,
+                                      truckingDirty: true,
+                                      truckingSaved: false
+                                    })
+                                  }
+                                  className="w-full px-2.5 py-1.5 rounded-lg bg-surface-secondary/50 border border-divider focus:border-brand-primary text-content-primary outline-none transition-colors text-xs"
+                                />
+                              </div>
+
+                              <div className="sm:col-span-2">
+                                <label className="block text-[10px] text-content-secondary font-medium mb-1">
+                                  Remarks / Notes
+                                </label>
+                                <input
+                                  type="text"
+                                  value={row.remarks !== undefined ? row.remarks : remarks}
+                                  placeholder="Optional haulier or gate-in remarks"
+                                  onChange={(e) =>
+                                    handleUpdatePalletRow(row.id, {
+                                      remarks: e.target.value,
+                                      truckingDirty: true,
+                                      truckingSaved: false
+                                    })
+                                  }
+                                  className="w-full px-2.5 py-1.5 rounded-lg bg-surface-secondary/50 border border-divider focus:border-brand-primary text-content-primary outline-none transition-colors text-xs"
+                                />
+                              </div>
+                            </div>
+
+                            {syncPromptRowId === row.id && (
+                              <div className="p-2.5 rounded-lg bg-indigo-50/80 border border-indigo-200 space-y-2">
+                                <p className="text-[11px] font-semibold text-indigo-950">
+                                  Apply this pallet&apos;s trucking details to:
+                                </p>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSyncPalletTrucking(row, 'CURRENT_INVOICE')}
+                                    className="px-2.5 py-1 rounded-md bg-white hover:bg-indigo-100 text-indigo-800 border border-indigo-300 text-[11px] font-semibold transition-colors"
+                                  >
+                                    All Pallets in This Invoice
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSyncPalletTrucking(row, 'ALL_INVOICES')}
+                                    className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold transition-colors"
+                                  >
+                                    All Pallets Across All Invoices
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSyncPromptRowId(null)}
+                                    className="ml-auto text-[10px] text-content-muted hover:text-content-primary font-medium"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="flex items-center justify-between pt-2 border-t border-divider/70">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSyncPromptRowId((prev) => (prev === row.id ? null : row.id))
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-divider bg-surface-secondary hover:border-indigo-400 hover:text-indigo-700 text-content-primary text-[11px] font-semibold transition-colors"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                <span>Sync</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdatePalletRow(row.id, {
+                                    truckReportingDate: row.truckReportingDate !== undefined ? row.truckReportingDate : truckReportingDate,
+                                    cartingInDate: row.cartingInDate !== undefined ? row.cartingInDate : cartingInDate,
+                                    vehicleNo: row.vehicleNo !== undefined ? row.vehicleNo : vehicleNo,
+                                    cartingSlipNo: row.cartingSlipNo !== undefined ? row.cartingSlipNo : cartingSlipNo,
+                                    remarks: row.remarks !== undefined ? row.remarks : remarks,
+                                    truckingDirty: false,
+                                    truckingSaved: true
+                                  })
+                                }
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all ${
+                                  row.truckingDirty
+                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                                    : row.truckingSaved
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                                }`}
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>{row.truckingDirty ? 'Save' : row.truckingSaved ? 'Saved' : 'Save'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
                         {/* Pallet No */}
                         <div className="col-span-6 sm:col-span-2">
