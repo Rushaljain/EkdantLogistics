@@ -1295,7 +1295,7 @@ function normalizeExtractedJSON(
 
   clean.isDangerousGoods = Boolean(raw.isDangerousGoods);
   const parsedUn = str(raw.unNumber);
-  clean.unNumber = (parsedUn === '2794' || parsedUn === 'UN 2794' || parsedUn === 'UN2794' || parsedUn === '2627' || parsedUn === 'UN 2627' || parsedUn === 'UN2627') ? '2794' : parsedUn;
+  clean.unNumber = (parsedUn === '2794' || parsedUn === 'UN 2794' || parsedUn === 'UN2794') ? '2794' : parsedUn;
 
   // Regulatory enrichment via standard IMDG UN lookup when present
   const unDigits = clean.unNumber.replace(/\D/g, '');

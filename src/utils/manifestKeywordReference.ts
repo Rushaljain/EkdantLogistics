@@ -30,13 +30,6 @@ export interface ImdgUnDefinition {
 }
 
 export const IMDG_UN_LOOKUP: Record<string, ImdgUnDefinition> = {
-  '2627': {
-    properShippingName: 'BATTERIES, WET, FILLED WITH ACID',
-    imoClass: '8',
-    packingGroup: 'III',
-    emsNumber: 'F-A, S-B',
-    segregationGroup: 'SGG1 - Acids'
-  },
   '2794': {
     properShippingName: 'BATTERIES, WET, FILLED WITH ACID',
     imoClass: '8',
@@ -787,7 +780,7 @@ export function normalizeShipmentState(raw: ExtractedShipmentJSON): ExtractedShi
     // Strip redundant leading "UN" or "UN NO" prefix so raw code is clean
     clean.unNumber = clean.unNumber.replace(/^(?:UN\s*(?:NO\.?)?\s*[:.-]?\s*)+/i, '').trim();
     const unDigits = clean.unNumber.replace(/\D/g, '');
-    if (unDigits === '2794' || unDigits === '2627') {
+    if (unDigits === '2794') {
       clean.unNumber = '2794';
     } else if (unDigits.length === 4) {
       clean.unNumber = unDigits;
