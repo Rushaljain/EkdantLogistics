@@ -24,6 +24,7 @@ import {
 import { AccountMenuButton } from './AccountMenuButton.tsx';
 import { BrandLogo } from './BrandLogo.tsx';
 import { DispatchedContainersView } from './DispatchedContainersView.tsx';
+import { getDispatchedContainers } from '../utils/dispatchedContainersStore.ts';
 import {
   CONTAINER_SPECS,
   type CFSLedgerEntry,
@@ -303,10 +304,12 @@ export function WarehouseInventoryHub({
 
     window.addEventListener('storage', handleStorageOrLedgerChange);
     window.addEventListener('cfs_ledger_updated', handleStorageOrLedgerChange);
+    window.addEventListener('ekdant-dispatched-containers-updated', handleStorageOrLedgerChange);
     window.addEventListener('ekdant-auth-updated', handleAuthRoleChange);
     return () => {
       window.removeEventListener('storage', handleStorageOrLedgerChange);
       window.removeEventListener('cfs_ledger_updated', handleStorageOrLedgerChange);
+      window.removeEventListener('ekdant-dispatched-containers-updated', handleStorageOrLedgerChange);
       window.removeEventListener('ekdant-auth-updated', handleAuthRoleChange);
     };
   }, []);
@@ -557,14 +560,9 @@ export function WarehouseInventoryHub({
     const totalStuffedPallets = entries.reduce((s, e) => s + (e.actualStuffedPallets || 0), 0);
     const totalStuffedBatteries = entries.reduce((s, e) => s + (e.actualStuffedBatteries || 0), 0);
 
-    const containerSet = new Set<string>();
-    entries.forEach((e) => {
-      if (e.containerNo && e.containerNo.trim()) containerSet.add(e.containerNo.trim());
-      (e.pallets || []).forEach((p) => {
-        if (p.containerNo && p.containerNo.trim()) containerSet.add(p.containerNo.trim());
-      });
-    });
-    const dispatchedContainersCount = containerSet.size;
+    // Match DispatchedContainersView: only count containers that were actually Stock-Out dispatched,
+    // never draft containerNo values synced onto ledger entries before dispatch.
+    const dispatchedContainersCount = getDispatchedContainers().length;
 
     // Invoices with variance between Invoiced vs Actual Received Quantity or recorded shortfalls
     const varianceEntries = entries.filter((e) => {
