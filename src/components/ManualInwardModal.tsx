@@ -667,13 +667,23 @@ function buildInitialModalValues(
         palletNumberChanged: Boolean(sfi?.arrivedPalletNumber && String(sfi.arrivedPalletNumber) !== String(sfi.palletNumber)),
         arrivedPalletNumber: sfi?.arrivedPalletNumber ? String(sfi.arrivedPalletNumber) : '',
         isSaved: true,
-        truckReportingDate: p.truckReportingDate || '',
-        cartingInDate: p.cartingInDate || '',
-        vehicleNo: p.vehicleNo || '',
-        cartingSlipNo: p.cartingSlipNo || '',
-        remarks: p.remarks || '',
-        truckingDirty: false,
-        truckingSaved: Boolean(p.truckReportingDate || p.cartingInDate || p.vehicleNo || p.cartingSlipNo || p.remarks)
+        ...(() => {
+          const autoFillFromEntry = receiptStatus === 'RECEIVED' || receiptStatus === 'PARTIALLY_RECEIVED';
+          const resolvedTruckDate = p.truckReportingDate || (autoFillFromEntry ? editingEntry.truckReportingDate || undefined : undefined);
+          const resolvedCartDate = p.cartingInDate || (autoFillFromEntry ? editingEntry.cartingInDate || undefined : undefined);
+          const resolvedVehNo = p.vehicleNo || (autoFillFromEntry ? editingEntry.vehicleNo || undefined : undefined);
+          const resolvedSlipNo = p.cartingSlipNo || (autoFillFromEntry ? editingEntry.cartingSlipNo || undefined : undefined);
+          const resolvedRemarks = p.remarks || (autoFillFromEntry ? editingEntry.remarks || undefined : undefined);
+          return {
+            truckReportingDate: resolvedTruckDate,
+            cartingInDate: resolvedCartDate,
+            vehicleNo: resolvedVehNo,
+            cartingSlipNo: resolvedSlipNo,
+            remarks: resolvedRemarks,
+            truckingDirty: false,
+            truckingSaved: Boolean(resolvedTruckDate || resolvedCartDate || resolvedVehNo || resolvedSlipNo || resolvedRemarks)
+          };
+        })()
       };
     });
 
@@ -3247,7 +3257,7 @@ export function ManualInwardModal({
                 </p>
               </div>
             ) : (
-              <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
+              <div className="space-y-3">
                 {palletRows.map((row, idx) => {
                   const bUnits = typeof row.billedUnits === 'number' ? row.billedUnits : 0;
                   const sfUnits = typeof row.shortfallUnits === 'number' ? row.shortfallUnits : 0;
@@ -3337,20 +3347,21 @@ export function ManualInwardModal({
                                 setOpenTruckingRowId((prev) => (prev === row.id ? null : row.id));
                               }}
                               title="Trucking & Carting Details for this pallet"
-                              className={`relative p-1 rounded-md border transition-colors ${
-                                openTruckingRowId === row.id
-                                  ? 'bg-brand-primary text-white border-brand-primary shadow-xs'
-                                  : row.truckingDirty
+                              className={`relative p-1 rounded-md border transition-colors ${(() => {
+                                if (openTruckingRowId === row.id) {
+                                  return 'bg-brand-primary text-white border-brand-primary shadow-xs';
+                                }
+                                const effTruckDate = (row.truckReportingDate !== undefined ? row.truckReportingDate : truckReportingDate).trim();
+                                const effCartDate = (row.cartingInDate !== undefined ? row.cartingInDate : cartingInDate).trim();
+                                const effVehNo = (row.vehicleNo !== undefined ? row.vehicleNo : vehicleNo).trim();
+                                const effSlipNo = (row.cartingSlipNo !== undefined ? row.cartingSlipNo : cartingSlipNo).trim();
+                                const isFilledFully = Boolean(effTruckDate && effCartDate && effVehNo && effSlipNo);
+                                return isFilledFully
                                   ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
-                                  : row.truckingSaved || row.vehicleNo || row.cartingInDate || row.truckReportingDate
-                                  ? 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100'
-                                  : 'bg-surface-secondary text-content-secondary border-divider hover:border-brand-primary/50 hover:text-brand-primary'
-                              }`}
+                                  : 'bg-amber-50 text-amber-600 border-amber-300 hover:bg-amber-100';
+                              })()}`}
                             >
                               <Truck className="w-3.5 h-3.5" />
-                              {(row.truckingSaved || row.vehicleNo || row.cartingInDate || row.truckReportingDate) && !row.truckingDirty && (
-                                <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                              )}
                             </button>
                           </div>
                           {hasAttachedFills && (
