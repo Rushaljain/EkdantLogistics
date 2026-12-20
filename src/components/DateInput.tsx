@@ -49,6 +49,7 @@ interface DateInputProps {
   required?: boolean;
   disabled?: boolean;
   id?: string;
+  minDate?: string;
 }
 
 export const DateInput: React.FC<DateInputProps> = ({
@@ -58,10 +59,12 @@ export const DateInput: React.FC<DateInputProps> = ({
   className = '',
   required = false,
   disabled = false,
-  id
+  id,
+  minDate
 }) => {
   const hiddenDateInputRef = useRef<HTMLInputElement>(null);
   const isoValue = parseDateToIso(value);
+  const minIsoValue = minDate ? parseDateToIso(minDate) : '';
 
   const handleIsoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
@@ -116,6 +119,7 @@ export const DateInput: React.FC<DateInputProps> = ({
           type="date"
           tabIndex={-1}
           value={isoValue}
+          min={minIsoValue || undefined}
           onChange={handleIsoChange}
           disabled={disabled}
           className="absolute inset-0 opacity-0 w-full h-full cursor-pointer pointer-events-auto"

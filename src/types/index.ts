@@ -840,6 +840,7 @@ export interface CFSLedgerEntry {
   // Carting & Gate-In Logistics
   truckReportingDate?: string;
   cartingInDate: string;
+  sailingDate?: string;
   vehicleNo: string;
   cartingSlipNo?: string;
   lastPltRecdDate: string;

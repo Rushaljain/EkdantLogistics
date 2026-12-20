@@ -24,6 +24,7 @@ import {
 import { AccountMenuButton } from './AccountMenuButton.tsx';
 import { BrandLogo } from './BrandLogo.tsx';
 import { DispatchedContainersView } from './DispatchedContainersView.tsx';
+import { CfsRentsView } from './CfsRentsView.tsx';
 import { getDispatchedContainers } from '../utils/dispatchedContainersStore.ts';
 import {
   CONTAINER_SPECS,
@@ -170,7 +171,7 @@ function getEntryShortfallStats(entry: CFSLedgerEntry, targetMonth?: string) {
 // 3. stock_ledgers (Shortfall & Shortfill Lifecycle & Part tracking)
 // 4. reports (Monthly Live Reports & 25-Col Master Export)
 // 5. dispatched (Dispatched Containers & Post-Dispatch SB / DG / BL Regeneration)
-export type HubSection = 'inventory' | 'dispatched' | 'status_logs' | 'stock_ledgers' | 'reports';
+export type HubSection = 'inventory' | 'dispatched' | 'status_logs' | 'stock_ledgers' | 'reports' | 'cfs_rents';
 
 interface PersistedWarehouseUiState {
   activeSection?: HubSection;
@@ -1798,6 +1799,7 @@ export function WarehouseInventoryHub({
                   <option value="stock_ledgers">3. Stock Ledgers ({allShortfallIncidents.length})</option>
                   <option value="reports">4. Monthly Live ({filteredEntries.length})</option>
                   <option value="dispatched">5. Dispatched Containers ({kpis.dispatchedContainersCount})</option>
+                  <option value="cfs_rents">6. CFS Rents ({filteredEntries.length})</option>
                 </select>
                 <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
@@ -3318,6 +3320,18 @@ export function WarehouseInventoryHub({
               onNavigateToWorkspace();
             }}
             onShowToast={showToast}
+          />
+        )}
+
+        {/* =====================================================================
+            SECTION 6: CFS RENTS & CARTING CHARGES MIS REPORT
+            ===================================================================== */}
+        {activeSection === 'cfs_rents' && (
+          <CfsRentsView
+            entries={filteredEntries}
+            selectedMonth={selectedMonth}
+            onSelectMonth={setSelectedMonth}
+            onEntriesUpdated={() => setEntries(getCFSLedgerEntries())}
           />
         )}
 
