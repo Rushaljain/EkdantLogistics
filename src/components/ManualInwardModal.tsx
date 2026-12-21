@@ -27,7 +27,8 @@ import {
   Upload,
   Scale,
   Truck,
-  RefreshCw
+  RefreshCw,
+  Save
 } from 'lucide-react';
 import type {
   CFSLedgerEntry,
@@ -42,6 +43,7 @@ import type {
 import {
   getCFSLedgerEntries,
   saveCFSLedgerEntries,
+  addOrUpdateCFSEntry,
   recordManualInward,
   cleanInvoiceNumber,
   cleanPalletNumber,
@@ -942,7 +944,26 @@ export function ManualInwardModal({
   const [syncPromptRowId, setSyncPromptRowId] = useState<string | null>(null);
   const [flipTruckingPopoverUp, setFlipTruckingPopoverUp] = useState(false);
   const [showMissingPalletPopup, setShowMissingPalletPopup] = useState(false);
+  const [intakeLogsDirtyByRow, setIntakeLogsDirtyByRow] = useState<Record<string, boolean>>({});
+  const [intakeLogsSavedByRow, setIntakeLogsSavedByRow] = useState<Record<string, boolean>>({});
   const palletInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const handleSaveIntakeLogsForRow = (row: InwardPalletRow) => {
+    if (editingEntry && editingEntry.pallets) {
+      const nextPallets = editingEntry.pallets.map((p) =>
+        p.id === row.id || String(p.palletNumber).trim() === String(row.palletNumber).trim()
+          ? { ...p, partialReceipts: row.partialReceipts || [] }
+          : p
+      );
+      addOrUpdateCFSEntry({
+        ...editingEntry,
+        pallets: nextPallets,
+        updatedAt: new Date().toISOString()
+      });
+    }
+    setIntakeLogsDirtyByRow((prev) => ({ ...prev, [row.id]: false }));
+    setIntakeLogsSavedByRow((prev) => ({ ...prev, [row.id]: true }));
+  };
 
   useEffect(() => {
     setOpenTruckingRowId(null);
@@ -3882,9 +3903,36 @@ export function ManualInwardModal({
 
                           {row.partialReceipts && row.partialReceipts.length > 0 && (
                             <div className="p-2.5 rounded-lg bg-surface-secondary/40 border border-divider space-y-1.5">
-                              <span className="text-[10px] font-medium text-content-secondary uppercase tracking-wider block">
-                                Recorded Intake &amp; Trucking Logs ({row.partialReceipts.length}):
-                              </span>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-medium text-content-secondary uppercase tracking-wider block">
+                                  Recorded Intake &amp; Trucking Logs ({row.partialReceipts.length}):
+                                </span>
+                                {!isReadOnly && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveIntakeLogsForRow(row)}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                                      intakeLogsDirtyByRow[row.id]
+                                        ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-2xs'
+                                        : intakeLogsSavedByRow[row.id]
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-blue-600 hover:bg-blue-700 text-white shadow-2xs'
+                                    }`}
+                                  >
+                                    {!intakeLogsDirtyByRow[row.id] && intakeLogsSavedByRow[row.id] ? (
+                                      <>
+                                        <Check className="w-3 h-3" />
+                                        <span>Saved</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Save className="w-3 h-3" />
+                                        <span>Save</span>
+                                      </>
+                                    )}
+                                  </button>
+                                )}
+                              </div>
                               <div className="border border-divider rounded-lg overflow-hidden bg-surface">
                                 <table className="w-full text-[11px] font-mono">
                                   <thead className="bg-surface-secondary text-content-secondary text-[10px]">
@@ -3903,6 +3951,8 @@ export function ManualInwardModal({
                                         const nextLogs = (row.partialReceipts || []).map((item, idx) =>
                                           idx === lIdx ? { ...item, ...patch } : item
                                         );
+                                        setIntakeLogsDirtyByRow((prev) => ({ ...prev, [row.id]: true }));
+                                        setIntakeLogsSavedByRow((prev) => ({ ...prev, [row.id]: false }));
                                         handleUpdatePalletRow(row.id, { partialReceipts: nextLogs });
                                       };
                                       return (
@@ -3950,6 +4000,8 @@ export function ManualInwardModal({
                                                 type="button"
                                                 onClick={() => {
                                                   const updatedLogs = (row.partialReceipts || []).filter((_, idx) => idx !== lIdx);
+                                                  setIntakeLogsDirtyByRow((prev) => ({ ...prev, [row.id]: true }));
+                                                  setIntakeLogsSavedByRow((prev) => ({ ...prev, [row.id]: false }));
                                                   handleUpdatePalletRow(row.id, { partialReceipts: updatedLogs });
                                                 }}
                                                 className="text-red-500 hover:text-red-700 p-0.5 cursor-pointer"
