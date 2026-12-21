@@ -963,6 +963,20 @@ export function ManualInwardModal({
     }
     setIntakeLogsDirtyByRow((prev) => ({ ...prev, [row.id]: false }));
     setIntakeLogsSavedByRow((prev) => ({ ...prev, [row.id]: true }));
+    const latestLog = (row.partialReceipts || [])[(row.partialReceipts || []).length - 1];
+    logAppActivity({
+      category: 'WAREHOUSE',
+      action: 'Saved Pallet Intake & Trucking Logs',
+      summary: `Updated intake/trucking logs for Inv #${customInvoiceNo || editingEntry?.customInvoiceNo || '—'} PLT #${row.palletNumber} (${(row.partialReceipts || []).length} batch(es))`,
+      invoiceNo: customInvoiceNo || editingEntry?.customInvoiceNo,
+      customer: customer || editingEntry?.customer,
+      details: {
+        palletNumber: row.palletNumber,
+        batches: (row.partialReceipts || []).length,
+        latestCartingDate: latestLog?.cartingDate || latestLog?.arrivalDate || '',
+        latestVehicleNo: latestLog?.vehicleNo || ''
+      }
+    });
   };
 
   useEffect(() => {
@@ -1015,6 +1029,19 @@ export function ManualInwardModal({
       );
     }
     setSyncPromptRowId(null);
+    logAppActivity({
+      category: 'WAREHOUSE',
+      action: 'Synced Pallet Trucking Details',
+      summary: `Synced trucking from PLT #${sourceRow.palletNumber} (${payload.vehicleNo || 'No Truck'} • ${payload.cartingInDate || 'No Date'}) to ${scope === 'ALL_INVOICES' ? 'all invoices in intake' : `Inv #${customInvoiceNo || 'current'}`}`,
+      invoiceNo: customInvoiceNo || editingEntry?.customInvoiceNo,
+      customer: customer || editingEntry?.customer,
+      details: {
+        scope,
+        sourcePallet: sourceRow.palletNumber,
+        vehicleNo: payload.vehicleNo || '',
+        cartingInDate: payload.cartingInDate || ''
+      }
+    });
   };
 
   // Pallet Transfer State (Move units from source pallet to target pallet)
@@ -3617,17 +3644,36 @@ export function ManualInwardModal({
 
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  const nextTruckDate = row.truckReportingDate !== undefined ? row.truckReportingDate : truckReportingDate;
+                                  const nextCartDate = row.cartingInDate !== undefined ? row.cartingInDate : cartingInDate;
+                                  const nextVeh = row.vehicleNo !== undefined ? row.vehicleNo : vehicleNo;
+                                  const nextSlip = row.cartingSlipNo !== undefined ? row.cartingSlipNo : cartingSlipNo;
+                                  const nextRem = row.remarks !== undefined ? row.remarks : remarks;
                                   handleUpdatePalletRow(row.id, {
-                                    truckReportingDate: row.truckReportingDate !== undefined ? row.truckReportingDate : truckReportingDate,
-                                    cartingInDate: row.cartingInDate !== undefined ? row.cartingInDate : cartingInDate,
-                                    vehicleNo: row.vehicleNo !== undefined ? row.vehicleNo : vehicleNo,
-                                    cartingSlipNo: row.cartingSlipNo !== undefined ? row.cartingSlipNo : cartingSlipNo,
-                                    remarks: row.remarks !== undefined ? row.remarks : remarks,
+                                    truckReportingDate: nextTruckDate,
+                                    cartingInDate: nextCartDate,
+                                    vehicleNo: nextVeh,
+                                    cartingSlipNo: nextSlip,
+                                    remarks: nextRem,
                                     truckingDirty: false,
                                     truckingSaved: true
-                                  })
-                                }
+                                  });
+                                  logAppActivity({
+                                    category: 'WAREHOUSE',
+                                    action: 'Saved Pallet Trucking Details',
+                                    summary: `Updated trucking for Inv #${customInvoiceNo || editingEntry?.customInvoiceNo || '—'} PLT #${row.palletNumber} (${nextVeh || 'No Truck'} • Carting: ${nextCartDate || '—'})`,
+                                    invoiceNo: customInvoiceNo || editingEntry?.customInvoiceNo,
+                                    customer: customer || editingEntry?.customer,
+                                    details: {
+                                      palletNumber: row.palletNumber,
+                                      vehicleNo: nextVeh || '',
+                                      cartingInDate: nextCartDate || '',
+                                      truckReportingDate: nextTruckDate || '',
+                                      cartingSlipNo: nextSlip || ''
+                                    }
+                                  });
+                                }}
                                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all ${
                                   row.truckingDirty
                                     ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'

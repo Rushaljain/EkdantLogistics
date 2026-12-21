@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { CFSLedgerEntry } from '../types/index.ts';
 import { formatToDDMMYYYY, type CFSMonth } from './inventoryStore.ts';
+import { logAppActivity } from './activityLogger.ts';
 
 export const CFS_RENT_FREE_DAYS = 7;
 export const CFS_RENT_SLAB1_DAYS = 30;
@@ -314,4 +315,10 @@ export function exportCfsRentsExcel(
   XLSX.utils.book_append_sheet(wb, ws, sheetName);
   const stamp = new Date().toISOString().slice(0, 10);
   XLSX.writeFile(wb, `Aqua_Total_CFS_Rent_Report_${selectedMonth}_${stamp}.xlsx`);
+  logAppActivity({
+    category: 'EXPORT',
+    action: 'Exported CFS Rents Excel',
+    summary: `Downloaded CFS Rent & Carting MIS Report (${selectedMonth}, ${reports.length} invoice(s))`,
+    details: { month: selectedMonth, invoices: reports.length }
+  });
 }

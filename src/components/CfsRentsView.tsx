@@ -13,6 +13,7 @@ import {
   parseCfsRentDate,
   type CfsRentInvoiceReport
 } from '../utils/cfsRentCalculator.ts';
+import { logAppActivity } from '../utils/activityLogger.ts';
 import { DateInput } from './DateInput.tsx';
 
 interface CfsRentsViewProps {
@@ -120,6 +121,18 @@ export function CfsRentsView({
       const next = { ...prev };
       delete next[rep.entry.id];
       return next;
+    });
+    logAppActivity({
+      category: 'WAREHOUSE',
+      action: 'Saved CFS Rent Sailing Date',
+      summary: `Locked Sailing Date (${targetVal || 'Cleared'}) for Inv #${rep.entry.customInvoiceNo} • Total ₹${rep.grandTotal.toLocaleString('en-IN')}`,
+      invoiceNo: rep.entry.customInvoiceNo,
+      customer: rep.entry.customer,
+      details: {
+        sailingDate: targetVal || '',
+        totalPallets: rep.totalPallets,
+        grandTotal: rep.grandTotal
+      }
     });
     onEntriesUpdated();
   };
