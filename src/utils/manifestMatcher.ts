@@ -2,16 +2,13 @@
 // Matches ExtractedShipmentJSON against FormatSchemaJSON and provides two-way sync between DG & BL manifests
 
 import type { ExtractedShipmentJSON, FormatSchemaJSON, MappedManifestField } from '../types/index.ts';
-import { cleanTechnicalName } from './dgTemplates.ts';
-import { formatPairedShippingBillsForDoc } from './containerPlanHelpers.ts';
+import { buildStandardBlCargoDescription } from './containerPlanHelpers.ts';
 import {
   resolveFieldValueByKeywords,
   buildCombinedDgCargoBlock,
   normalizeShippingMarksWithPalletRanges,
   sanitizeDgCargoOverride,
-  resolveShipmentBrandsLabel,
   normalizeShipmentState,
-  formatIntegerToWordsUpper,
   IMDG_UN_LOOKUP
 } from './manifestKeywordReference.ts';
 
@@ -370,84 +367,8 @@ export function buildMappedManifest(
         (labelLower.includes('packages') && labelLower.includes('description'))
       );
 
-    if (isBlCargoDescriptionBox) {
-      const descLines: string[] = [];
-      const contType = shipment.containerType ? shipment.containerType.trim() : "20'";
-      descLines.push(`1 X ${contType} FCL SAID TO CONTAIN`);
-
-      const outerCount = shipment.outerPackagingCount > 0 ? shipment.outerPackagingCount : shipment.totalPallets;
-      const outerType = shipment.outerPackagingType ? shipment.outerPackagingType.trim() : 'PALLETS';
-      const innerCount = shipment.innerPackageCount > 0 ? shipment.innerPackageCount : (shipment.totalBoxes > 0 ? shipment.totalBoxes : shipment.totalPackages);
-      const innerType = shipment.innerPackageType ? shipment.innerPackageType.trim() : 'BOXES';
-
-      if (outerCount > 0) {
-        descLines.push(`TOTAL ${outerCount} ${outerType} (${formatIntegerToWordsUpper(outerCount)})`);
-      } else if (innerCount > 0) {
-        descLines.push(`TOTAL ${innerCount} ${innerType}`);
-      }
-
-      if (shipment.productDescription && shipment.productDescription.trim()) {
-        const cleanDesc = cleanTechnicalName(shipment.productDescription);
-        if (cleanDesc) {
-          descLines.push(cleanDesc);
-        }
-      }
-      const existingText = descLines.join(' ');
-      const hasBrandMention = /brand\s*name|brand\s*:/i.test(existingText);
-      const resolvedBrandLabel = resolveShipmentBrandsLabel(shipment);
-      if (resolvedBrandLabel && !hasBrandMention && !existingText.toLowerCase().includes(resolvedBrandLabel.toLowerCase())) {
-        descLines.push(`BRAND: ${resolvedBrandLabel}`);
-      }
-      if (shipment.hsnCode && shipment.hsnCode.trim()) {
-        const hsnClean = shipment.hsnCode.trim();
-        const hasHsnMention = /h\.?s\.?\s*code/i.test(existingText);
-        if (!hasHsnMention && !existingText.toLowerCase().includes(hsnClean.toLowerCase())) {
-          descLines.push(`H.S. CODE NO. ${hsnClean}`);
-        }
-      }
-      const sbPaired = formatPairedShippingBillsForDoc(
-        shipment.shippingBillNumbers,
-        shipment.shippingBillDate,
-        shipment.shippingBillEntries
-      );
-      if (sbPaired) {
-        const hasSbMention = /shipping\s*bill/i.test(existingText);
-        if (!hasSbMention && !existingText.toLowerCase().includes(sbPaired.toLowerCase())) {
-          descLines.push(`SHIPPING BILL NO(S): ${sbPaired}`);
-        }
-      }
-      if (shipment.isDangerousGoods || shipment.unNumber) {
-        const dgInfoParts: string[] = [];
-        const unDigits = (shipment.unNumber || '').replace(/\D/g, '');
-        if (unDigits && !existingText.includes(unDigits)) {
-          dgInfoParts.push(`UN NO. ${unDigits}`);
-        }
-        if (shipment.imoClass && !existingText.includes(`CLASS: ${shipment.imoClass}`) && !existingText.includes(`CLASS ${shipment.imoClass}`)) {
-          dgInfoParts.push(`IMCO CLASS: ${shipment.imoClass}`);
-        }
-        if (shipment.packingGroup && !existingText.includes(`PG: ${shipment.packingGroup}`) && !existingText.includes(`PG ${shipment.packingGroup}`)) {
-          dgInfoParts.push(`PG: ${shipment.packingGroup}`);
-        }
-        if (dgInfoParts.length > 0) {
-          descLines.push(dgInfoParts.join(' | '));
-        }
-      }
-      if (shipment.freightTerms && shipment.freightTerms.trim()) {
-        const ftStr = shipment.freightTerms.trim().toUpperCase();
-        if (!existingText.toUpperCase().includes(ftStr)) {
-          descLines.push(ftStr);
-        }
-      }
-      if (shipment.freeTimeClause && shipment.freeTimeClause.trim()) {
-        const ftc = shipment.freeTimeClause.trim();
-        if (!existingText.toLowerCase().includes(ftc.toLowerCase())) {
-          descLines.push(`"${ftc}"`);
-        }
-      }
-
-      if (descLines.length > 0) {
-        resolvedValue = deduplicateMultiLineText(descLines.join('\n'));
-      }
+    if (isBlCargoDescriptionBox && customOverrides[field.fieldId] === undefined) {
+      resolvedValue = buildStandardBlCargoDescription(shipment);
     }
 
     // Append synthesized pallet number ranges from shipment.pallets[] into Marks and Numbers ONLY for BL formats (never in DG)
