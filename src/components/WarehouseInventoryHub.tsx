@@ -2885,9 +2885,11 @@ export function WarehouseInventoryHub({
                                       });
                                     });
 
-                                    // Extract pallet-level partial arrival intake logs
+                                    // Extract pallet-level partial arrival intake logs (preserving batch truck & carting date)
                                     const palletPartialIntakes: {
                                       arrivalDate: string;
+                                      cartingDate: string;
+                                      vehicleNo: string;
                                       palletNumber: string | number;
                                       unitsReceived: number;
                                       recordedAt: string;
@@ -2896,22 +2898,26 @@ export function WarehouseInventoryHub({
 
                                     (inv.pallets || []).forEach((p) => {
                                       (p.partialReceipts || []).forEach((pr) => {
-                                        const pDate = cleanDateStr(pr.arrivalDate);
+                                        const pDate = cleanDateStr(pr.arrivalDate) || cleanDateStr(pr.cartingDate) || cleanDateStr(p.cartingInDate);
                                         if (pDate) {
                                           palletPartialIntakes.push({
-                                              arrivalDate: pDate,
-                                              palletNumber: p.palletNumber,
-                                              unitsReceived: pr.unitsReceived,
-                                              recordedAt: pr.recordedAt,
-                                              notes: pr.notes
+                                            arrivalDate: pDate,
+                                            cartingDate: cleanDateStr(pr.cartingDate) || cleanDateStr(p.cartingInDate) || pDate,
+                                            vehicleNo: (pr.vehicleNo || p.vehicleNo || inv.vehicleNo || '').trim().toUpperCase(),
+                                            palletNumber: p.palletNumber,
+                                            unitsReceived: pr.unitsReceived,
+                                            recordedAt: pr.recordedAt,
+                                            notes: pr.notes
                                           });
                                         }
                                       });
                                     });
 
                                     if (palletPartialIntakes.length > 0) {
-                                      const groupedIntakesByDate: Record<string, {
+                                      const groupedIntakes: Record<string, {
                                         arrivalDate: string;
+                                        cartingDate: string;
+                                        vehicleNo: string;
                                         palletsCount: number;
                                         unitsReceived: number;
                                         palletNumbers: (string | number)[];
@@ -2919,27 +2925,37 @@ export function WarehouseInventoryHub({
                                       }> = {};
 
                                       palletPartialIntakes.forEach((pr) => {
-                                        if (!groupedIntakesByDate[pr.arrivalDate]) {
-                                          groupedIntakesByDate[pr.arrivalDate] = {
+                                        const groupKey = `${pr.arrivalDate}__${pr.cartingDate}__${pr.vehicleNo}`;
+                                        if (!groupedIntakes[groupKey]) {
+                                          groupedIntakes[groupKey] = {
                                             arrivalDate: pr.arrivalDate,
+                                            cartingDate: pr.cartingDate,
+                                            vehicleNo: pr.vehicleNo,
                                             palletsCount: 0,
                                             unitsReceived: 0,
                                             palletNumbers: [],
                                             recordedAt: pr.recordedAt
                                           };
                                         }
-                                        groupedIntakesByDate[pr.arrivalDate].unitsReceived += pr.unitsReceived;
-                                        if (!groupedIntakesByDate[pr.arrivalDate].palletNumbers.includes(pr.palletNumber)) {
-                                          groupedIntakesByDate[pr.arrivalDate].palletNumbers.push(pr.palletNumber);
-                                          groupedIntakesByDate[pr.arrivalDate].palletsCount += 1;
+                                        groupedIntakes[groupKey].unitsReceived += pr.unitsReceived;
+                                        if (!groupedIntakes[groupKey].palletNumbers.includes(pr.palletNumber)) {
+                                          groupedIntakes[groupKey].palletNumbers.push(pr.palletNumber);
+                                          groupedIntakes[groupKey].palletsCount += 1;
                                         }
                                       });
 
-                                      Object.values(groupedIntakesByDate).forEach((group, gIdx) => {
+                                      Object.values(groupedIntakes).forEach((group, gIdx) => {
                                         const alreadyTracked = tracks.some(
-                                          (t) => (t.type === 'SPLIT_INTAKE' || t.type === 'INWARD') && t.date === group.arrivalDate
+                                          (t) =>
+                                            t.type === 'SPLIT_INTAKE' &&
+                                            t.date === group.arrivalDate &&
+                                            (t.vehicleNo || '').toUpperCase() === group.vehicleNo
                                         );
                                         if (!alreadyTracked) {
+                                          const cartingNote =
+                                            group.cartingDate && group.cartingDate !== group.arrivalDate
+                                              ? ` • Carting: ${group.cartingDate}`
+                                              : '';
                                           tracks.push({
                                             id: `partial_intake_${inv.id}_${gIdx}`,
                                             type: 'SPLIT_INTAKE',
@@ -2947,10 +2963,10 @@ export function WarehouseInventoryHub({
                                             timestamp: parseDateStrToTime(group.arrivalDate) || (group.recordedAt ? new Date(group.recordedAt).getTime() : Date.now()),
                                             pallets: group.palletsCount,
                                             batteries: group.unitsReceived,
-                                            vehicleNo: inv.vehicleNo,
+                                            vehicleNo: group.vehicleNo || inv.vehicleNo,
                                             remainingBalPlt: inv.actualReceivedPallets !== undefined ? inv.actualReceivedPallets : inv.invoicedPallets,
                                             remainingBalBat: inv.actualReceivedBatteries !== undefined ? inv.actualReceivedBatteries : inv.invoicedBatteries,
-                                            remarks: `Partial Intake Landed: +${group.unitsReceived} units across ${group.palletsCount} pallet(s) (PLT #${group.palletNumbers.slice(0, 5).join(', #')}${group.palletNumbers.length > 5 ? '...' : ''})`,
+                                            remarks: `Intake Batch: +${group.unitsReceived} units across ${group.palletsCount} pallet(s) (PLT #${group.palletNumbers.slice(0, 5).join(', #')}${group.palletNumbers.length > 5 ? '...' : ''})${cartingNote}`,
                                             rawRecord: inv
                                           });
                                         }
