@@ -11,11 +11,9 @@ import {
   normalizeShippingMarksWithPalletRanges,
   buildStandardDgCargoDescription,
   sanitizeDgCargoOverride,
-  resolveShipmentBrandsLabel,
-  formatIntegerToWordsUpper,
   getTodayDgFormattedDate
 } from './manifestKeywordReference.ts';
-import { formatPairedShippingBillsForDoc } from './containerPlanHelpers.ts';
+import { buildStandardBlCargoDescription } from './containerPlanHelpers.ts';
 import {
   type DgTemplateId,
   DG_TEMPLATE_DEFINITIONS,
@@ -724,56 +722,7 @@ function generateDgManifestHtml(
 </html>`;
 }
 
-// Builds the standard clean BL commodity & package description without hardcoded customer data
-function buildStandardBlCargoDescription(s: ExtractedShipmentJSON): string {
-  const contCount = s.containers && s.containers.length > 0 ? s.containers.length : 1;
-  const pCount = s.pallets?.length || s.totalPallets || 0;
-  const brand = resolveShipmentBrandsLabel(s);
-
-  const sections: string[] = [];
-
-  const rawType = (s.containerType || '').toUpperCase();
-  const contType = rawType.includes('40') ? "40' FCL" : "20' FCL";
-  const headerLines = [`${contCount} X ${contType} SAID TO CONTAIN`];
-  if (pCount > 0) {
-    headerLines.push(`TOTAL ${pCount} PALLETS (${formatIntegerToWordsUpper(pCount)})`);
-  }
-  sections.push(headerLines.join('\n'));
-
-  sections.push(cleanTechnicalName(s.productDescription) || 'LEAD ACID STORAGE BATTERIES');
-
-  if (brand) {
-    sections.push(`BRAND: ${brand}`);
-  }
-  const hs = s.hsnCode || (s as any).hsCode || '85071000';
-  if (hs) {
-    sections.push(`H.S. CODE NO. ${hs}`);
-  }
-  const sbPaired = formatPairedShippingBillsForDoc(s.shippingBillNumbers, s.shippingBillDate, s.shippingBillEntries);
-  if (sbPaired) {
-    const sbFormatted = sbPaired
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => (line.toUpperCase().startsWith('SB') ? line : `SB.NO. ${line}`))
-      .join('\n');
-    sections.push(sbFormatted);
-  }
-  const un = (s.unNumber && s.unNumber.trim()) ? s.unNumber.trim() : '2794';
-  const imo = s.imoClass ? s.imoClass : '8';
-  const pg = s.packingGroup ? s.packingGroup : 'III';
-  sections.push(`UN NO. ${un}\nIMCO CLASS: ${imo}\nPG: ${pg}`);
-
-  const rawFreight = s.freightTerms ? s.freightTerms.replace(/freight\s*/i, '').trim().toUpperCase() : 'COLLECT';
-  sections.push(`FREIGHT ${rawFreight}`);
-
-  const freeTime = (s.freeTimeClause || '14 DAYS FREE TIME DETENTION AT DESTINATION')
-    .replace(/^["“”']+|["“”']+$/g, '')
-    .trim();
-  sections.push(`“${freeTime}”`);
-
-  return sections.join('\n\n');
-}
+// Standard BL commodity & package description is shared via containerPlanHelpers.buildStandardBlCargoDescription
 
 /**
  * Renders authentic Ocean Bill of Lading Draft (Standard Carrier B/L Layout)

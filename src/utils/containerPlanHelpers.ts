@@ -15,7 +15,11 @@ import {
   getCFSLedgerEntries,
   toExactWeight
 } from './inventoryStore.ts';
-import { resolveShipmentBrandsLabel } from './manifestKeywordReference.ts';
+import {
+  resolveShipmentBrandsLabel,
+  formatIntegerToWordsUpper
+} from './manifestKeywordReference.ts';
+import { cleanTechnicalName } from './dgTemplates.ts';
 import {
   hydrateCollectionFromCloud,
   pushCollectionToCloud,
@@ -877,6 +881,65 @@ export function formatPairedShippingBillsForDoc(
   return pairs
     .map((p) => (p.date.trim() ? `${p.number.trim()} DT. ${p.date.trim()}` : p.number.trim()))
     .join(', ');
+}
+
+/**
+ * Shared Bill of Lading Description of Goods builder used by both WYSIWYG preview and DOCX/HTML export.
+ */
+export function buildStandardBlCargoDescription(s: ExtractedShipmentJSON): string {
+  const contCount = s.containers && s.containers.length > 0 ? s.containers.length : 1;
+  const pCount = s.pallets?.length || s.totalPallets || 0;
+  const brand = resolveShipmentBrandsLabel(s);
+
+  const sections: string[] = [];
+
+  const rawType = (s.containerType || '').toUpperCase();
+  const contType = rawType.includes('40') ? "40' FCL" : "20' FCL";
+  const headerLines = [`${contCount} X ${contType} SAID TO CONTAIN`];
+  if (pCount > 0) {
+    headerLines.push(`TOTAL ${pCount} PALLETS`);
+    headerLines.push(`(TOTAL ${formatIntegerToWordsUpper(pCount)} PALLETS ONLY)`);
+  }
+  sections.push(headerLines.join('\n'));
+
+  sections.push(cleanTechnicalName(s.productDescription) || 'LEAD ACID STORAGE BATTERIES');
+
+  if (brand) {
+    sections.push(`BRAND: ${brand}`);
+  }
+  const hs = s.hsnCode || (s as any).hsCode || '85071000';
+  if (hs) {
+    sections.push(`H.S. CODE NO. ${hs}`);
+  }
+
+  const sbPairs = parseShippingBillPairs(
+    s.shippingBillNumbers,
+    s.shippingBillDate,
+    s.shippingBillEntries
+  ).filter((p) => p.number.trim());
+  if (sbPairs.length > 0) {
+    const sbLines = sbPairs.map((p) => {
+      const num = p.number.trim().replace(/^SB\.?\s*NO\.?\s*/i, '');
+      const dt = p.date.trim();
+      return dt ? `SB.NO. ${num} DT.${dt}` : `SB.NO. ${num}`;
+    });
+    sections.push(sbLines.join('\n'));
+  }
+
+  const un = s.unNumber && s.unNumber.trim() ? s.unNumber.trim() : '2794';
+  const imo = s.imoClass ? s.imoClass : '8';
+  const pg = s.packingGroup ? s.packingGroup : 'III';
+  sections.push(`UN NO. ${un}\nIMCO CLASS: ${imo}\nPG: ${pg}`);
+
+  const rawFreight = s.freightTerms ? s.freightTerms.replace(/freight\s*/i, '').trim().toUpperCase() : 'COLLECT';
+  sections.push(`FREIGHT ${rawFreight}`);
+
+  const freeTime = (s.freeTimeClause || '14 DAYS FREE TIME DETENTION AT DESTINATION')
+    .replace(/^["“”']+|["“”']+$/g, '')
+    .trim();
+  sections.push(`“${freeTime}”`);
+
+  return sections.join('\n\n');
 }
 
 
