@@ -2039,7 +2039,7 @@ export function ManualInwardModal({
             invoicedGrossWeightKg: billedGross,
             invoicedNetWeightKg: billedNet,
             receiptStatus: 'RECEIVED',
-            partialReceipts: [],
+            partialReceipts: row.partialReceipts || [],
             pendingUnits: 0,
             ...rowTrucking
           });
@@ -3869,14 +3869,104 @@ export function ManualInwardModal({
 
                       {/* 1. RECEIVED FULL */}
                       {row.receiptStatus === 'RECEIVED' && (
-                        <div className="px-3 py-2 rounded-lg bg-surface border border-emerald-200 dark:border-emerald-900/40 text-xs flex items-center justify-between shadow-2xs">
-                          <span className="flex items-center space-x-1.5 text-content-primary">
-                            <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                            <span>
-                              Full Physical Receipt: <strong className="font-semibold">{bUnits} units</strong> entering active floor inventory.
+                        <div className="space-y-2">
+                          <div className="px-3 py-2 rounded-lg bg-surface border border-emerald-200 dark:border-emerald-900/40 text-xs flex items-center justify-between shadow-2xs">
+                            <span className="flex items-center space-x-1.5 text-content-primary">
+                              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              <span>
+                                Full Physical Receipt: <strong className="font-semibold">{bUnits} units</strong> entering active floor inventory.
+                              </span>
                             </span>
-                          </span>
-                          <span className="font-mono text-content-secondary font-medium">0 missing</span>
+                            <span className="font-mono text-content-secondary font-medium">0 missing</span>
+                          </div>
+
+                          {row.partialReceipts && row.partialReceipts.length > 0 && (
+                            <div className="p-2.5 rounded-lg bg-surface-secondary/40 border border-divider space-y-1.5">
+                              <span className="text-[10px] font-medium text-content-secondary uppercase tracking-wider block">
+                                Recorded Intake &amp; Trucking Logs ({row.partialReceipts.length}):
+                              </span>
+                              <div className="border border-divider rounded-lg overflow-hidden bg-surface">
+                                <table className="w-full text-[11px] font-mono">
+                                  <thead className="bg-surface-secondary text-content-secondary text-[10px]">
+                                    <tr>
+                                      <th className="py-1 px-2 text-left">#</th>
+                                      <th className="py-1 px-2 text-left">Date of Arrival</th>
+                                      <th className="py-1 px-2 text-left">Carting Date</th>
+                                      <th className="py-1 px-2 text-left">Truck / Vehicle No.</th>
+                                      <th className="py-1 px-2 text-right">Units Received</th>
+                                      {!isReadOnly && <th className="py-1 px-2 text-right">Action</th>}
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-divider">
+                                    {row.partialReceipts.map((log, lIdx) => {
+                                      const updateLog = (patch: Partial<PartialReceiptLog>) => {
+                                        const nextLogs = (row.partialReceipts || []).map((item, idx) =>
+                                          idx === lIdx ? { ...item, ...patch } : item
+                                        );
+                                        handleUpdatePalletRow(row.id, { partialReceipts: nextLogs });
+                                      };
+                                      return (
+                                        <tr key={log.id}>
+                                          <td className="py-1 px-2 text-content-muted">{lIdx + 1}</td>
+                                          <td className="py-1 px-2">
+                                            {isReadOnly ? (
+                                              <span className="font-medium text-content-primary">{log.arrivalDate || '—'}</span>
+                                            ) : (
+                                              <DateInput
+                                                value={log.arrivalDate || ''}
+                                                onChange={(d) => updateLog({ arrivalDate: d })}
+                                              />
+                                            )}
+                                          </td>
+                                          <td className="py-1 px-2">
+                                            {isReadOnly ? (
+                                              <span className="text-content-secondary">{log.cartingDate || '—'}</span>
+                                            ) : (
+                                              <DateInput
+                                                value={log.cartingDate || ''}
+                                                onChange={(d) => updateLog({ cartingDate: d })}
+                                              />
+                                            )}
+                                          </td>
+                                          <td className="py-1 px-2">
+                                            {isReadOnly ? (
+                                              <span className="text-content-secondary">{log.vehicleNo || '—'}</span>
+                                            ) : (
+                                              <input
+                                                type="text"
+                                                value={log.vehicleNo || ''}
+                                                placeholder="Vehicle No."
+                                                onChange={(e) => updateLog({ vehicleNo: e.target.value.toUpperCase() })}
+                                                className="w-full px-2 py-1 rounded border border-divider bg-surface text-content-primary uppercase text-[11px] font-mono outline-none focus:border-brand-primary"
+                                              />
+                                            )}
+                                          </td>
+                                          <td className="py-1 px-2 text-right font-semibold text-emerald-600">
+                                            +{log.unitsReceived} u
+                                          </td>
+                                          {!isReadOnly && (
+                                            <td className="py-1 px-2 text-right">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  const updatedLogs = (row.partialReceipts || []).filter((_, idx) => idx !== lIdx);
+                                                  handleUpdatePalletRow(row.id, { partialReceipts: updatedLogs });
+                                                }}
+                                                className="text-red-500 hover:text-red-700 p-0.5 cursor-pointer"
+                                                title="Remove this intake log"
+                                              >
+                                                <Trash2 className="w-3 h-3 inline" />
+                                              </button>
+                                            </td>
+                                          )}
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
 
@@ -4063,28 +4153,66 @@ export function ManualInwardModal({
                                           </tr>
                                         </thead>
                                         <tbody className="divide-y divide-divider">
-                                          {pastReceipts.map((log, lIdx) => (
-                                            <tr key={log.id}>
-                                              <td className="py-1 px-2 text-content-muted">{lIdx + 1}</td>
-                                              <td className="py-1 px-2 font-medium text-content-primary">{log.arrivalDate}</td>
-                                              <td className="py-1 px-2 text-content-secondary">{log.cartingDate || '—'}</td>
-                                              <td className="py-1 px-2 text-content-secondary">{log.vehicleNo || '—'}</td>
-                                              <td className="py-1 px-2 text-right font-semibold text-emerald-600">+{log.unitsReceived} u</td>
-                                              <td className="py-1 px-2 text-right">
-                                                <button
-                                                  type="button"
-                                                  onClick={() => {
-                                                    const updatedLogs = pastReceipts.filter((_, idx) => idx !== lIdx);
-                                                    handleUpdatePalletRow(row.id, { partialReceipts: updatedLogs });
-                                                  }}
-                                                  className="text-red-500 hover:text-red-700 p-0.5 cursor-pointer"
-                                                  title="Remove this intake log"
-                                                >
-                                                  <Trash2 className="w-3 h-3 inline" />
-                                                </button>
-                                              </td>
-                                            </tr>
-                                          ))}
+                                          {pastReceipts.map((log, lIdx) => {
+                                            const updateLog = (patch: Partial<PartialReceiptLog>) => {
+                                              const nextLogs = pastReceipts.map((item, idx) =>
+                                                idx === lIdx ? { ...item, ...patch } : item
+                                              );
+                                              handleUpdatePalletRow(row.id, { partialReceipts: nextLogs });
+                                            };
+                                            return (
+                                              <tr key={log.id}>
+                                                <td className="py-1 px-2 text-content-muted">{lIdx + 1}</td>
+                                                <td className="py-1 px-2">
+                                                  {isReadOnly ? (
+                                                    <span className="font-medium text-content-primary">{log.arrivalDate}</span>
+                                                  ) : (
+                                                    <DateInput
+                                                      value={log.arrivalDate || ''}
+                                                      onChange={(d) => updateLog({ arrivalDate: d })}
+                                                    />
+                                                  )}
+                                                </td>
+                                                <td className="py-1 px-2">
+                                                  {isReadOnly ? (
+                                                    <span className="text-content-secondary">{log.cartingDate || '—'}</span>
+                                                  ) : (
+                                                    <DateInput
+                                                      value={log.cartingDate || ''}
+                                                      onChange={(d) => updateLog({ cartingDate: d })}
+                                                    />
+                                                  )}
+                                                </td>
+                                                <td className="py-1 px-2">
+                                                  {isReadOnly ? (
+                                                    <span className="text-content-secondary">{log.vehicleNo || '—'}</span>
+                                                  ) : (
+                                                    <input
+                                                      type="text"
+                                                      value={log.vehicleNo || ''}
+                                                      placeholder="Vehicle No."
+                                                      onChange={(e) => updateLog({ vehicleNo: e.target.value.toUpperCase() })}
+                                                      className="w-full px-2 py-1 rounded border border-divider bg-surface text-content-primary uppercase text-[11px] font-mono outline-none focus:border-brand-primary"
+                                                    />
+                                                  )}
+                                                </td>
+                                                <td className="py-1 px-2 text-right font-semibold text-emerald-600">+{log.unitsReceived} u</td>
+                                                <td className="py-1 px-2 text-right">
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                      const updatedLogs = pastReceipts.filter((_, idx) => idx !== lIdx);
+                                                      handleUpdatePalletRow(row.id, { partialReceipts: updatedLogs });
+                                                    }}
+                                                    className="text-red-500 hover:text-red-700 p-0.5 cursor-pointer"
+                                                    title="Remove this intake log"
+                                                  >
+                                                    <Trash2 className="w-3 h-3 inline" />
+                                                  </button>
+                                                </td>
+                                              </tr>
+                                            );
+                                          })}
                                         </tbody>
                                       </table>
                                     </div>
@@ -4106,10 +4234,14 @@ export function ManualInwardModal({
                                           setErrorMsg(`Pallet ${row.palletNumber}: Received units cannot exceed remaining pending ${pendingUnits} units.`);
                                           return;
                                         }
-                                        const arrDate = row.currentArrivalDate || cartingInDate || formatToDDMMYYYY(new Date());
+                                        const arrDate = row.currentArrivalDate || row.cartingInDate || cartingInDate || formatToDDMMYYYY(new Date());
+                                        const cDate = row.currentCartingDate !== undefined ? row.currentCartingDate : (row.cartingInDate || cartingInDate || '');
+                                        const vNo = (row.currentVehicleNo !== undefined ? row.currentVehicleNo : (row.vehicleNo || vehicleNo || '')).trim().toUpperCase();
                                         finalReceipts.push({
                                           id: `pr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
                                           arrivalDate: arrDate,
+                                          cartingDate: cDate || undefined,
+                                          vehicleNo: vNo || undefined,
                                           unitsReceived: currentInputUnits,
                                           recordedAt: new Date().toISOString()
                                         });
