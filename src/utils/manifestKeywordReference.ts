@@ -316,8 +316,9 @@ export function normalizeShippingMarksWithPalletRanges(
   const isStandalonePalletRangeLine = (trimmedLine: string): boolean => {
     if (!trimmedLine) return false;
     if (/^PALLET\s*NOS?:?\b/i.test(trimmedLine)) return true;
+    if (/^total\s+\d+\s+(?:pallets?|plts?|boxes?|pkgs?|packages?|units?)\b/i.test(trimmedLine)) return true;
     if (!hasPallets) return false;
-    if (/^[A-Z0-9_/-]*\d+[A-Z0-9_/-]*\s+TO\s+[A-Z0-9_/-]*\d+[A-Z0-9_/-]*$/i.test(trimmedLine)) {
+    if (/^[A-Z0-9_/-]*\d+[A-Z0-9_/-]*\s*(?:-|–|TO)\s*[A-Z0-9_/-]*\d+[A-Z0-9_/-]*$/i.test(trimmedLine)) {
       return true;
     }
     const parts = trimmedLine.split(',').map((s) => s.trim()).filter(Boolean);
@@ -325,7 +326,7 @@ export function normalizeShippingMarksWithPalletRanges(
       parts.length > 0 &&
       parts.every(
         (part) =>
-          /^[A-Z0-9_/-]*\d+[A-Z0-9_/-]*\s+TO\s+[A-Z0-9_/-]*\d+[A-Z0-9_/-]*$/i.test(part) ||
+          /^[A-Z0-9_/-]*\d+[A-Z0-9_/-]*\s*(?:-|–|TO)\s*[A-Z0-9_/-]*\d+[A-Z0-9_/-]*$/i.test(part) ||
           palletIdSet.has(part.toUpperCase())
       )
     ) {
@@ -374,7 +375,10 @@ export function normalizeShippingMarksWithPalletRanges(
   const seen = new Set<string>();
   const deduped: string[] = [];
   for (const line of combined) {
-    const key = line.trim().toUpperCase();
+    const key = line
+      .trim()
+      .toUpperCase()
+      .replace(/\s*(?:-|–|TO)\s*/g, ' TO ');
     if (!key || seen.has(key)) continue;
     seen.add(key);
     deduped.push(line.trim());
