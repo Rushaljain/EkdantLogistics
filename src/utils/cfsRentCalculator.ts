@@ -2,6 +2,9 @@ import * as XLSX from 'xlsx';
 import type { CFSLedgerEntry } from '../types/index.ts';
 import { formatToDDMMYYYY, type CFSMonth } from './inventoryStore.ts';
 import { logAppActivity } from './activityLogger.ts';
+import { parseFlexibleDate } from './dateUtils.ts';
+
+export const parseCfsRentDate = parseFlexibleDate;
 
 export const CFS_RENT_FREE_DAYS = 7;
 export const CFS_RENT_SLAB1_DAYS = 30;
@@ -35,37 +38,6 @@ export interface CfsRentInvoiceReport {
   totalCfsRent: number;
   totalCartingCharges: number;
   grandTotal: number;
-}
-
-/**
- * Parses DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY, or YYYY-MM-DD into a local midnight Date.
- */
-export function parseCfsRentDate(dateStr?: string): Date | null {
-  const s = String(dateStr || '').trim();
-  if (!s || /^[-—]+$/.test(s) || /^(n\/a|null|undefined|false)$/i.test(s)) return null;
-  const parts = s.split(/[./-]/);
-  if (parts.length === 3) {
-    if (parts[0].length === 4) {
-      const yr = parseInt(parts[0], 10);
-      const mo = parseInt(parts[1], 10);
-      const dy = parseInt(parts[2], 10);
-      if (yr >= 2000 && yr <= 2100 && mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
-        const d = new Date(yr, mo - 1, dy);
-        return isNaN(d.getTime()) ? null : d;
-      }
-    } else if (parts[2].length === 4 || parts[2].length === 2) {
-      const dy = parseInt(parts[0], 10);
-      const mo = parseInt(parts[1], 10);
-      const yr = parts[2].length === 2 ? 2000 + parseInt(parts[2], 10) : parseInt(parts[2], 10);
-      if (yr >= 2000 && yr <= 2100 && mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
-        const d = new Date(yr, mo - 1, dy);
-        return isNaN(d.getTime()) ? null : d;
-      }
-    }
-  }
-  const iso = new Date(s);
-  if (isNaN(iso.getTime())) return null;
-  return new Date(iso.getFullYear(), iso.getMonth(), iso.getDate());
 }
 
 /**

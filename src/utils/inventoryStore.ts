@@ -2,6 +2,7 @@
 // 1:1 Alignment with Client's CFS Stock Report (22 Columns) & CFS Carting Report (17 Columns)
 
 import * as XLSX from 'xlsx';
+import { parseFlexibleDate, parseDateToTimestamp } from './dateUtils.ts';
 import type {
   CFSLedgerEntry,
   CustomerStockAlert,
@@ -307,21 +308,52 @@ export function formatToDDMMYYYY(dateInput?: string | Date | number | null): str
  * Derives financial year month string (e.g. 'OCT') from a date
  */
 export function getMonthFromDate(dateInput?: string | Date | null): string {
+  const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUNE', 'JULY', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
   if (!dateInput) {
-    const now = new Date();
-    const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUNE', 'JULY', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-    return months[now.getMonth()];
+    return months[new Date().getMonth()];
   }
-  const d = new Date(dateInput);
-  if (isNaN(d.getTime())) {
-    const s = String(dateInput).toUpperCase();
+  if (typeof dateInput === 'string') {
+    const ts = parseSortableDateTs(dateInput);
+    if (ts !== null) {
+      return months[new Date(ts).getMonth()];
+    }
+    const s = dateInput.toUpperCase();
     for (const m of CFS_MONTHS) {
       if (m !== 'ALL' && s.includes(m)) return m;
     }
-    return 'OCT';
+    return months[new Date().getMonth()];
   }
-  const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUNE', 'JULY', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  const d = new Date(dateInput);
+  if (isNaN(d.getTime())) {
+    return months[new Date().getMonth()];
+  }
   return months[d.getMonth()];
+}
+
+/**
+ * Resolves an entry's month strictly from its invoiceDate (client requirement),
+ * falling back to stored month or createdAt only when invoiceDate is unavailable.
+ */
+export function getEntryInvoiceMonth(entry: {
+  invoiceDate?: string;
+  month?: string;
+  createdAt?: string;
+}): string {
+  const invDate = String(entry.invoiceDate || '').trim();
+  if (invDate && !/^[-—]+$/.test(invDate) && !/^(n\/a|null|undefined|false)$/i.test(invDate)) {
+    const ts = parseSortableDateTs(invDate);
+    if (ts !== null) {
+      return getMonthFromDate(new Date(ts));
+    }
+  }
+  if (entry.month && entry.month.trim()) {
+    return entry.month.trim().toUpperCase();
+  }
+  if (entry.createdAt) {
+    const ts = parseSortableDateTs(entry.createdAt);
+    if (ts !== null) return getMonthFromDate(new Date(ts));
+  }
+  return getMonthFromDate(new Date());
 }
 
 /**
@@ -336,32 +368,7 @@ export interface PalletTruckingSummary {
   remarks: string;
 }
 
-function parseSortableDateTs(dateStr?: string): number | null {
-  const s = String(dateStr || '').trim();
-  if (!s || /^[-—]+$/.test(s) || /^(n\/a|null|undefined|false)$/i.test(s)) return null;
-  const parts = s.split(/[./-]/);
-  if (parts.length === 3) {
-    if (parts[0].length === 4) {
-      const yr = parseInt(parts[0], 10);
-      const mo = parseInt(parts[1], 10);
-      const dy = parseInt(parts[2], 10);
-      if (yr >= 2000 && yr <= 2100 && mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
-        const d = new Date(yr, mo - 1, dy);
-        if (!isNaN(d.getTime())) return d.getTime();
-      }
-    } else if (parts[2].length === 4 || parts[2].length === 2) {
-      const dy = parseInt(parts[0], 10);
-      const mo = parseInt(parts[1], 10);
-      const yr = parts[2].length === 2 ? 2000 + parseInt(parts[2], 10) : parseInt(parts[2], 10);
-      if (yr >= 2000 && yr <= 2100 && mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
-        const d = new Date(yr, mo - 1, dy);
-        if (!isNaN(d.getTime())) return d.getTime();
-      }
-    }
-  }
-  const iso = new Date(s);
-  return isNaN(iso.getTime()) ? null : iso.getTime();
-}
+const parseSortableDateTs = parseDateToTimestamp;
 
 /**
  * Resolves the earliest carting start date and corresponding first-truck details
@@ -441,44 +448,10 @@ export function hasMissingPalletNumbers(entry: CFSLedgerEntry): boolean {
 }
 
 export function safeDiffDays(startDateStr?: string, endDateStr?: string): number {
-  if (!startDateStr || !startDateStr.trim()) return 0;
-
-  function parseDateSafe(s: string): Date | null {
-    const trimmed = s.trim();
-    if (!trimmed || /^[-—]+$/.test(trimmed) || /^(n\/a|null|undefined|false)$/i.test(trimmed)) {
-      return null;
-    }
-    const parts = trimmed.split(/[./-]/);
-    if (parts.length === 3) {
-      if (parts[0].length === 4) {
-        // YYYY-MM-DD
-        const yr = parseInt(parts[0], 10);
-        const mo = parseInt(parts[1], 10);
-        const dy = parseInt(parts[2], 10);
-        if (yr < 2000 || yr > 2100 || mo < 1 || mo > 12 || dy < 1 || dy > 31) return null;
-        const d = new Date(yr, mo - 1, dy);
-        return isNaN(d.getTime()) ? null : d;
-      } else if (parts[2].length === 4 || parts[2].length === 2) {
-        // DD.MM.YYYY or DD/MM/YYYY
-        const yr = parts[2].length === 2 ? 2000 + parseInt(parts[2], 10) : parseInt(parts[2], 10);
-        const mo = parseInt(parts[1], 10);
-        const dy = parseInt(parts[0], 10);
-        if (yr < 2000 || yr > 2100 || mo < 1 || mo > 12 || dy < 1 || dy > 31) return null;
-        const d = new Date(yr, mo - 1, dy);
-        return isNaN(d.getTime()) ? null : d;
-      }
-    }
-    // Reject bare numeric strings like "1123" that JS Date() parses as ancient years (e.g. 1123 AD)
-    if (/^\d+$/.test(trimmed)) return null;
-    const d = new Date(trimmed);
-    if (isNaN(d.getTime()) || d.getFullYear() < 2000 || d.getFullYear() > 2100) return null;
-    return d;
-  }
-
-  const start = parseDateSafe(startDateStr);
+  const start = parseFlexibleDate(startDateStr);
   if (!start) return 0;
 
-  const parsedEnd = endDateStr && endDateStr.trim() ? parseDateSafe(endDateStr) : null;
+  const parsedEnd = parseFlexibleDate(endDateStr);
   const end = parsedEnd && parsedEnd.getTime() >= start.getTime() ? parsedEnd : new Date();
 
   const diffMs = end.getTime() - start.getTime();
@@ -2974,7 +2947,7 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
   const wb = XLSX.utils.book_new();
 
   const monthsToExport: string[] = targetMonth === 'ALL'
-    ? Array.from(new Set(entries.map((e) => e.month || 'OCT'))).filter(Boolean)
+    ? Array.from(new Set(entries.map((e) => getEntryInvoiceMonth(e) || 'OCT'))).filter(Boolean)
     : [targetMonth];
 
   if (monthsToExport.length === 0) {
@@ -3117,7 +3090,7 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
 
   // Add individual month sheets
   monthsToExport.forEach((month) => {
-    const monthRows = entries.filter((e) => (e.month || '').toUpperCase() === month.toUpperCase());
+    const monthRows = entries.filter((e) => getEntryInvoiceMonth(e).toUpperCase() === month.toUpperCase());
     const sheetTitle = `CFS ${month}`;
     const ws = buildSheetForRows(monthRows.length > 0 ? monthRows : entries);
     XLSX.utils.book_append_sheet(wb, ws, sheetTitle.slice(0, 31));
@@ -3142,7 +3115,7 @@ export function exportCFSStockReportXlsx(entries: CFSLedgerEntry[], targetMonth:
   const wb = XLSX.utils.book_new();
 
   const monthsToExport: string[] = targetMonth === 'ALL'
-    ? Array.from(new Set(entries.map((e) => e.month || 'OCT'))).filter(Boolean)
+    ? Array.from(new Set(entries.map((e) => getEntryInvoiceMonth(e) || 'OCT'))).filter(Boolean)
     : [targetMonth];
 
   if (monthsToExport.length === 0) {
@@ -3276,7 +3249,7 @@ export function exportCFSStockReportXlsx(entries: CFSLedgerEntry[], targetMonth:
 
   // Add individual month sheets
   monthsToExport.forEach((month) => {
-    const monthRows = entries.filter((e) => (e.month || '').toUpperCase() === month.toUpperCase());
+    const monthRows = entries.filter((e) => getEntryInvoiceMonth(e).toUpperCase() === month.toUpperCase());
     const sheetTitle = `CFS STOCK ${month}`;
     const ws = buildSheetForRows(monthRows.length > 0 ? monthRows : entries);
     XLSX.utils.book_append_sheet(wb, ws, sheetTitle.slice(0, 31));
@@ -4573,7 +4546,10 @@ export function recordManualInward(params: RecordManualInwardParams): CFSLedgerE
   const existingEntry = params.existingEntryId ? allExistingLedgers.find((e) => e.id === params.existingEntryId) : null;
 
   const today = formatToDDMMYYYY(new Date());
-  const entryMonth = params.month || (existingEntry?.month) || getMonthFromDate(params.cartingInDate || params.truckReportingDate || new Date());
+  const resolvedInvoiceDate = params.invoiceDate || existingEntry?.invoiceDate || today;
+  const entryMonth = resolvedInvoiceDate
+    ? getMonthFromDate(resolvedInvoiceDate)
+    : (params.month || existingEntry?.month || getMonthFromDate(params.cartingInDate || params.truckReportingDate || new Date()));
   const entryId = existingEntry ? existingEntry.id : `cfs_inw_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
   const invoicedGrossKg = toExactWeight(params.invoicedGrossWeightKg);

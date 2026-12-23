@@ -31,7 +31,8 @@ import {
   getSuppliedShortFillsForInvoice,
   isEntryReadyForDispatch,
   cleanPalletNumber,
-  hasMissingPalletNumbers
+  hasMissingPalletNumbers,
+  getEntryInvoiceMonth
 } from '../utils/inventoryStore.ts';
 
 interface CompactInvoiceBlockProps {
@@ -576,7 +577,7 @@ export function CompactInvoiceBlock({
               #{entry.customInvoiceNo}
             </span>
             <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold border border-slate-200">
-              {entry.month || 'OCT'}
+              {getEntryInvoiceMonth(entry)}
             </span>
             {entry.invoiceNotes && entry.invoiceNotes.length > 0 && (
               <span

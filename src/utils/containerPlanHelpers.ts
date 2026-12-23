@@ -10,6 +10,7 @@ import type {
   PalletStockUnit
 } from '../types/index.ts';
 import { CONTAINER_SPECS } from '../types/index.ts';
+import { COMPANY_DEFAULTS } from '../config/companyDefaults.ts';
 import {
   buildShipmentFromInventoryInvoices,
   getCFSLedgerEntries,
@@ -927,12 +928,12 @@ export function buildStandardBlCargoDescription(s: ExtractedShipmentJSON): strin
   }
   sections.push(headerLines.join('\n'));
 
-  sections.push(cleanTechnicalName(s.productDescription) || 'LEAD ACID STORAGE BATTERIES');
+  sections.push(cleanTechnicalName(s.productDescription) || COMPANY_DEFAULTS.technicalName);
 
   if (brand) {
     sections.push(`BRAND: ${brand}`);
   }
-  const hs = s.hsnCode || (s as any).hsCode || '85071000';
+  const hs = s.hsnCode || (s as any).hsCode || COMPANY_DEFAULTS.hsnCode;
   if (hs) {
     sections.push(`H.S. CODE NO. ${hs}`);
   }
@@ -951,15 +952,15 @@ export function buildStandardBlCargoDescription(s: ExtractedShipmentJSON): strin
     sections.push(sbLines.join('\n'));
   }
 
-  const un = s.unNumber && s.unNumber.trim() ? s.unNumber.trim() : '2794';
-  const imo = s.imoClass ? s.imoClass : '8';
-  const pg = s.packingGroup ? s.packingGroup : 'III';
+  const un = s.unNumber && s.unNumber.trim() ? s.unNumber.trim() : COMPANY_DEFAULTS.unNumber;
+  const imo = s.imoClass ? s.imoClass : COMPANY_DEFAULTS.imoClass;
+  const pg = s.packingGroup ? s.packingGroup : COMPANY_DEFAULTS.packingGroup;
   sections.push(`UN NO. ${un}\nIMCO CLASS: ${imo}\nPG: ${pg}`);
 
   const rawFreight = s.freightTerms ? s.freightTerms.replace(/freight\s*/i, '').trim().toUpperCase() : 'COLLECT';
   sections.push(`FREIGHT ${rawFreight}`);
 
-  const freeTime = (s.freeTimeClause || '14 DAYS FREE TIME DETENTION AT DESTINATION')
+  const freeTime = (s.freeTimeClause || COMPANY_DEFAULTS.freeTimeClause)
     .replace(/^["“”']+|["“”']+$/g, '')
     .trim();
   sections.push(`“${freeTime}”`);

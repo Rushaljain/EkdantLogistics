@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { AccountMenuButton } from './AccountMenuButton.tsx';
 import { BrandLogo } from './BrandLogo.tsx';
+import { parseDateToTimestamp } from '../utils/dateUtils.ts';
 import { DispatchedContainersView } from './DispatchedContainersView.tsx';
 import { CfsRentsView } from './CfsRentsView.tsx';
 import { getDispatchedContainers } from '../utils/dispatchedContainersStore.ts';
@@ -68,7 +69,8 @@ import {
   getSuppliedShortFillsForInvoice,
   convertPendingInwardToShortfall,
   getInvoiceMissingUnits,
-  getInvoiceCartingStatus
+  getInvoiceCartingStatus,
+  getEntryInvoiceMonth
 } from '../utils/inventoryStore.ts';
 import { ManualInwardModal } from './ManualInwardModal.tsx';
 import { CompactInvoiceBlock } from './CompactInvoiceBlock.tsx';
@@ -85,21 +87,7 @@ interface WarehouseInventoryHubProps {
 }
 
 // Helper to parse dates into timestamp for filtering
-function parseDateStrToTime(str?: string): number | null {
-  if (!str) return null;
-  const s = String(str).trim();
-  const parts = s.split(/[./-]/);
-  if (parts.length === 3) {
-    if (parts[0].length === 4) {
-      const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-      return isNaN(d.getTime()) ? null : d.getTime();
-    }
-    const d = new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
-    return isNaN(d.getTime()) ? null : d.getTime();
-  }
-  const d = new Date(s);
-  return isNaN(d.getTime()) ? null : d.getTime();
-}
+const parseDateStrToTime = parseDateToTimestamp;
 
 /**
  * Computes exact shortfall metrics directly from entry.shortfalls (created in SHORT_FALL mode),
@@ -759,7 +747,7 @@ export function WarehouseInventoryHub({
     const toTime = dateTo ? new Date(`${dateTo}T23:59:59`).getTime() : null;
 
     return entries.filter((e) => {
-      if (selectedMonth !== 'ALL' && (e.month || '').toUpperCase() !== selectedMonth.toUpperCase()) {
+      if (selectedMonth !== 'ALL' && getEntryInvoiceMonth(e).toUpperCase() !== selectedMonth.toUpperCase()) {
         return false;
       }
       if (customerFilter !== 'ALL' && e.customer?.trim().toUpperCase() !== customerFilter.toUpperCase()) {
@@ -1184,7 +1172,7 @@ export function WarehouseInventoryHub({
     if (target) {
       setExpandedInventoryInvoiceIds((prev) => new Set(prev).add(target.id));
 
-      if (selectedMonth !== 'ALL' && target.month && target.month.toUpperCase() !== selectedMonth.toUpperCase()) {
+      if (selectedMonth !== 'ALL' && getEntryInvoiceMonth(target).toUpperCase() !== selectedMonth.toUpperCase()) {
         setSelectedMonth('ALL');
       }
       if (customerFilter !== 'ALL' && target.customer && target.customer.toUpperCase() !== customerFilter.toUpperCase()) {
@@ -1911,8 +1899,8 @@ export function WarehouseInventoryHub({
               </div>
             )}
 
-            {/* Month Filter for Section 4: Monthly Live Reports */}
-            {activeSection === 'reports' && (
+            {/* Month Filter (segregated by Invoice Date) for Inventory, Status Logs, and Monthly Reports */}
+            {(activeSection === 'inventory' || activeSection === 'status_logs' || activeSection === 'reports') && (
               <div className="flex items-center space-x-1.5 text-xs shrink-0">
                 <label htmlFor="month-select" className="text-content-secondary font-medium shrink-0">
                   Month:
@@ -1920,9 +1908,11 @@ export function WarehouseInventoryHub({
                 <div className="relative">
                   <select
                     id="month-select"
+                    data-testid="month-filter-select"
                     value={selectedMonth}
                     onChange={(e) => setSelectedMonth(e.target.value as CFSMonth)}
-                    className="pl-3 pr-8 py-1.5 bg-surface-secondary border border-divider rounded-lg font-semibold text-content-primary focus:outline-none focus:border-brand-primary cursor-pointer text-xs appearance-none shadow-2xs"
+                    className="pl-3 pr-8 py-1.5 bg-surface-secondary border border-divider rounded-lg font-medium text-content-primary focus:outline-none focus:border-brand-primary cursor-pointer text-xs appearance-none shadow-2xs"
+                    title="Filter monthly items based on Invoice Date"
                   >
                     <option value="ALL">All Months</option>
                     {CFS_MONTHS.filter((m) => m !== 'ALL').map((m) => (

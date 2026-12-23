@@ -8,6 +8,7 @@ import {
   type ExtractedPallet,
   type ContainerAllocation
 } from '../types/index.ts';
+import { COMPANY_DEFAULTS } from '../config/companyDefaults.ts';
 
 export interface KeywordRule {
   id: string;
@@ -487,26 +488,26 @@ export function sanitizeLegacyDeclarant(rawVal?: string, fallback = 'MR. AMIT PA
   if (/sujoy/i.test(val)) {
     return val
       .replace(/MR\.?\s*SUJOY(?:\s+(?:EXPORT\s+MANAGER|MANAGER\s*-?\s*EXPORTS?))?/gi, fallback)
-      .replace(/SUJOY/gi, 'MR. AMIT PAL');
+      .replace(/SUJOY/gi, COMPANY_DEFAULTS.emergencyContactName);
   }
   return val;
 }
 
 export function buildStandardDgCargoDescription(shipment: ExtractedShipmentJSON): string {
-  const rawUn = (shipment.unNumber && shipment.unNumber.trim()) ? shipment.unNumber.trim() : '2794';
+  const rawUn = (shipment.unNumber && shipment.unNumber.trim()) ? shipment.unNumber.trim() : COMPANY_DEFAULTS.unNumber;
   const rawDigits = rawUn.replace(/\D/g, '');
   const isBatteryCargo = /batter|acid/i.test(`${shipment.properShippingName || ''} ${shipment.productDescription || ''}`);
-  const unNo = (rawDigits === '2627' && isBatteryCargo) || rawDigits === '2794' ? '2794' : rawUn;
+  const unNo = (rawDigits === '2627' && isBatteryCargo) || rawDigits === COMPANY_DEFAULTS.unNumber ? COMPANY_DEFAULTS.unNumber : rawUn;
   const unDigits = unNo.replace(/\D/g, '');
-  const imdg = IMDG_UN_LOOKUP[unDigits] || IMDG_UN_LOOKUP['2794'];
-  const psn = (shipment.properShippingName || imdg?.properShippingName || 'BATTERIES, WET, FILLED WITH ACID').trim();
+  const imdg = IMDG_UN_LOOKUP[unDigits] || IMDG_UN_LOOKUP[COMPANY_DEFAULTS.unNumber];
+  const psn = (shipment.properShippingName || imdg?.properShippingName || COMPANY_DEFAULTS.properShippingName).trim();
   const rawTech = (shipment.productDescription || '').trim();
   const techName = cleanTechnicalName(rawTech && rawTech.toLowerCase() !== psn.toLowerCase() ? rawTech : '');
-  const imoClass = (shipment.imoClass || imdg?.imoClass || '8').trim();
-  const rawEms = (shipment.emsNumber || imdg?.emsNumber || 'F-A, S-B').trim();
+  const imoClass = (shipment.imoClass || imdg?.imoClass || COMPANY_DEFAULTS.imoClass).trim();
+  const rawEms = (shipment.emsNumber || imdg?.emsNumber || COMPANY_DEFAULTS.emsNumber).trim();
   const cleanEms = rawEms ? rawEms.replace(/,/g, '-').replace(/\s+/g, '') : 'F-A-S-B';
 
-  let unPkg = (shipment.unPackingCode || '4G/Z 30/S/**IND/K/19700134').trim();
+  let unPkg = (shipment.unPackingCode || COMPANY_DEFAULTS.unPackingCode).trim();
   if (unPkg.includes('19700007')) {
     unPkg = unPkg.replace('19700007', '19700134');
   }
@@ -518,8 +519,8 @@ export function buildStandardDgCargoDescription(shipment: ExtractedShipmentJSON)
   const outerCount = livePalletCount || shipment.totalPallets || shipment.outerPackagingCount || 0;
   const innerCount = liveBoxCount || shipment.totalBoxes || shipment.innerPackageCount || shipment.totalPackages || 0;
   const rawPhone = (shipment.emergencyContactPhone || '').trim();
-  const emergencyContactPhone = !rawPhone || /9830/i.test(rawPhone) ? '9051157489' : rawPhone;
-  const emergencyContactName = sanitizeLegacyDeclarant(shipment.emergencyContactName, 'MR. AMIT PAL');
+  const emergencyContactPhone = !rawPhone || /9830/i.test(rawPhone) ? COMPANY_DEFAULTS.emergencyContactPhone : rawPhone;
+  const emergencyContactName = sanitizeLegacyDeclarant(shipment.emergencyContactName, COMPANY_DEFAULTS.emergencyContactName);
 
   const lines: string[] = [
     `PROPER SHIPPING NAME(PSN): ${psn}`,
@@ -529,7 +530,7 @@ export function buildStandardDgCargoDescription(shipment: ExtractedShipmentJSON)
     `UN NO: ${unNo}`,
     `EMS: ${cleanEms}`,
     `MARINE POLLUTANT : ${shipment.marinePollutant ? 'YES' : 'NA'}`,
-    `UN PACKING CODE: ${unPkg || '4G/Z 30/S/**IND/K/19700134'}`,
+    `UN PACKING CODE: ${unPkg || COMPANY_DEFAULTS.unPackingCode}`,
     'PG (Packaging Group) : N.A',
     `OUTER: ${outerCount} PALLETS`,
     `INNER: ${innerCount} CORRUGATED BOXES`,

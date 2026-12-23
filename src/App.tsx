@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, Suspense } from 'react';
 import { Key, X, Save } from 'lucide-react';
 import type {
   UploadMode,
@@ -49,11 +49,11 @@ import {
 // UI Components
 import type { PageId } from './components/NavigationSidebar.tsx';
 import { WorkspacePage } from './components/WorkspacePage.tsx';
-import { FilesPage } from './components/FilesPage.tsx';
-import { FormatAdderPage } from './components/FormatAdderPage.tsx';
-import { WarehouseInventoryHub } from './components/WarehouseInventoryHub.tsx';
-import { DocumentVaultPage } from './components/DocumentVaultPage.tsx';
-import { ActivityLogsPage } from './components/ActivityLogsPage.tsx';
+const FilesPage = React.lazy(() => import('./components/FilesPage.tsx').then((m) => ({ default: m.FilesPage })));
+const FormatAdderPage = React.lazy(() => import('./components/FormatAdderPage.tsx').then((m) => ({ default: m.FormatAdderPage })));
+const WarehouseInventoryHub = React.lazy(() => import('./components/WarehouseInventoryHub.tsx').then((m) => ({ default: m.WarehouseInventoryHub })));
+const DocumentVaultPage = React.lazy(() => import('./components/DocumentVaultPage.tsx').then((m) => ({ default: m.DocumentVaultPage })));
+const ActivityLogsPage = React.lazy(() => import('./components/ActivityLogsPage.tsx').then((m) => ({ default: m.ActivityLogsPage })));
 import {
   syncStage2FieldsToLedger,
   subscribeInventoryRealtime
@@ -808,6 +808,13 @@ export function App(): React.JSX.Element {
           </div>
         )}
 
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center min-h-[60vh] text-xs font-medium text-content-secondary">
+              Loading module...
+            </div>
+          }
+        >
         {effectiveActivePage === 'inventory' && (
           <WarehouseInventoryHub
             onLoadShipmentIntoWorkspace={handleLoadShipmentFromWarehouse}
@@ -865,6 +872,7 @@ export function App(): React.JSX.Element {
             onExecuteFormatUpload={handleExecuteFormatUpload}
           />
         )}
+        </Suspense>
       </div>
 
       {/* API Key Modal (Admin / IT only) */}

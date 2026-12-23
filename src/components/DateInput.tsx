@@ -1,45 +1,6 @@
 import React, { useRef } from 'react';
 import { Calendar } from 'lucide-react';
-
-function parseDateToIso(str?: string | null): string {
-  if (!str) return '';
-  const trimmed = str.trim();
-  if (!trimmed) return '';
-
-  // Check if already YYYY-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    return trimmed;
-  }
-
-  // Check DD.MM.YYYY or DD/MM/YYYY or DD-MM-YYYY or DD/MM/YY
-  const parts = trimmed.split(/[./-]/);
-  if (parts.length === 3) {
-    if (parts[0].length === 4) {
-      // YYYY-MM-DD
-      return `${parts[0]}-${parts[1].padStart(2, '0')}-${parts[2].padStart(2, '0')}`;
-    }
-    const day = parts[0].padStart(2, '0');
-    const month = parts[1].padStart(2, '0');
-    let year = parts[2];
-    if (year.length === 2) {
-      year = `20${year}`;
-    }
-    if (year.length === 4) {
-      return `${year}-${month}-${day}`;
-    }
-  }
-
-  // Fallback to Date parser
-  const d = new Date(trimmed);
-  if (!isNaN(d.getTime())) {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  }
-
-  return '';
-}
+import { parseDateToIso } from '../utils/dateUtils.ts';
 
 interface DateInputProps {
   value: string;
