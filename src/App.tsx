@@ -475,19 +475,33 @@ export function App(): React.JSX.Element {
     const derivedBl = deriveBLManifestFromDG(derivedDg, undefined, updated);
     setBlManifest(derivedBl);
 
-    // Clear VGM overrides so live calculation propagates to manifests
-    const clearVgmOverrides = (prev: Record<string, string>) => {
+    // Clear live container/cargo overrides so Container Plan updates propagate cleanly to DG & BL
+    const clearStalePlanOverrides = (prev: Record<string, string>) => {
       const next = { ...prev };
       for (const k of Object.keys(next)) {
         const kLower = k.toLowerCase();
-        if (kLower.includes('vgm') || kLower.includes('total_gross') || kLower.includes('incl_tare')) {
+        if (
+          kLower.includes('vgm') ||
+          kLower.includes('total_gross') ||
+          kLower.includes('incl_tare') ||
+          kLower === 'bl_description_of_goods' ||
+          kLower === 'bl_marks_and_numbers' ||
+          kLower === 'bl_container_marks' ||
+          kLower === 'shipping_marks' ||
+          kLower === 'box_14_shipping_marks' ||
+          kLower === 'box_15_package_details' ||
+          kLower === 'box_16_gross_mass_kg' ||
+          kLower === 'box_17_net_mass_kg' ||
+          kLower === 'box_16_seal_number' ||
+          kLower === 'box_19_container_and_seal_number'
+        ) {
           delete next[k];
         }
       }
       return next;
     };
-    setDgCustomOverrides(clearVgmOverrides);
-    setBlCustomOverrides(clearVgmOverrides);
+    setDgCustomOverrides(clearStalePlanOverrides);
+    setBlCustomOverrides(clearStalePlanOverrides);
   };
 
   // Format adder execution

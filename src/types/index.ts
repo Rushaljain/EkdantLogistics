@@ -94,6 +94,7 @@ export interface ContainerAllocation {
   maxPallets?: number;
   tareWeightKg: number;
   bookingNumber?: string;
+  shippingBillEntries?: Array<{ number: string; date: string }>;
   palletIndices?: number[];
   pallets: Pallet[];
   assignedPalletIds: string[];

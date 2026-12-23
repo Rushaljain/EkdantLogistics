@@ -71,6 +71,7 @@ export interface ContainerItem {
   containerType: ContainerType;
   tareWeightKg: number;
   bookingNumber?: string;
+  shippingBillEntries?: Array<{ number: string; date: string }>;
   palletIndices?: number[];
 }
 
@@ -159,6 +160,7 @@ export function ContainerBayWorkspace({
         containerType: '20GP' as ContainerType,
         tareWeightKg: c.tareWeightKg || 0,
         bookingNumber: sanitizeRef(c.bookingNumber || shipmentJson.bookingNumber),
+        shippingBillEntries: c.shippingBillEntries,
         palletIndices: c.palletIndices || []
       }));
     }
@@ -679,6 +681,7 @@ export function ContainerBayWorkspace({
         maxPallets: GP_SPECS.maxPallets,
         pallets: cPallets as any,
         assignedPalletIds: cPallets.map((p) => p.palletNumber),
+        shippingBillEntries: c.shippingBillEntries,
         totalGrossWeightKg: cGross,
         totalNetWeightKg: cNet,
         totalPackages: cBoxes,
@@ -688,6 +691,26 @@ export function ContainerBayWorkspace({
         hasDangerousGoods: false
       };
     });
+
+    const mergedSbPairs: Array<{ number: string; date: string }> = [];
+    const seenSbKeys = new Set<string>();
+    const addSbPair = (pair: { number?: string; date?: string }) => {
+      const num = (pair.number || '').trim();
+      if (!num) return;
+      const dt = (pair.date || '').trim();
+      const key = `${num.toUpperCase()}::${dt}`;
+      if (!seenSbKeys.has(key)) {
+        seenSbKeys.add(key);
+        mergedSbPairs.push({ number: num, date: dt });
+      }
+    };
+    containers.forEach((c) => {
+      (c.shippingBillEntries || []).forEach(addSbPair);
+    });
+    shippingBillEntries.forEach(addSbPair);
+
+    const resolvedTotalPallets = allocatedList.length > 0 ? allocatedList.length : targetPallets.length;
+    const resolvedTotalBoxes = totalAllBoxes > 0 ? totalAllBoxes : (targetPallets.length === 0 ? 0 : baseShipment.totalBoxes);
 
     const updated: ExtractedShipmentJSON = {
       ...baseShipment,
@@ -699,14 +722,22 @@ export function ContainerBayWorkspace({
       vesselName: vesselName.trim(),
       voyageNumber: voyageNumber.trim(),
       bookingNumber: bookingNumber.trim(),
-      shippingBillNumbers: shippingBillNumbers.trim(),
-      shippingBillDate: shippingBillDate.trim(),
-      shippingBillEntries: shippingBillEntries.map((e) => ({ number: e.number.trim(), date: e.date.trim() })),
+      shippingBillNumbers: mergedSbPairs.length > 0
+        ? mergedSbPairs.map((p) => p.number).join(', ')
+        : shippingBillNumbers.trim(),
+      shippingBillDate: mergedSbPairs.length > 0
+        ? mergedSbPairs.map((p) => p.date).join(', ')
+        : shippingBillDate.trim(),
+      shippingBillEntries: mergedSbPairs.length > 0
+        ? mergedSbPairs
+        : shippingBillEntries.map((e) => ({ number: e.number.trim(), date: e.date.trim() })),
       stuffingDate: stuffingDate.trim(),
       portGateInDate: portGateInDate.trim(),
-      totalPallets: allocatedList.length > 0 ? allocatedList.length : targetPallets.length,
-      totalBoxes: totalAllBoxes > 0 ? totalAllBoxes : (targetPallets.length === 0 ? 0 : baseShipment.totalBoxes),
-      totalPackages: totalAllBoxes > 0 ? totalAllBoxes : (targetPallets.length === 0 ? 0 : baseShipment.totalPackages),
+      totalPallets: resolvedTotalPallets,
+      outerPackagingCount: resolvedTotalPallets,
+      totalBoxes: resolvedTotalBoxes,
+      totalPackages: resolvedTotalBoxes,
+      innerPackageCount: resolvedTotalBoxes,
       grossWeightKg: totalAllGross > 0 ? toExactWeight(totalAllGross) : (targetPallets.length === 0 ? 0 : baseShipment.grossWeightKg),
       netWeightKg: totalAllNet > 0 ? toExactWeight(totalAllNet) : (targetPallets.length === 0 ? 0 : baseShipment.netWeightKg),
       shippingMarks: updatedMarks,
@@ -2006,6 +2037,7 @@ export function ContainerBayWorkspace({
       containerType: '20GP',
       tareWeightKg: c.tareWeightKg || GP_SPECS.tareWeightKg,
       bookingNumber: c.bookingNumber || restShipment.bookingNumber || '',
+      shippingBillEntries: c.shippingBillEntries,
       palletIndices: c.palletIndices || []
     }));
     setContainers(restoredConts);
@@ -3289,6 +3321,7 @@ export function ContainerBayWorkspace({
                     setShippingBillEntries(next.shippingBillEntries);
                     setShippingBillNumbers(next.shippingBillNumbers);
                     setShippingBillDate(next.shippingBillDate);
+                    updateActiveContainer({ shippingBillEntries: next.shippingBillEntries });
                   }}
                 />
 

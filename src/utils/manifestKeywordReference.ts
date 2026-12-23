@@ -335,11 +335,13 @@ export function normalizeShippingMarksWithPalletRanges(
     return false;
   };
 
-  const baseLines = (rawMarks || '')
+  const preJoinedMarks = (rawMarks || '').replace(/([A-Z0-9_/-]*\d+[A-Z0-9_/-]*)\s*[-–]\s*\r?\n\s*([A-Z0-9_/-]*\d+[A-Z0-9_/-]*)/gi, '$1 - $2');
+  const baseLines = preJoinedMarks
     .split(/\r?\n/)
     .map((line) => line.replace(/^\s*PALLET\s*NOS?:\s*/i, '').trim())
     .filter((line) => {
       if (!line) return false;
+      if (hasPallets && /^[A-Z0-9_/-]*\d+[A-Z0-9_/-]*\s*[-–]\s*$/i.test(line)) return false;
       if (isStandalonePalletRangeLine(line)) return false;
       return true;
     });
@@ -475,8 +477,26 @@ export function cleanTechnicalName(desc?: string): string {
  * Guarantees no "AUTOMOTIVE", no commercial brand/marketing text, no shipping marks,
  * and zero repeated sections/lines.
  */
+/**
+ * Migrates legacy/stale declarant or emergency contact strings (e.g. SUJOY)
+ * to the active Export Manager while preserving any custom operator name.
+ */
+export function sanitizeLegacyDeclarant(rawVal?: string, fallback = 'MR. AMIT PAL EXPORT MANAGER'): string {
+  const val = (rawVal || '').trim();
+  if (!val) return fallback;
+  if (/sujoy/i.test(val)) {
+    return val
+      .replace(/MR\.?\s*SUJOY(?:\s+(?:EXPORT\s+MANAGER|MANAGER\s*-?\s*EXPORTS?))?/gi, fallback)
+      .replace(/SUJOY/gi, 'MR. AMIT PAL');
+  }
+  return val;
+}
+
 export function buildStandardDgCargoDescription(shipment: ExtractedShipmentJSON): string {
-  const unNo = (shipment.unNumber && shipment.unNumber.trim()) ? shipment.unNumber.trim() : '2794';
+  const rawUn = (shipment.unNumber && shipment.unNumber.trim()) ? shipment.unNumber.trim() : '2794';
+  const rawDigits = rawUn.replace(/\D/g, '');
+  const isBatteryCargo = /batter|acid/i.test(`${shipment.properShippingName || ''} ${shipment.productDescription || ''}`);
+  const unNo = (rawDigits === '2627' && isBatteryCargo) || rawDigits === '2794' ? '2794' : rawUn;
   const unDigits = unNo.replace(/\D/g, '');
   const imdg = IMDG_UN_LOOKUP[unDigits] || IMDG_UN_LOOKUP['2794'];
   const psn = (shipment.properShippingName || imdg?.properShippingName || 'BATTERIES, WET, FILLED WITH ACID').trim();
@@ -491,10 +511,15 @@ export function buildStandardDgCargoDescription(shipment: ExtractedShipmentJSON)
     unPkg = unPkg.replace('19700007', '19700134');
   }
 
-  const outerCount = shipment.outerPackagingCount || shipment.totalPallets || shipment.pallets?.length || 0;
-  const innerCount = shipment.innerPackageCount || shipment.totalBoxes || shipment.totalPackages || 0;
-  const emergencyContactPhone = (shipment.emergencyContactPhone || '').trim() || '9051157489';
-  const emergencyContactName = (shipment.emergencyContactName || '').trim() || 'MR. AMIT PAL';
+  const livePalletCount = shipment.pallets && shipment.pallets.length > 0 ? shipment.pallets.length : 0;
+  const liveBoxCount = shipment.pallets && shipment.pallets.length > 0
+    ? shipment.pallets.reduce((s, p) => s + (p.boxCount || 0), 0)
+    : 0;
+  const outerCount = livePalletCount || shipment.totalPallets || shipment.outerPackagingCount || 0;
+  const innerCount = liveBoxCount || shipment.totalBoxes || shipment.innerPackageCount || shipment.totalPackages || 0;
+  const rawPhone = (shipment.emergencyContactPhone || '').trim();
+  const emergencyContactPhone = !rawPhone || /9830/i.test(rawPhone) ? '9051157489' : rawPhone;
+  const emergencyContactName = sanitizeLegacyDeclarant(shipment.emergencyContactName, 'MR. AMIT PAL');
 
   const lines: string[] = [
     `PROPER SHIPPING NAME(PSN): ${psn}`,
@@ -784,10 +809,17 @@ export function normalizeShipmentState(raw: ExtractedShipmentJSON): ExtractedShi
     // Strip redundant leading "UN" or "UN NO" prefix so raw code is clean
     clean.unNumber = clean.unNumber.replace(/^(?:UN\s*(?:NO\.?)?\s*[:.-]?\s*)+/i, '').trim();
     const unDigits = clean.unNumber.replace(/\D/g, '');
-    if (unDigits === '2794') {
+    const isBatteryCargo = /batter|acid/i.test(`${clean.properShippingName || ''} ${clean.productDescription || ''}`);
+    if (unDigits === '2794' || (unDigits === '2627' && (isBatteryCargo || !clean.properShippingName))) {
       clean.unNumber = '2794';
     } else if (unDigits.length === 4) {
       clean.unNumber = unDigits;
+    }
+    if (clean.dgDeclarantName && /sujoy/i.test(clean.dgDeclarantName)) {
+      clean.dgDeclarantName = sanitizeLegacyDeclarant(clean.dgDeclarantName);
+    }
+    if (clean.emergencyContactName && /sujoy/i.test(clean.emergencyContactName)) {
+      clean.emergencyContactName = sanitizeLegacyDeclarant(clean.emergencyContactName, 'MR. AMIT PAL');
     }
     const imdgRef = IMDG_UN_LOOKUP[clean.unNumber] || IMDG_UN_LOOKUP[unDigits];
 

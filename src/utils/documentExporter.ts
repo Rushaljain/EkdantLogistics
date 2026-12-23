@@ -11,6 +11,7 @@ import {
   normalizeShippingMarksWithPalletRanges,
   buildStandardDgCargoDescription,
   sanitizeDgCargoOverride,
+  sanitizeLegacyDeclarant,
   getTodayDgFormattedDate
 } from './manifestKeywordReference.ts';
 import { buildStandardBlCargoDescription } from './containerPlanHelpers.ts';
@@ -1201,9 +1202,16 @@ export async function generatePopulatedDocxBlob(
       return fallback;
     };
 
-    const outerCount = shipment.outerPackagingCount || shipment.totalPallets || shipment.pallets?.length || 0;
-    const innerCount = shipment.innerPackageCount || shipment.totalBoxes || shipment.totalPackages || 0;
-    const unNo = (shipment.unNumber && shipment.unNumber.trim()) ? shipment.unNumber.trim() : '2794';
+    const livePalletCount = shipment.pallets && shipment.pallets.length > 0 ? shipment.pallets.length : 0;
+    const liveBoxCount = shipment.pallets && shipment.pallets.length > 0
+      ? shipment.pallets.reduce((s, p) => s + (p.boxCount || 0), 0)
+      : 0;
+    const outerCount = livePalletCount || shipment.totalPallets || shipment.outerPackagingCount || 0;
+    const innerCount = liveBoxCount || shipment.totalBoxes || shipment.innerPackageCount || shipment.totalPackages || 0;
+    const rawUnCandidate = val('box_15_un_number', val('un_number', shipment.unNumber || '')).trim();
+    const rawUnDigits = rawUnCandidate.replace(/\D/g, '');
+    const isBatteryCargo = /batter|acid/i.test(`${shipment.properShippingName || ''} ${shipment.productDescription || ''}`);
+    const unNo = !rawUnCandidate || (rawUnDigits === '2627' && isBatteryCargo) || rawUnDigits === '2794' ? '2794' : rawUnCandidate;
     const psn = shipment.properShippingName || 'BATTERIES, WET, FILLED WITH ACID';
     const techName = cleanTechnicalName(shipment.productDescription);
     const imoClass = shipment.imoClass || '8';
@@ -1244,22 +1252,13 @@ export async function generatePopulatedDocxBlob(
     } else {
       const cName = cFull || shipment.consigneeName || '';
       let cAddr = shipment.consigneeAddress || '';
-      if (!cAddr) {
-        if (/nickel/i.test(cName)) {
-          cAddr = 'AUTO 1- A Member of KAPICO Group\nKuwait 00000 Kuwait';
-        } else if (shipment.finalDestination || shipment.portOfDischarge) {
-          cAddr = shipment.finalDestination || shipment.portOfDischarge || '';
-        }
+      if (!cAddr && (shipment.finalDestination || shipment.portOfDischarge)) {
+        cAddr = shipment.finalDestination || shipment.portOfDischarge || '';
       }
       fullConsigneeSource = cAddr ? `${cName}\n${cAddr}` : cName;
     }
     const cParsed = parseCleanConsigneeBlock(fullConsigneeSource, shipment.consigneeName || '');
-    let consigneeAddrCombined = [cParsed.addr1, cParsed.addr2, cParsed.addr3].filter(Boolean).join('\n') || shipment.consigneeAddress || '';
-    if (!consigneeAddrCombined && /nickel/i.test(cParsed.name || shipment.consigneeName || '')) {
-      consigneeAddrCombined = 'AUTO 1- A Member of KAPICO Group\nKuwait 00000 Kuwait';
-      cParsed.addr1 = 'AUTO 1- A Member of KAPICO Group';
-      cParsed.addr2 = 'Kuwait 00000 Kuwait';
-    }
+    const consigneeAddrCombined = [cParsed.addr1, cParsed.addr2, cParsed.addr3].filter(Boolean).join('\n') || shipment.consigneeAddress || '';
 
     const carrierDefault = isOneLine
       ? 'ONE LINE'
@@ -1282,7 +1281,7 @@ export async function generatePopulatedDocxBlob(
     const defaultDeclarant = isMscLine ? 'MR. AMIT PAL / EXPORT MANAGER' : 'MR. AMIT PAL EXPORT MANAGER';
     const declarant = (!rawDecl || /exide/i.test(rawDecl) || rawDecl === shipment.shipperName)
       ? defaultDeclarant
-      : rawDecl;
+      : sanitizeLegacyDeclarant(rawDecl, defaultDeclarant);
 
     const generatedCargo = buildStandardDgCargoDescription(shipment);
     const rawMarks = val('box_14_shipping_marks', '');
@@ -1328,8 +1327,8 @@ export async function generatePopulatedDocxBlob(
       netMass: formatWeightWithKgs(val('box_17_net_mass_kg', val('box_17_net_mass', '')), shipment.netWeightKg),
       cube: '',
       totalCube: '',
-      unPackingCode: '',
-      unCode: '',
+      unPackingCode: val('un_packing_code', shipment.unPackingCode || '4G/Z 30/S/**IND/K/19700134'),
+      unCode: val('un_code', unNo),
       containerNo: deduplicateTokens(val('box_19_container_and_seal_number', val('box_19_container_number', shipment.containerNumber || ''))),
       sealNo: deduplicateTokens(val('box_16_seal_number', shipment.sealNumber || '')),
       containerType: val('box_17_container_size_type', isDiamond ? '01X20 GP' : (isOneLine || isMscLine ? "1x20'" : (isNomination || isVstar ? '20 GP' : (shipment.containerType || "20' GP")))),
@@ -1501,12 +1500,8 @@ export async function generatePopulatedBlDocxBlob(
     const cLines = (consignee || '').split('\n').map((l) => l.trim()).filter(Boolean);
     const cName = shipment.consigneeName || (cLines.length > 0 ? cLines[0] : '');
     let cAddr = cLines.length > 1 ? cLines.slice(1).join('\n') : (shipment.consigneeAddress || '');
-    if (!cAddr) {
-      if (cName.toLowerCase().includes('nickel')) {
-        cAddr = 'AUTO 1- A Member of KAPICO Group\nKuwait 00000 Kuwait';
-      } else if (shipment.finalDestination || shipment.portOfDischarge) {
-        cAddr = shipment.finalDestination || shipment.portOfDischarge || '';
-      }
+    if (!cAddr && (shipment.finalDestination || shipment.portOfDischarge)) {
+      cAddr = shipment.finalDestination || shipment.portOfDischarge || '';
     }
 
     // 3. Notify Party Name & Address resolution
@@ -1649,9 +1644,16 @@ export async function exportManifestToDocx(
           }
         }
 
-        const outerCount = shipment.outerPackagingCount || shipment.totalPallets || shipment.pallets?.length || 0;
-        const innerCount = shipment.innerPackageCount || shipment.totalBoxes || shipment.totalPackages || 0;
-        const unNo = (shipment.unNumber && shipment.unNumber.trim()) ? shipment.unNumber.trim() : '2794';
+        const livePalletCount = shipment.pallets && shipment.pallets.length > 0 ? shipment.pallets.length : 0;
+        const liveBoxCount = shipment.pallets && shipment.pallets.length > 0
+          ? shipment.pallets.reduce((s, p) => s + (p.boxCount || 0), 0)
+          : 0;
+        const outerCount = livePalletCount || shipment.totalPallets || shipment.outerPackagingCount || 0;
+        const innerCount = liveBoxCount || shipment.totalBoxes || shipment.innerPackageCount || shipment.totalPackages || 0;
+        const rawUnCandidate = val('box_15_un_number', val('un_number', shipment.unNumber || '')).trim();
+        const rawUnDigits = rawUnCandidate.replace(/\D/g, '');
+        const isBatteryCargo = /batter|acid/i.test(`${shipment.properShippingName || ''} ${shipment.productDescription || ''}`);
+        const unNo = !rawUnCandidate || (rawUnDigits === '2627' && isBatteryCargo) || rawUnDigits === '2794' ? '2794' : rawUnCandidate;
         const psn = shipment.properShippingName || 'BATTERIES, WET, FILLED WITH ACID';
         const techName = cleanTechnicalName(shipment.productDescription);
         const imoClass = shipment.imoClass || '8';
@@ -1674,7 +1676,7 @@ export async function exportManifestToDocx(
         );
         const declarant = (!rawDeclExcel || /exide/i.test(rawDeclExcel) || rawDeclExcel === shipment.shipperName)
           ? defaultDeclarant
-          : rawDeclExcel;
+          : sanitizeLegacyDeclarant(rawDeclExcel, defaultDeclarant);
 
         const shipperCompany = shipment.shipperName || 'EXIDE INDUSTRIES LTD';
         const defaultShipperDeclarant = tmplId === 'KMTC_DG'
@@ -1684,7 +1686,7 @@ export async function exportManifestToDocx(
         const rawShipperDecl = val('box_22_declarant_details', '');
         const shipperDeclarant = (!rawShipperDecl || (/exide/i.test(rawShipperDecl) && !/amit\s*pal/i.test(rawShipperDecl)))
           ? defaultShipperDeclarant
-          : rawShipperDecl;
+          : sanitizeLegacyDeclarant(rawShipperDecl, defaultShipperDeclarant);
 
         const placeDate = normalizeDgPlaceDate(val('box_22_place_date', shipment.dgDeclarationPlaceAndDate || ''));
 
@@ -1736,8 +1738,8 @@ export async function exportManifestToDocx(
           hazardClass: imoClass,
           subsidiaryRisk: 'NA',
           packingGroup: pg,
-          unPackingCode: '',
-          unCode: '',
+          unPackingCode: val('un_packing_code', shipment.unPackingCode || '4G/Z 30/S/**IND/K/19700134'),
+          unCode: val('un_code', unNo),
           emsNo: ems,
           flashPoint: 'NA',
           marinePollutant: shipment.marinePollutant ? 'YES' : 'NA',
