@@ -28,8 +28,10 @@ export function parseFlexibleDate(dateStr?: string | null): Date | null {
       }
     }
   }
+  // Reject bare numeric strings like "1123" that JS Date() parses as ancient years (e.g. 1123 AD)
+  if (/^\d+$/.test(s)) return null;
   const iso = new Date(s);
-  if (isNaN(iso.getTime())) return null;
+  if (isNaN(iso.getTime()) || iso.getFullYear() < 2000 || iso.getFullYear() > 2100) return null;
   return new Date(iso.getFullYear(), iso.getMonth(), iso.getDate());
 }
 
