@@ -1,0 +1,474 @@
+import * as XLSX from 'xlsx';
+import type { CFSLedgerEntry, InventoryMovementRecord } from '../types/index.ts';
+import { logAppActivity } from './activityLogger.ts';
+import {
+  type CFSMonth,
+  formatToDDMMYYYY,
+  getEntryInvoiceMonth,
+  resolveEarliestPalletTruckingSummary
+} from './inventoryStore.ts';
+/**
+ * 1-Click Multi-Tab Unified 25-Column Master Report Export (.xlsx)
+ * Consolidates CFS Stock and Carting into a single master sheet with zero row loss.
+ * Includes Grouped 2-Row Headers and Live Excel Formulas (=F3-L3, =G3-M3, =+L3-P3, =+M3-Q3)
+ */
+export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth: CFSMonth = 'ALL'): void {
+  const wb = XLSX.utils.book_new();
+
+  const monthsToExport: string[] = targetMonth === 'ALL'
+    ? Array.from(new Set(entries.map((e) => getEntryInvoiceMonth(e) || 'OCT'))).filter(Boolean)
+    : [targetMonth];
+
+  if (monthsToExport.length === 0) {
+    monthsToExport.push('OCT');
+  }
+
+  // Helper to build a sheet for a given set of rows
+  const buildSheetForRows = (rows: CFSLedgerEntry[]) => {
+    const wsData: any[][] = [];
+
+    // Row 1: Merged Group Headers (25 Columns)
+    wsData.push([
+      'Shipment Identity', '', '', '', '', // 1-5 (A-E)
+      'EIL Invoiced Qty', '',             // 6-7 (F-G)
+      'Gate-In & Carting Details', '', '', '', '', '', // 8-13 (H-M)
+      'Factory Shortfall', '',            // 14-15 (N-O)
+      'Dispatch & Stuffing', '', '', '', '', '', // 16-21 (P-U)
+      'Live Balance & Ageing', '', '', '' // 22-25 (V-Y)
+    ]);
+
+    // Row 2: Detailed 25 Columns
+    wsData.push([
+      'Sr. No.',                      // 1 (A)
+      'Custom Invoice No.',           // 2 (B)
+      'Invoice Date',                 // 3 (C)
+      'Customer / Buyer',             // 4 (D)
+      'Destination / POD',            // 5 (E)
+      'Invoiced Pallets',             // 6 (F)
+      'Invoiced Batteries',           // 7 (G)
+      'Truck Reporting Date',         // 8 (H)
+      'Carting In Date',              // 9 (I)
+      'Vehicle / Truck No.',          // 10 (J)
+      'Carting Slip / Gate Pass No.', // 11 (K)
+      'Actual Received Pallets',      // 12 (L)
+      'Actual Received Batteries',    // 13 (M)
+      'Shortfall Pallets',            // 14 (N = F - L)
+      'Shortfall Batteries',          // 15 (O = G - M)
+      'Stuffed Pallets',              // 16 (P)
+      'Stuffed Batteries',            // 17 (Q)
+      'Stuffing Date',                // 18 (R)
+      'Container No.',                // 19 (S)
+      'Seal No.',                     // 20 (T)
+      'Shipping Bill No. & Date',     // 21 (U)
+      'Balance Pallets',              // 22 (V = L - P)
+      'Balance Batteries',            // 23 (W = M - Q)
+      'Days in CFS',                  // 24 (X)
+      'Remarks'                       // 25 (Y)
+    ]);
+
+    // Row 3+: Data Rows with Live Formulas (Every unique row is preserved intact)
+    rows.forEach((e, idx) => {
+      const r = idx + 3; // 1-based Excel row number
+      const invoiceDate = e.invoiceDate || (e.createdAt ? formatToDDMMYYYY(new Date(e.createdAt)) : '');
+      const firstTruck = resolveEarliestPalletTruckingSummary(e.pallets);
+      const effectiveCartingDate = firstTruck.cartingInDate || e.cartingInDate || '';
+      const truckDate = firstTruck.truckReportingDate || e.truckReportingDate || e.lastPltRecdDate || effectiveCartingDate || '';
+      const effectiveVehicleNo = firstTruck.vehicleNo || e.vehicleNo || '';
+      const slipNo = firstTruck.cartingSlipNo || e.cartingSlipNo || e.gateInStatus || '';
+      const sbSummary = [e.shippingBillNo, e.shippingBillDate].filter(Boolean).join(' / ');
+      const combinedRemarks = [e.remarks, e.unloadingRemarks].filter(Boolean).join(' | ');
+
+      wsData.push([
+        idx + 1,                                       // 1: Sr. No.
+        e.customInvoiceNo || '',                       // 2: Custom Invoice No.
+        invoiceDate,                                   // 3: Invoice Date
+        e.customer || '',                              // 4: Customer / Buyer
+        e.pod || '',                                   // 5: Destination / POD
+        e.invoicedPallets || 0,                        // 6: Invoiced Pallets
+        e.invoicedBatteries || 0,                      // 7: Invoiced Batteries
+        truckDate,                                     // 8: Truck Reporting Date
+        effectiveCartingDate,                          // 9: Carting In Date
+        effectiveVehicleNo,                            // 10: Vehicle / Truck No.
+        slipNo,                                        // 11: Carting Slip / Gate Pass No.
+        e.actualReceivedPallets || 0,                  // 12: Actual Received Pallets
+        e.actualReceivedBatteries || 0,                // 13: Actual Received Batteries
+        { f: `F${r}-L${r}` },                          // 14: Shortfall Pallets formula
+        { f: `G${r}-M${r}` },                          // 15: Shortfall Batteries formula
+        e.actualStuffedPallets || 0,                   // 16: Stuffed Pallets
+        e.actualStuffedBatteries || 0,                 // 17: Stuffed Batteries
+        e.stuffingDate || '',                          // 18: Stuffing Date
+        e.containerNo || '',                           // 19: Container No.
+        e.sealNo || '',                                // 20: Seal No.
+        sbSummary,                                     // 21: Shipping Bill No. & Date
+        { f: `+L${r}-P${r}` },                         // 22: Balance Pallets formula
+        { f: `+M${r}-Q${r}` },                         // 23: Balance Batteries formula
+        e.daysInCFS || 0,                              // 24: Days in CFS
+        combinedRemarks                                // 25: Remarks
+      ]);
+    });
+
+    const ws = XLSX.utils.aoa_to_sheet(wsData);
+
+    // Apply header merges (25 columns)
+    ws['!merges'] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 4 } },  // 1-5: Shipment Identity (A-E)
+      { s: { r: 0, c: 5 }, e: { r: 0, c: 6 } },  // 6-7: EIL Invoiced Qty (F-G)
+      { s: { r: 0, c: 7 }, e: { r: 0, c: 12 } }, // 8-13: Gate-In & Carting Details (H-M)
+      { s: { r: 0, c: 13 }, e: { r: 0, c: 14 } },// 14-15: Factory Shortfall (N-O)
+      { s: { r: 0, c: 15 }, e: { r: 0, c: 20 } },// 16-21: Dispatch & Stuffing (P-U)
+      { s: { r: 0, c: 21 }, e: { r: 0, c: 24 } } // 22-25: Live Balance & Ageing (V-Y)
+    ];
+
+    // Set 25 column widths
+    ws['!cols'] = [
+      { wch: 8 },  // 1: Sr. No.
+      { wch: 20 }, // 2: Custom Invoice No.
+      { wch: 14 }, // 3: Invoice Date
+      { wch: 26 }, // 4: Customer / Buyer
+      { wch: 16 }, // 5: Destination / POD
+      { wch: 14 }, // 6: Invoiced Pallets
+      { wch: 16 }, // 7: Invoiced Batteries
+      { wch: 16 }, // 8: Truck Reporting Date
+      { wch: 16 }, // 9: Carting In Date
+      { wch: 18 }, // 10: Vehicle / Truck No.
+      { wch: 22 }, // 11: Carting Slip / Gate Pass No.
+      { wch: 16 }, // 12: Actual Received Pallets
+      { wch: 16 }, // 13: Actual Received Batteries
+      { wch: 15 }, // 14: Shortfall Pallets
+      { wch: 15 }, // 15: Shortfall Batteries
+      { wch: 14 }, // 16: Stuffed Pallets
+      { wch: 16 }, // 17: Stuffed Batteries
+      { wch: 14 }, // 18: Stuffing Date
+      { wch: 16 }, // 19: Container No.
+      { wch: 14 }, // 20: Seal No.
+      { wch: 24 }, // 21: Shipping Bill No. & Date
+      { wch: 15 }, // 22: Balance Pallets
+      { wch: 16 }, // 23: Balance Batteries
+      { wch: 12 }, // 24: Days in CFS
+      { wch: 24 }  // 25: Remarks
+    ];
+
+    return ws;
+  };
+
+  // If ALL selected, prepend Master All sheet
+  if (targetMonth === 'ALL') {
+    const masterWs = buildSheetForRows(entries);
+    XLSX.utils.book_append_sheet(wb, masterWs, 'MASTER REPORT ALL');
+  }
+
+  // Add individual month sheets
+  monthsToExport.forEach((month) => {
+    const monthRows = entries.filter((e) => getEntryInvoiceMonth(e).toUpperCase() === month.toUpperCase());
+    const sheetTitle = `CFS ${month}`;
+    const ws = buildSheetForRows(monthRows.length > 0 ? monthRows : entries);
+    XLSX.utils.book_append_sheet(wb, ws, sheetTitle.slice(0, 31));
+  });
+
+  const timestamp = formatToDDMMYYYY(new Date()).replace(/\./g, '-');
+  const fileName = `CFS_Unified_Master_Report_${targetMonth}_${timestamp}.xlsx`;
+  XLSX.writeFile(wb, fileName);
+  logAppActivity({
+    category: 'EXPORT',
+    action: 'Exported Master Report (.xlsx)',
+    summary: `Exported Unified Master CFS Report (${targetMonth})`,
+    details: { fileName, targetMonth, totalEntries: entries.length }
+  });
+}
+
+/**
+ * 1-Click Multi-Tab .xlsx Export matching CFS STOCK REPORT 2026-2027 (2).xlsx
+ * Includes Grouped 2-Row Headers and Live Excel Formulas (=C3-E3, =D3-F3, =+E3-J3, =+F3-K3, =T3-I3)
+ */
+export function exportCFSStockReportXlsx(entries: CFSLedgerEntry[], targetMonth: CFSMonth = 'ALL'): void {
+  const wb = XLSX.utils.book_new();
+
+  const monthsToExport: string[] = targetMonth === 'ALL'
+    ? Array.from(new Set(entries.map((e) => getEntryInvoiceMonth(e) || 'OCT'))).filter(Boolean)
+    : [targetMonth];
+
+  if (monthsToExport.length === 0) {
+    monthsToExport.push('OCT');
+  }
+
+  // Helper to build a sheet for a given set of rows
+  const buildSheetForRows = (rows: CFSLedgerEntry[]) => {
+    const wsData: any[][] = [];
+
+    // Row 1: Merged Group Headers (Matching Client Specification)
+    wsData.push([
+      '', // Col A (Customer)
+      '', // Col B (Custom Invoice No)
+      'As received from EIL-', // Col C-D
+      '',
+      'Actual Received from', // Col E-F
+      '',
+      'Short fall', // Col G-H
+      '',
+      '', // Col I (Carting in Date)
+      'Actual Stuffed Qty', // Col J-K
+      '',
+      'Balance Qty', // Col L-M
+      '',
+      '', // Col N (Shipping Bill No)
+      '', // Col O (Date)
+      '', // Col P (Container No)
+      '', // Col Q (Seal No)
+      '', // Col R (Stuffing Date)
+      '', // Col S (Pick-up Date)
+      '', // Col T (Gate-in Date)
+      '', // Col U (No of Days in CFS)
+      '' // Col V (Remark)
+    ]);
+
+    // Row 2: Detailed 22 Columns (Matching Client Specification)
+    wsData.push([
+      'Customer', // 1
+      'Custom Invoice No', // 2
+      'No of Pallets', // 3 (C)
+      'No of Batteries', // 4 (D)
+      'No of Pallets', // 5 (E)
+      'No of Batteries', // 6 (F)
+      'No of Pallets', // 7 (G = C - E)
+      'No of Batteries', // 8 (H = D - F)
+      'Carting in Date', // 9 (I)
+      'No of Pallets', // 10 (J)
+      'No of Batteries', // 11 (K)
+      'No of Pallets', // 12 (L = E - J)
+      'No of Batteries', // 13 (M = F - K)
+      'Shipping Bill No', // 14 (N)
+      'Date', // 15 (O)
+      'Container No', // 16 (P)
+      'Seal No', // 17 (Q)
+      'Stuffing Date', // 18 (R)
+      'Pick-up Date', // 19 (S)
+      'Gate-in Date', // 20 (T)
+      'No of Days in CFS', // 21 (U = T - I)
+      'Remark' // 22 (V)
+    ]);
+
+    // Row 3+: Data Rows with Live Formulas
+    rows.forEach((e, idx) => {
+      const r = idx + 3; // 1-based Excel row number
+      wsData.push([
+        e.customer || '',
+        e.customInvoiceNo || '',
+        e.invoicedPallets || 0,
+        e.invoicedBatteries || 0,
+        e.actualReceivedPallets || 0,
+        e.actualReceivedBatteries || 0,
+        { f: `C${r}-E${r}` }, // Shortfall pallets formula
+        { f: `D${r}-F${r}` }, // Shortfall batteries formula
+        e.cartingInDate || '',
+        e.actualStuffedPallets || 0,
+        e.actualStuffedBatteries || 0,
+        { f: `+E${r}-J${r}` }, // Balance pallets formula
+        { f: `+F${r}-K${r}` }, // Balance batteries formula
+        e.shippingBillNo || '',
+        e.shippingBillDate || '',
+        e.containerNo || '',
+        e.sealNo || '',
+        e.stuffingDate || '',
+        e.pickupDate || '',
+        e.portGateInDate || '',
+        e.portGateInDate ? { f: `T${r}-I${r}` } : (e.daysInCFS || 0), // Days in CFS
+        e.remarks || ''
+      ]);
+    });
+
+    const ws = XLSX.utils.aoa_to_sheet(wsData);
+
+    // Apply header merges
+    ws['!merges'] = [
+      { s: { r: 0, c: 2 }, e: { r: 0, c: 3 } }, // As received from EIL-Export
+      { s: { r: 0, c: 4 }, e: { r: 0, c: 5 } }, // Actual Received from Factory
+      { s: { r: 0, c: 6 }, e: { r: 0, c: 7 } }, // Short fall
+      { s: { r: 0, c: 9 }, e: { r: 0, c: 10 } }, // Actual Stuffed Qty
+      { s: { r: 0, c: 11 }, e: { r: 0, c: 12 } } // Balance Qty
+    ];
+
+    // Set column widths
+    ws['!cols'] = [
+      { wch: 18 }, // Customer
+      { wch: 18 }, // Custom Invoice No
+      { wch: 12 }, // Inv Plt
+      { wch: 14 }, // Inv Bat
+      { wch: 12 }, // Rec Plt
+      { wch: 14 }, // Rec Bat
+      { wch: 12 }, // Short Plt
+      { wch: 14 }, // Short Bat
+      { wch: 14 }, // Carting Date
+      { wch: 12 }, // Stf Plt
+      { wch: 14 }, // Stf Bat
+      { wch: 12 }, // Bal Plt
+      { wch: 14 }, // Bal Bat
+      { wch: 16 }, // SB No
+      { wch: 12 }, // SB Date
+      { wch: 16 }, // Cont No
+      { wch: 14 }, // Seal No
+      { wch: 14 }, // Stuffing Date
+      { wch: 14 }, // Pickup Date
+      { wch: 14 }, // Gate-in Date
+      { wch: 16 }, // Days in CFS
+      { wch: 22 } // Remarks
+    ];
+
+    return ws;
+  };
+
+  // Add individual month sheets
+  monthsToExport.forEach((month) => {
+    const monthRows = entries.filter((e) => getEntryInvoiceMonth(e).toUpperCase() === month.toUpperCase());
+    const sheetTitle = `CFS STOCK ${month}`;
+    const ws = buildSheetForRows(monthRows.length > 0 ? monthRows : entries);
+    XLSX.utils.book_append_sheet(wb, ws, sheetTitle.slice(0, 31));
+  });
+
+  // If ALL selected, also prepend master ALL sheet
+  if (targetMonth === 'ALL') {
+    const masterWs = buildSheetForRows(entries);
+    XLSX.utils.book_append_sheet(wb, masterWs, 'CFS STOCK MASTER');
+  }
+
+  const filename = `CFS_STOCK_REPORT_${targetMonth}_${Date.now()}.xlsx`;
+  XLSX.writeFile(wb, filename);
+}
+
+/**
+ * 1-Click 17-Column .xlsx Export matching CFS CARTING REPORT OCT  2026 (1).xlsx
+ */
+export function exportCFSCartingReportXlsx(entries: CFSLedgerEntry[]): void {
+  const wb = XLSX.utils.book_new();
+
+  const wsData: any[][] = [];
+
+  // Title / Blank Row 1
+  wsData.push([]);
+
+  // Row 2: Exact 17 Columns from Reference Sheet
+  wsData.push([
+    'INVOICE NO.', // 1 (A)
+    'CONSIGNEE', // 2 (B)
+    '', // 3
+    '', // 4
+    '', // 5
+    'POD', // 6 (F)
+    'GROSS WEIGHT', // 7 (G)
+    'TOTAL BATTERIES', // 8 (H)
+    'Total Pallet Quantity', // 9 (I)
+    'Received pallets', // 10 (J)
+    'pending plt qty', // 11 (K)
+    'STATUS', // 12 (L)
+    'CARTING DATE ', // 13 (M)
+    'VEHICLE NO.', // 14 (N)
+    'LAST PLT RECD', // 15 (O)
+    'DATE', // 16 (P)
+    'VEHICLE NO' // 17 (Q)
+  ]);
+
+  // Row 3+: Data Rows
+  entries.forEach((e) => {
+    wsData.push([
+      e.customInvoiceNo || '',
+      e.customer || '',
+      '',
+      '',
+      '',
+      e.pod || '',
+      e.invoicedGrossWeightKg || 0,
+      e.invoicedBatteries || 0,
+      e.invoicedPallets || 0,
+      e.actualReceivedPallets || 0,
+      e.shortfallPallets || 0,
+      e.gateInStatus || '1',
+      e.cartingInDate || '',
+      e.vehicleNo || '',
+      e.lastPltRecdDate || '',
+      e.secondVehicleDate || '',
+      e.secondVehicleNo || ''
+    ]);
+  });
+
+  const ws = XLSX.utils.aoa_to_sheet(wsData);
+
+  ws['!cols'] = [
+    { wch: 16 }, // Invoice
+    { wch: 18 }, // Consignee
+    { wch: 4 },
+    { wch: 4 },
+    { wch: 4 },
+    { wch: 14 }, // POD
+    { wch: 14 }, // Gross Wt
+    { wch: 16 }, // Total Bat
+    { wch: 18 }, // Total Plt
+    { wch: 16 }, // Rec Plt
+    { wch: 16 }, // Pending Plt
+    { wch: 10 }, // Status
+    { wch: 14 }, // Carting Date
+    { wch: 16 }, // Vehicle No
+    { wch: 14 }, // Last Plt Recd
+    { wch: 14 }, // Date
+    { wch: 16 } // Vehicle No 2
+  ];
+
+  XLSX.utils.book_append_sheet(wb, ws, 'CFS CARTING REPORT');
+
+  const filename = `CFS_CARTING_REPORT_${Date.now()}.xlsx`;
+  XLSX.writeFile(wb, filename);
+}
+
+
+export function exportCFSMovementLogsXlsx(records: InventoryMovementRecord[]): void {
+  const rows = records.map((r) => ({
+    'Received Date': r.receivedDate || r.movementDate || '-',
+    'Dispatched Date': r.dispatchedDate || '-',
+    'Status': r.status === 'DISPATCHED' ? 'Dispatched' : r.status === 'PARTIAL_DISPATCHED' ? 'Partial Dispatched' : 'In Stock',
+    'Customer / Consignee': r.customer,
+    'Custom Invoice No.': r.customInvoiceNo,
+    'Model / Description': r.modelDescription,
+    'Pallets': r.pallets,
+    'Units': r.batteries,
+    'Gross Weight (kg)': r.grossWeightKg || 0,
+    'Container No.': r.containerNo || '-',
+    'Seal No.': r.sealNo || '-',
+    'Shipping Bill No.': r.shippingBillNo || '-',
+    'SB Date': r.shippingBillDate || '-',
+    'Vehicle / Haulier': r.vehicleNo || '-',
+    'Remaining Balance (Plt)': r.remainingBalancePallets,
+    'Remaining Balance (Units)': r.remainingBalanceBatteries,
+    'Remarks': r.remarks || ''
+  }));
+
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws['!cols'] = [
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 16 },
+    { wch: 28 },
+    { wch: 18 },
+    { wch: 25 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 22 },
+    { wch: 24 },
+    { wch: 22 }
+  ];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Movement Logs');
+  const today = formatToDDMMYYYY(new Date()).replace(/\./g, '-');
+  const fileName = `CFS_Inventory_Logs_${today}.xlsx`;
+  XLSX.writeFile(wb, fileName);
+  logAppActivity({
+    category: 'EXPORT',
+    action: 'Exported Inventory Logs (.xlsx)',
+    summary: `Downloaded CFS Inventory Movement Logs spreadsheet`,
+    details: { fileName, rows: records.length }
+  });
+}

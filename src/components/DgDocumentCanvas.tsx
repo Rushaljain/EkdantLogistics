@@ -13,6 +13,7 @@ import {
   buildTemplateCargoBlock
 } from '../utils/dgTemplates.ts';
 import { sanitizeDgCargoOverride, getTodayDgFormattedDate } from '../utils/manifestKeywordReference.ts';
+import { COMPANY_DEFAULTS } from '../config/companyDefaults.ts';
 
 interface DgDocumentCanvasProps {
   shipmentJson: ExtractedShipmentJSON;
@@ -23,10 +24,10 @@ interface DgDocumentCanvasProps {
 }
 
 function getCleanShipperValue(shipment: ExtractedShipmentJSON): string {
-  const sName = shipment.shipperName || 'EXIDE INDUSTRIES LIMITED';
+  const sName = shipment.shipperName || COMPANY_DEFAULTS.shipperName;
   let sAddr = shipment.shipperAddress || '';
   if (!sAddr && /exide/i.test(sName)) {
-    sAddr = 'EXIDE HOUSE, 59/E, CHOWRINGHEE ROAD\nKOLKATA - 700 020, WEST BENGAL, INDIA';
+    sAddr = COMPANY_DEFAULTS.shipperAddress;
   }
   const full = `${sName}\n${sAddr}${
     shipment.shipperIec ? `\nIEC: ${shipment.shipperIec}` : ''
@@ -133,9 +134,11 @@ export function DgDocumentCanvas({
 
   const normalizePlaceDate = (val?: string) => {
     if (!val || !val.trim() || val.trim() === '---') {
-      return `Mumbai, India / ${getTodayDgFormattedDate()}`;
+      return `${COMPANY_DEFAULTS.placeOfDeclarationCity} / ${getTodayDgFormattedDate()}`;
     }
-    return val.replace(/nhava\s*sh?eva(,\s*india)?/gi, 'Mumbai, India').replace(/Mumbai,\s*India,\s*India/gi, 'Mumbai, India');
+    return val
+      .replace(/nhava\s*sh?eva(,\s*india)?/gi, COMPANY_DEFAULTS.placeOfDeclarationCity)
+      .replace(/Mumbai,\s*India,\s*India/gi, COMPANY_DEFAULTS.placeOfDeclarationCity);
   };
 
   // Helper to read field value prioritizing custom override -> active shipment state
@@ -324,9 +327,9 @@ export function DgDocumentCanvas({
                   value={getVal(
                     'box_20_container_packing_certificate',
                     isKmtc
-                      ? `MR. AMIT PAL / MANAGER EXPORTS\n${activeShipment.shipperName || 'EXIDE INDUSTRIES LTD'}`
+                      ? `${COMPANY_DEFAULTS.emergencyContactName} / MANAGER EXPORTS\n${activeShipment.shipperName || 'EXIDE INDUSTRIES LTD'}`
                       : isCmaCgm
-                      ? `MR. AMIT PAL, Manager - Exports, Tel: +91 9051157489\n${activeShipment.shipperName || 'EXIDE INDUSTRIES LTD'}`
+                      ? `${COMPANY_DEFAULTS.emergencyContactName}, Manager - Exports, Tel: +91 ${COMPANY_DEFAULTS.emergencyContactPhone}\n${activeShipment.shipperName || 'EXIDE INDUSTRIES LTD'}`
                       : `${activeShipment.dgDeclarantName || 'AUTHORIZED SIGNATORY'}\n${activeShipment.shipperName || ''}`
                   )}
                   onChange={(val) => handleUpdate('box_20_container_packing_certificate', val, 'dgDeclarantName')}
@@ -493,9 +496,9 @@ export function DgDocumentCanvas({
                   value={getVal(
                     'box_22_declarant_details',
                     isKmtc
-                      ? `MR. AMIT PAL / MANAGER EXPORT / ${(activeShipment.shipperName || 'EXIDE INDUSTRIES LTD').toUpperCase()}`
+                      ? `${COMPANY_DEFAULTS.emergencyContactName} / MANAGER EXPORT / ${(activeShipment.shipperName || 'EXIDE INDUSTRIES LTD').toUpperCase()}`
                       : isCmaCgm
-                      ? `MR. AMIT PAL, Manager - Exports, Tel: +91 9051157489`
+                      ? `${COMPANY_DEFAULTS.emergencyContactName}, Manager - Exports, Tel: +91 ${COMPANY_DEFAULTS.emergencyContactPhone}`
                       : `${activeShipment.dgDeclarantName || 'AUTHORIZED SIGNATORY'}\n${activeShipment.shipperName || ''}`
                   )}
                   onChange={(val) => handleUpdate('box_22_declarant_details', val, 'dgDeclarantName')}
@@ -709,7 +712,7 @@ export function DgDocumentCanvas({
                   value={getVal(
                     'box_9_place_of_receipt',
                     (isOneLine || isMscLine)
-                      ? `EMERGENCY CONTACT NUMBER : : MR. AMIT PAL MOB : ${activeShipment.emergencyContactPhone || '9051157489'}`
+                      ? `EMERGENCY CONTACT NUMBER : : ${COMPANY_DEFAULTS.emergencyContactName} MOB : ${activeShipment.emergencyContactPhone || COMPANY_DEFAULTS.emergencyContactPhone}`
                       : (activeShipment.emergencyContactPhone ? `EMERGENCY CONTACT NUMBER: ${activeShipment.emergencyContactPhone}` : '')
                   )}
                   onChange={(val) => handleUpdate('box_9_place_of_receipt', val, 'emergencyContactPhone')}
@@ -848,8 +851,8 @@ export function DgDocumentCanvas({
                     value={getVal(
                       'box_20_container_packing_certificate',
                       isMscLine
-                        ? `${activeShipment.shipperName || 'EXIDE INDUSTRIES LIMITED'}\nMR. AMIT PAL / EXPORT MANAGER`
-                        : `${activeShipment.shipperName || 'EXIDE INDUSTRIES LIMITED'}\nMR. AMIT PAL EXPORT MANAGER`
+                        ? `${activeShipment.shipperName || COMPANY_DEFAULTS.shipperName}\n${COMPANY_DEFAULTS.declarantNameSlash}`
+                        : `${activeShipment.shipperName || COMPANY_DEFAULTS.shipperName}\n${COMPANY_DEFAULTS.declarantName}`
                     )}
                     onChange={(val) => handleUpdate('box_20_container_packing_certificate', val, 'dgDeclarantName')}
                     multiline
@@ -903,8 +906,8 @@ export function DgDocumentCanvas({
                     value={getVal(
                       'box_22_declarant_details_and_signature',
                       isMscLine
-                        ? `${activeShipment.shipperName || 'EXIDE INDUSTRIES LIMITED'}\nMR. AMIT PAL / EXPORT MANAGER`
-                        : `${activeShipment.shipperName || 'EXIDE INDUSTRIES LIMITED'}\nMR. AMIT PAL EXPORT MANAGER`
+                        ? `${activeShipment.shipperName || COMPANY_DEFAULTS.shipperName}\n${COMPANY_DEFAULTS.declarantNameSlash}`
+                        : `${activeShipment.shipperName || COMPANY_DEFAULTS.shipperName}\n${COMPANY_DEFAULTS.declarantName}`
                     )}
                     onChange={(val) => handleUpdate('box_22_declarant_details_and_signature', val, 'dgDeclarantName')}
                     multiline
