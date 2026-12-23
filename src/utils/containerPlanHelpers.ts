@@ -819,8 +819,24 @@ export interface ShippingBillPair {
 }
 
 /**
- * Parses comma/slash-separated shippingBillNumbers & shippingBillDate (or explicit shippingBillEntries)
- * into clean 1:1 paired rows for UI editing and document formatting.
+ * Cleans a single raw Shipping Bill token: strips repeated "SB NO." prefixes
+ * and extracts any inline "DT. DD/MM/YYYY" date into { number, date }.
+ */
+function cleanSingleShippingBillToken(rawToken: string): { number: string; inlineDate: string } {
+  let token = (rawToken || '').trim();
+  let inlineDate = '';
+  const dtMatch = token.match(/\b(?:DT\.?|DATE)\s*[:.-]?\s*(\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\b/i);
+  if (dtMatch) {
+    inlineDate = dtMatch[1].trim();
+    token = token.replace(dtMatch[0], '').trim();
+  }
+  token = token.replace(/^(?:SB\.?\s*NO\.?\s*[:.-]?\s*)+/i, '').trim();
+  return { number: token, inlineDate };
+}
+
+/**
+ * Parses comma/newline-separated shippingBillNumbers & shippingBillDate (or explicit shippingBillEntries)
+ * into clean 1:1 paired rows for UI editing and document formatting without splitting DD/MM/YYYY dates on "/".
  */
 export function parseShippingBillPairs(
   sbNumbers?: string,
@@ -829,25 +845,34 @@ export function parseShippingBillPairs(
   defaultDate = ''
 ): ShippingBillPair[] {
   if (sbEntries && sbEntries.length > 0) {
-    return sbEntries.map((e, idx) => ({
-      number: (e.number || '').trim(),
-      date: (e.date || (idx === 0 ? defaultDate : '')).trim()
-    }));
+    return sbEntries.map((e, idx) => {
+      const cleaned = cleanSingleShippingBillToken(e.number || '');
+      const dt = (e.date || cleaned.inlineDate || (idx === 0 && cleaned.number ? defaultDate : '')).trim();
+      return {
+        number: cleaned.number,
+        date: dt
+      };
+    });
   }
 
   const rawNums = (sbNumbers || '')
-    .split(/[,/]/)
-    .map((s) => s.trim());
+    .split(/[,\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
   const rawDates = (sbDates || '')
-    .split(/[,]/)
+    .split(/[,\n]/)
     .map((s) => s.trim());
+
+  if (rawNums.length === 0 && rawDates.every((d) => !d)) {
+    return [{ number: '', date: defaultDate }];
+  }
 
   const count = Math.max(1, rawNums.length, rawDates.filter(Boolean).length);
   const pairs: ShippingBillPair[] = [];
   for (let i = 0; i < count; i++) {
-    const num = rawNums[i] ?? '';
-    const dt = rawDates[i] ?? (i === 0 ? (rawDates[0] || defaultDate) : '');
-    pairs.push({ number: num, date: dt });
+    const cleaned = cleanSingleShippingBillToken(rawNums[i] ?? '');
+    const dt = (cleaned.inlineDate || rawDates[i] || (i === 0 && cleaned.number ? (rawDates[0] || defaultDate) : '')).trim();
+    pairs.push({ number: cleaned.number, date: dt });
   }
   return pairs;
 }

@@ -198,12 +198,12 @@ export function ContainerBayWorkspace({
   const [bookingNumber, setBookingNumber] = useState<string>(sanitizeRef(shipmentJson.bookingNumber));
   const [shippingBillNumbers, setShippingBillNumbers] = useState<string>(shipmentJson.shippingBillNumbers || '');
   const [shippingBillDate, setShippingBillDate] = useState<string>(
-    shipmentJson.shippingBillDate || shipmentJson.invoiceDates?.[0] || ''
+    shipmentJson.shippingBillDate || ''
   );
   const [shippingBillEntries, setShippingBillEntries] = useState<Array<{ number: string; date: string }>>(() =>
     parseShippingBillPairs(
       shipmentJson.shippingBillNumbers,
-      shipmentJson.shippingBillDate || shipmentJson.invoiceDates?.[0] || '',
+      shipmentJson.shippingBillDate || '',
       shipmentJson.shippingBillEntries
     )
   );
@@ -2058,11 +2058,11 @@ export function ContainerBayWorkspace({
     setVoyageNumber(restShipment.voyageNumber || '');
     setBookingNumber(restShipment.bookingNumber || '');
     setShippingBillNumbers(restShipment.shippingBillNumbers || '');
-    setShippingBillDate(restShipment.shippingBillDate || restShipment.invoiceDates?.[0] || '');
+    setShippingBillDate(restShipment.shippingBillDate || '');
     setShippingBillEntries(
       parseShippingBillPairs(
         restShipment.shippingBillNumbers,
-        restShipment.shippingBillDate || restShipment.invoiceDates?.[0] || '',
+        restShipment.shippingBillDate || '',
         restShipment.shippingBillEntries
       )
     );
