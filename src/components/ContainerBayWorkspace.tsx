@@ -50,6 +50,7 @@ import {
   resolvePalletInvoiceNumber,
   resolveLedgerPalletIdsForWorkspacePallets,
   parseShippingBillPairs,
+  serializeShippingBillPairs,
   getSavedContainerPlans,
   upsertSavedContainerPlan,
   deleteSavedContainerPlan,
@@ -152,6 +153,12 @@ export function ContainerBayWorkspace({
   // Only load explicit containers from saved plans / dispatched shipments; newly staged stock starts with 0 containers.
   const initialContainers: ContainerItem[] = useMemo(() => {
     if (shipmentJson.containers && shipmentJson.containers.length > 0) {
+      const anyContHasSb = shipmentJson.containers.some(
+        (c) => Array.isArray(c.shippingBillEntries) && c.shippingBillEntries.length > 0
+      );
+      const fallbackSbs = !anyContHasSb && (shipmentJson.shippingBillNumbers || (shipmentJson.shippingBillEntries && shipmentJson.shippingBillEntries.length > 0))
+        ? parseShippingBillPairs(shipmentJson.shippingBillNumbers, shipmentJson.shippingBillDate || '', shipmentJson.shippingBillEntries)
+        : undefined;
       return shipmentJson.containers.map((c, idx) => ({
         id: c.id || `container-${idx + 1}`,
         label: c.label || `Container ${idx + 1}`,
@@ -160,7 +167,9 @@ export function ContainerBayWorkspace({
         containerType: '20GP' as ContainerType,
         tareWeightKg: c.tareWeightKg || 0,
         bookingNumber: sanitizeRef(c.bookingNumber || shipmentJson.bookingNumber),
-        shippingBillEntries: c.shippingBillEntries,
+        shippingBillEntries: c.shippingBillEntries && c.shippingBillEntries.length > 0
+          ? c.shippingBillEntries
+          : (idx === 0 ? fallbackSbs : undefined),
         palletIndices: c.palletIndices || []
       }));
     }
@@ -200,13 +209,39 @@ export function ContainerBayWorkspace({
   const [shippingBillDate, setShippingBillDate] = useState<string>(
     shipmentJson.shippingBillDate || ''
   );
-  const [shippingBillEntries, setShippingBillEntries] = useState<Array<{ number: string; date: string }>>(() =>
-    parseShippingBillPairs(
+  const [shippingBillEntries, setShippingBillEntries] = useState<Array<{ number: string; date: string }>>(() => {
+    const firstCont = initialContainers[0];
+    if (firstCont?.shippingBillEntries && firstCont.shippingBillEntries.length > 0) {
+      return firstCont.shippingBillEntries;
+    }
+    return parseShippingBillPairs(
       shipmentJson.shippingBillNumbers,
       shipmentJson.shippingBillDate || '',
       shipmentJson.shippingBillEntries
-    )
-  );
+    );
+  });
+
+  const selectActiveContainer = (nextId: string, overrideContainers?: ContainerItem[]) => {
+    const sourceList = overrideContainers || containers;
+    const syncedList = activeContainerId
+      ? sourceList.map((c) =>
+          c.id === activeContainerId ? { ...c, shippingBillEntries } : c
+        )
+      : sourceList;
+    if (!overrideContainers && activeContainerId && nextId !== activeContainerId) {
+      setContainers(syncedList);
+    }
+    const targetCont = syncedList.find((c) => c.id === nextId);
+    const nextPairs =
+      targetCont?.shippingBillEntries && targetCont.shippingBillEntries.length > 0
+        ? targetCont.shippingBillEntries
+        : [{ number: '', date: '' }];
+    const serialized = serializeShippingBillPairs(nextPairs);
+    setShippingBillEntries(serialized.shippingBillEntries);
+    setShippingBillNumbers(serialized.shippingBillNumbers);
+    setShippingBillDate(serialized.shippingBillDate);
+    setActiveContainerId(nextId);
+  };
   const [stuffingDate, setStuffingDate] = useState<string>(
     shipmentJson.stuffingDate || getTodayFormattedDDMMYYYY()
   );
@@ -704,10 +739,12 @@ export function ContainerBayWorkspace({
         mergedSbPairs.push({ number: num, date: dt });
       }
     };
-    containers.forEach((c) => {
+    const effectiveContainersForSb = containers.map((c) =>
+      c.id === activeContainerId ? { ...c, shippingBillEntries } : c
+    );
+    effectiveContainersForSb.forEach((c) => {
       (c.shippingBillEntries || []).forEach(addSbPair);
     });
-    shippingBillEntries.forEach(addSbPair);
 
     const resolvedTotalPallets = allocatedList.length > 0 ? allocatedList.length : targetPallets.length;
     const resolvedTotalBoxes = totalAllBoxes > 0 ? totalAllBoxes : (targetPallets.length === 0 ? 0 : baseShipment.totalBoxes);
@@ -1544,8 +1581,9 @@ export function ContainerBayWorkspace({
       tareWeightKg: Math.max(0, Number(containerForm.tareWeightKg) || 0),
       bookingNumber
     };
-    setContainers((prev) => [...prev, newCont]);
-    setActiveContainerId(newId);
+    const nextContainers = [...containers, newCont];
+    setContainers(nextContainers);
+    selectActiveContainer(newId, nextContainers);
     setShowContainerForm(false);
   };
 
@@ -1554,7 +1592,7 @@ export function ContainerBayWorkspace({
     const remaining = containers.filter((c) => c.id !== idToDelete);
     setContainers(remaining);
     if (activeContainerId === idToDelete) {
-      setActiveContainerId(remaining[0]?.id || '');
+      selectActiveContainer(remaining[0]?.id || '', remaining);
     }
     setPalletAllocationMap((prev) => {
       const next = { ...prev };
@@ -2854,13 +2892,13 @@ export function ContainerBayWorkspace({
                   <div
                     key={cont.id}
                     data-container-id={cont.id}
-                    onClick={() => setActiveContainerId(cont.id)}
+                    onClick={() => selectActiveContainer(cont.id)}
                     onDragOver={(e) => {
                       e.preventDefault();
                       e.dataTransfer.dropEffect = 'move';
                       if (dragOverContainerId !== cont.id) {
                         setDragOverContainerId(cont.id);
-                        setActiveContainerId(cont.id);
+                        selectActiveContainer(cont.id);
                       }
                     }}
                     onDragLeave={(e) => {
@@ -2874,7 +2912,7 @@ export function ContainerBayWorkspace({
                       const pNum = e.dataTransfer.getData('text/plain') || draggedPalletNumber;
                       if (pNum) {
                         movePalletToContainer(pNum, cont.id);
-                        setActiveContainerId(cont.id);
+                        selectActiveContainer(cont.id);
                       }
                       setDragOverContainerId(null);
                       setDraggedPalletNumber(null);
