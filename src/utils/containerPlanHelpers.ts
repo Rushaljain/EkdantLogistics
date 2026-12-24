@@ -968,4 +968,117 @@ export function buildStandardBlCargoDescription(s: ExtractedShipmentJSON): strin
   return sections.join('\n\n');
 }
 
+export interface SavedPlanOverlapMatch {
+  plan: SavedContainerPlan;
+  matchedPalletCount: number;
+  matchedPalletNumbers: string[];
+  matchedInvoices: string[];
+}
+
+/**
+ * Checks whether any pallets (or invoices when pallet IDs are absent) in a warehouse shipment
+ * are already present in a SavedContainerPlan in the Dispatch Tool.
+ */
+export function findSavedPlanOverlapForShipment(
+  shipment: ExtractedShipmentJSON,
+  plans?: SavedContainerPlan[]
+): SavedPlanOverlapMatch | null {
+  const savedPlans = plans ?? getSavedContainerPlans();
+  if (!savedPlans || savedPlans.length === 0) return null;
+
+  const targetPalletIds = new Set<string>([
+    ...(shipment.selectedPalletIds || []).filter(Boolean),
+    ...(shipment.pallets || []).map((p) => p.id).filter((id): id is string => Boolean(id))
+  ]);
+
+  const targetPalletKeys = new Set<string>();
+  const targetPalletNumberMap = new Map<string, string>();
+  (shipment.pallets || []).forEach((p) => {
+    const pNum = String(p.palletNumber || '').trim().toUpperCase();
+    if (!pNum || pNum === 'NULL') return;
+    const inv = (p.invoiceNumber || shipment.invoiceNumbers?.[0] || '').trim().toUpperCase();
+    const key = inv ? `${inv}::${pNum}` : pNum;
+    targetPalletKeys.add(key);
+    targetPalletNumberMap.set(key, String(p.palletNumber || '').trim());
+  });
+
+  const targetInvoices = new Set<string>(
+    (shipment.invoiceNumbers || [])
+      .map((inv) => inv.trim().toUpperCase())
+      .filter(Boolean)
+  );
+
+  let bestMatch: SavedPlanOverlapMatch | null = null;
+
+  for (const plan of savedPlans) {
+    const planPalletIds = new Set<string>([
+      ...(plan.reservedLedgerPalletIds || []).filter(Boolean),
+      ...(plan.shipmentJson?.selectedPalletIds || []).filter(Boolean),
+      ...(plan.shipmentJson?.pallets || []).map((p) => p.id).filter((id): id is string => Boolean(id))
+    ]);
+
+    const planPalletKeys = new Set<string>();
+    const planPalletNumberById = new Map<string, string>();
+    (plan.shipmentJson?.pallets || []).forEach((p) => {
+      const pNum = String(p.palletNumber || '').trim();
+      const pNumUpper = pNum.toUpperCase();
+      if (p.id && pNum) {
+        planPalletNumberById.set(p.id, pNum);
+      }
+      if (!pNumUpper || pNumUpper === 'NULL') return;
+      const inv = (p.invoiceNumber || plan.shipmentJson?.invoiceNumbers?.[0] || '').trim().toUpperCase();
+      planPalletKeys.add(inv ? `${inv}::${pNumUpper}` : pNumUpper);
+    });
+
+    const matchedPalletNumbersSet = new Set<string>();
+    targetPalletIds.forEach((id) => {
+      if (planPalletIds.has(id)) {
+        const label =
+          planPalletNumberById.get(id) ||
+          (shipment.pallets || []).find((p) => p.id === id)?.palletNumber ||
+          id;
+        matchedPalletNumbersSet.add(String(label).trim());
+      }
+    });
+    targetPalletKeys.forEach((key) => {
+      if (planPalletKeys.has(key)) {
+        matchedPalletNumbersSet.add(targetPalletNumberMap.get(key) || key);
+      }
+    });
+
+    const planInvoices = new Set<string>(
+      (plan.shipmentJson?.invoiceNumbers || [])
+        .map((inv) => inv.trim().toUpperCase())
+        .filter(Boolean)
+    );
+    const matchedInvoices: string[] = [];
+    targetInvoices.forEach((inv) => {
+      if (planInvoices.has(inv)) matchedInvoices.push(inv);
+    });
+
+    const hasPalletOverlap = matchedPalletNumbersSet.size > 0;
+    const hasInvoiceOnlyOverlap = targetPalletIds.size === 0 && targetPalletKeys.size === 0 && matchedInvoices.length > 0;
+
+    if (!hasPalletOverlap && !hasInvoiceOnlyOverlap) continue;
+
+    const candidate: SavedPlanOverlapMatch = {
+      plan,
+      matchedPalletCount: matchedPalletNumbersSet.size,
+      matchedPalletNumbers: Array.from(matchedPalletNumbersSet),
+      matchedInvoices
+    };
+
+    if (
+      !bestMatch ||
+      candidate.matchedPalletCount > bestMatch.matchedPalletCount ||
+      (candidate.matchedPalletCount === bestMatch.matchedPalletCount &&
+        candidate.matchedInvoices.length > bestMatch.matchedInvoices.length)
+    ) {
+      bestMatch = candidate;
+    }
+  }
+
+  return bestMatch;
+}
+
 

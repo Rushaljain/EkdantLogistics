@@ -77,9 +77,15 @@ import { CompactInvoiceBlock } from './CompactInvoiceBlock.tsx';
 import { hydrateVaultFromSupabase } from '../utils/documentVault.ts';
 import { isAdminOrITActive } from '../utils/authStore.ts';
 import { WAREHOUSE_UI_STATE_KEY } from '../utils/storageReset.ts';
+import {
+  findSavedPlanOverlapForShipment,
+  type SavedContainerPlan,
+  type SavedPlanOverlapMatch
+} from '../utils/containerPlanHelpers.ts';
 
 interface WarehouseInventoryHubProps {
   onLoadShipmentIntoWorkspace: (shipment: ExtractedShipmentJSON) => void;
+  onLoadSavedPlanIntoWorkspace?: (plan: SavedContainerPlan) => void;
   onNavigateToWorkspace: () => void;
   onOpenDocs?: () => void;
   onOpenActivityLogs?: () => void;
@@ -210,6 +216,7 @@ function loadPersistedWarehouseUiState(initialEntries: CFSLedgerEntry[]): Persis
 
 export function WarehouseInventoryHub({
   onLoadShipmentIntoWorkspace,
+  onLoadSavedPlanIntoWorkspace,
   onNavigateToWorkspace,
   onOpenDocs,
   onOpenActivityLogs,
@@ -254,6 +261,22 @@ export function WarehouseInventoryHub({
     () => initialUi.shortfallLedgerFilter || 'ALL'
   );
   const [canAdminActions, setCanAdminActions] = useState<boolean>(() => isAdminOrITActive());
+  const [duplicatePlanPrompt, setDuplicatePlanPrompt] = useState<{
+    match: SavedPlanOverlapMatch;
+  } | null>(null);
+
+  const dispatchShipmentToWorkspace = (shipment: ExtractedShipmentJSON, toastMsg?: string) => {
+    const overlap = findSavedPlanOverlapForShipment(shipment);
+    if (overlap) {
+      setDuplicatePlanPrompt({ match: overlap });
+      return;
+    }
+    onLoadShipmentIntoWorkspace(shipment);
+    if (toastMsg) {
+      showToast(toastMsg);
+    }
+    onNavigateToWorkspace();
+  };
 
   const pruneSelectedPalletsForEntries = (latestEntries: CFSLedgerEntry[]) => {
     const validIds = getAvailablePalletIdSet(latestEntries);
@@ -1083,11 +1106,10 @@ export function WarehouseInventoryHub({
 
     const totalPlts = selections.reduce((s, sel) => s + sel.palletIds.length, 0);
     const truthJson = buildShipmentFromInventoryInvoices(selections, palletUnitMap);
-    onLoadShipmentIntoWorkspace(truthJson);
-    showToast(
+    dispatchShipmentToWorkspace(
+      truthJson,
       customToastMsg || `Loaded ${totalPlts} pallets across ${selections.length || 1} invoice(s) into Dispatch Tool.`
     );
-    onNavigateToWorkspace();
   };
 
   // Action: Load into 20' GP & Navigate to Workspace
@@ -2128,9 +2150,10 @@ export function WarehouseInventoryHub({
                           markLedgerDocumentCreated([invEntry.id], 'BL');
                           reloadEntries();
                           const shipment = buildShipmentFromInventoryInvoices([{ entry: invEntry, palletIds: targetPallets.map((p) => p.id) }], palletUnitMap);
-                          onLoadShipmentIntoWorkspace(shipment);
-                          onNavigateToWorkspace();
-                          showToast(`DG Manifest & BL generated for #${invEntry.customInvoiceNo}!`);
+                          dispatchShipmentToWorkspace(
+                            shipment,
+                            `DG Manifest & BL generated for #${invEntry.customInvoiceNo}!`
+                          );
                         }}
                         onRecordShortFill={(invEntry) => {
                           setEditingInwardEntry(null);
@@ -3943,9 +3966,10 @@ export function WarehouseInventoryHub({
                                     item.customer,
                                     item.pod
                                   );
-                                  onLoadShipmentIntoWorkspace(shipment);
-                                  onNavigateToWorkspace();
-                                  showToast(`Loaded floor stock from #${item.invoiceNo} into Container Planner.`);
+                                  dispatchShipmentToWorkspace(
+                                    shipment,
+                                    `Loaded floor stock from #${item.invoiceNo} into Container Planner.`
+                                  );
                                 }}
                                 className="px-2 py-1 rounded-md text-[11px] font-semibold bg-surface border border-divider hover:bg-surface-secondary text-content-primary shadow-2xs transition-colors cursor-pointer"
                                 title="Load this loose pallet directly into Container Planner"
@@ -4412,10 +4436,13 @@ export function WarehouseInventoryHub({
                       markLedgerDocumentCreated([updatedEntry.id], 'BL');
                       if (refreshedSelections.length > 0) {
                         const shipment = buildShipmentFromInventoryInvoices(refreshedSelections, palletUnitMap);
-                        onLoadShipmentIntoWorkspace(shipment);
-                        onNavigateToWorkspace();
+                        dispatchShipmentToWorkspace(
+                          shipment,
+                          `Recorded ${pendBat} units as Shortfall. DG & BL generated.`
+                        );
+                      } else {
+                        showToast(`Recorded ${pendBat} units as Shortfall. DG & BL generated.`);
                       }
-                      showToast(`Recorded ${pendBat} units as Shortfall. DG & BL generated.`);
                     } else if (isDispatchTool) {
                       if (refreshedSelections.length === 0) {
                         showToast('All units recorded as Shortfall. No floor stock to load.');
@@ -4445,10 +4472,13 @@ export function WarehouseInventoryHub({
                       reloadEntries();
                       if (targetSelections.length > 0) {
                         const shipment = buildShipmentFromInventoryInvoices(targetSelections, palletUnitMap);
-                        onLoadShipmentIntoWorkspace(shipment);
-                        onNavigateToWorkspace();
+                        dispatchShipmentToWorkspace(
+                          shipment,
+                          `Proceeded with arrived stock. DG & BL ready! (${pendBat} units remain pending arrival).`
+                        );
+                      } else {
+                        showToast(`Proceeded with arrived stock. DG & BL ready! (${pendBat} units remain pending arrival).`);
                       }
-                      showToast(`Proceeded with arrived stock. DG & BL ready! (${pendBat} units remain pending arrival).`);
                     } else if (isDispatchTool) {
                       if (targetSelections.length === 0) {
                         showToast('No arrived floor pallets available to load.');
@@ -4572,9 +4602,10 @@ export function WarehouseInventoryHub({
           reloadEntries();
           setSelectedPalletIds(new Set(resolvedPalletIds));
           setLooseStockPrompt(null);
-          onLoadShipmentIntoWorkspace(shipment);
-          showToast('Loose stock added to target pallet(s) & moved to Dispatch Tool.');
-          onNavigateToWorkspace();
+          dispatchShipmentToWorkspace(
+            shipment,
+            'Loose stock added to target pallet(s) & moved to Dispatch Tool.'
+          );
         };
 
         return (
@@ -4833,8 +4864,7 @@ export function WarehouseInventoryHub({
                       onClick={() => {
                         const shipment = buildShipmentFromInventoryInvoices(selections, palletUnitMap);
                         setLooseStockPrompt(null);
-                        onLoadShipmentIntoWorkspace(shipment);
-                        onNavigateToWorkspace();
+                        dispatchShipmentToWorkspace(shipment);
                       }}
                       className="px-4 py-2 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-white text-xs font-semibold flex items-center space-x-1.5 shadow-sm cursor-pointer transition-colors"
                     >
@@ -4853,6 +4883,97 @@ export function WarehouseInventoryHub({
                     </button>
                   )}
                 </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {duplicatePlanPrompt && (() => {
+        const { match } = duplicatePlanPrompt;
+        const { plan, matchedPalletCount, matchedPalletNumbers, matchedInvoices } = match;
+        const previewPallets = matchedPalletNumbers.slice(0, 6).join(', ');
+        const extraPallets = matchedPalletNumbers.length > 6 ? ` (+${matchedPalletNumbers.length - 6} more)` : '';
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in font-sans">
+            <div className="bg-surface border border-divider rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden">
+              <div className="p-4 sm:p-5 border-b border-divider flex items-start justify-between gap-3 bg-surface">
+                <div className="flex items-start space-x-3">
+                  <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-5 h-5 text-amber-600" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm sm:text-base font-bold text-content-primary">
+                      Already Exists Inside Dispatch Tool
+                    </h3>
+                    <p className="text-xs text-content-secondary mt-0.5">
+                      Selected pallets/invoice are already saved in a Dispatch Tool plan.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDuplicatePlanPrompt(null)}
+                  className="p-1.5 rounded-lg text-content-muted hover:text-content-primary hover:bg-surface-secondary transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 space-y-3 text-xs">
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-1.5">
+                  <div className="font-bold text-content-primary">
+                    Saved Plan: {plan.title}
+                  </div>
+                  {plan.customer && (
+                    <div className="text-content-secondary">
+                      Customer: <span className="font-medium text-content-primary">{plan.customer}</span>
+                    </div>
+                  )}
+                  {matchedInvoices.length > 0 && (
+                    <div className="text-content-secondary">
+                      Invoice(s): <span className="font-mono font-semibold text-content-primary">{matchedInvoices.join(', ')}</span>
+                    </div>
+                  )}
+                  {matchedPalletCount > 0 && (
+                    <div className="text-content-secondary">
+                      Matching Pallets ({matchedPalletCount}):{' '}
+                      <span className="font-mono font-semibold text-content-primary">
+                        {previewPallets}{extraPallets}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <p className="text-content-secondary leading-relaxed">
+                  To avoid duplicating pallets inside saved container plans, please reload this plan directly from the Dispatch Tool.
+                </p>
+              </div>
+
+              <div className="p-4 border-t border-divider bg-surface-secondary/40 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDuplicatePlanPrompt(null)}
+                  className="px-3.5 py-2 rounded-lg border border-divider bg-surface hover:bg-surface-secondary text-content-secondary text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDuplicatePlanPrompt(null);
+                    if (onLoadSavedPlanIntoWorkspace) {
+                      onLoadSavedPlanIntoWorkspace(plan);
+                    } else {
+                      onLoadShipmentIntoWorkspace(plan.shipmentJson);
+                      onNavigateToWorkspace();
+                    }
+                    showToast(`Reloaded "${plan.title}" from Dispatch Tool.`);
+                  }}
+                  className="px-4 py-2 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-white text-xs font-semibold flex items-center space-x-1.5 shadow-sm cursor-pointer transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reload from Dispatch Tool</span>
+                </button>
               </div>
             </div>
           </div>

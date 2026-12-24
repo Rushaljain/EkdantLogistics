@@ -413,6 +413,30 @@ export function App(): React.JSX.Element {
     }, 3000);
   };
 
+  const handleLoadSavedPlanFromWarehouse = (plan: SavedContainerPlan) => {
+    setShipmentJson(plan.shipmentJson);
+    const derivedDg = deriveDGManifestFromJSON(plan.shipmentJson);
+    setDgManifest(derivedDg);
+    const derivedBl = deriveBLManifestFromDG(derivedDg, undefined, plan.shipmentJson);
+    setBlManifest(derivedBl);
+    setDgCustomOverrides(plan.dgCustomOverrides || {});
+    setBlCustomOverrides(plan.blCustomOverrides || {});
+    if (plan.selectedDgFormatId) {
+      setSelectedDgFormatId(plan.selectedDgFormatId);
+    } else if (plan.shipmentJson.carrierName) {
+      setSelectedDgFormatId(detectRecommendedDgTemplate(plan.shipmentJson.carrierName));
+    }
+    if (plan.selectedBlFormatId) {
+      setSelectedBlFormatId(plan.selectedBlFormatId);
+    }
+    setHasParsed(true);
+    setActivePage('workspace');
+    setSaveToastMessage(`Reloaded "${plan.title}" from Dispatch Tool!`);
+    setTimeout(() => {
+      setSaveToastMessage(null);
+    }, 3000);
+  };
+
   // Formats filtered by type
   const dgFormats = useMemo(() => formats.filter((f) => f.documentType === 'DG'), [formats]);
   const blFormats = useMemo(() => formats.filter((f) => f.documentType === 'BL'), [formats]);
@@ -818,6 +842,7 @@ export function App(): React.JSX.Element {
         {effectiveActivePage === 'inventory' && (
           <WarehouseInventoryHub
             onLoadShipmentIntoWorkspace={handleLoadShipmentFromWarehouse}
+            onLoadSavedPlanIntoWorkspace={handleLoadSavedPlanFromWarehouse}
             onNavigateToWorkspace={() => setActivePage('workspace')}
             onOpenDocs={() => setActivePage('docs')}
             onOpenActivityLogs={canViewActivityLogs ? () => setActivePage('activity') : undefined}
