@@ -56,6 +56,7 @@ import {
   markLedgerDocumentCreated,
   toExactWeight
 } from '../utils/inventoryStore.ts';
+import { extractDateFromDgPlaceDate } from '../utils/dateUtils.ts';
 import {
   partitionContainersByReadiness,
   resolveLedgerPalletIdsForWorkspacePallets,
@@ -442,18 +443,24 @@ export function WorkspacePage({
         return;
       }
 
+      const dgPlaceDateRaw =
+        dgCustomOverrides?.['box_22_place_date'] || targetShipment.dgDeclarationPlaceAndDate || '';
+      const dgExtractedDate = extractDateFromDgPlaceDate(dgPlaceDateRaw);
+      const effectiveStuffingDate = dgExtractedDate || targetShipment.stuffingDate?.trim() || today;
+
       const { stuffedCount } = executeWorkspaceDispatch(targetShipment, {
         containerNo: combinedContainerNo,
         sealNo: combinedSealNo,
         shippingBillNo: targetShipment.shippingBillNumbers?.trim() || '',
         shippingBillDate: targetShipment.shippingBillDate?.trim() || targetShipment.invoiceDates?.[0]?.trim() || today,
-        stuffingDate: targetShipment.stuffingDate?.trim() || today,
+        stuffingDate: effectiveStuffingDate,
         portGateInDate: targetShipment.portGateInDate?.trim() || today,
         vehicleNo: targetShipment.dispatchVehicleNo?.trim() || ''
       });
 
       const dispatchedDocPayload: ExtractedShipmentJSON = {
         ...targetShipment,
+        stuffingDate: effectiveStuffingDate,
         containerNumber: combinedContainerNo,
         sealNumber: combinedSealNo,
         isDispatched: true,

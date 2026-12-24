@@ -53,3 +53,16 @@ export function parseDateToIso(str?: string | null): string {
   const d = String(parsed.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
+
+export function extractDateFromDgPlaceDate(placeAndDateStr?: string | null): string {
+  const raw = (placeAndDateStr || '').trim();
+  if (!raw) return '';
+  const match = raw.match(/\b(\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\b/);
+  if (!match) return '';
+  const parsed = parseFlexibleDate(match[1]);
+  if (!parsed) return '';
+  const dd = String(parsed.getDate()).padStart(2, '0');
+  const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+  const yyyy = parsed.getFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}

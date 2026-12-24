@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseFlexibleDate, parseDateToTimestamp, parseDateToIso } from '../dateUtils.ts';
+import { parseFlexibleDate, parseDateToTimestamp, parseDateToIso, extractDateFromDgPlaceDate } from '../dateUtils.ts';
 import { safeDiffDays } from '../inventoryStore.ts';
 
 describe('dateUtils & safeDiffDays', () => {
@@ -33,5 +33,11 @@ describe('dateUtils & safeDiffDays', () => {
     expect(safeDiffDays('10/12/2026', '01/12/2026')).toBeGreaterThanOrEqual(0);
     expect(safeDiffDays('', '10/12/2026')).toBe(0);
     expect(safeDiffDays('01/12/2026', 'N/A')).toBeGreaterThanOrEqual(0);
+  });
+
+  it('extracts DD/MM/YYYY stuffing date from DG Place and Date strings', () => {
+    expect(extractDateFromDgPlaceDate('Mumbai, India / 27.10.2026')).toBe('27/10/2026');
+    expect(extractDateFromDgPlaceDate('24/12/2026')).toBe('24/12/2026');
+    expect(extractDateFromDgPlaceDate('')).toBe('');
   });
 });
