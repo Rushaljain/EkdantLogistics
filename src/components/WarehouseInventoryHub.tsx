@@ -66,6 +66,8 @@ import {
   permanentlyDeleteCFSEntry,
   emptyCFSTrashBin,
   restoreDispatchedRecord,
+  buildUndoDispatchPreview,
+  type UndoDispatchPreview,
   getSuppliedShortFillsForInvoice,
   convertPendingInwardToShortfall,
   getInvoiceMissingUnits,
@@ -1240,6 +1242,22 @@ export function WarehouseInventoryHub({
     recombineOption: boolean;
   } | null>(null);
 
+  const [undoDispatchConfirmPrompt, setUndoDispatchConfirmPrompt] = useState<{
+    act: {
+      id: string;
+      customInvoiceNo: string;
+      receivedPallets?: number;
+      invoicedPallets?: number;
+      receivedUnits?: number;
+      invoicedUnits?: number;
+      ledgerEntry?: CFSLedgerEntry;
+      shortfillUnits?: number;
+      containerNo?: string;
+    };
+    preview: UndoDispatchPreview;
+    recombineFloorStock: boolean;
+  } | null>(null);
+
   const executeUndoDispatch = (
     act: {
       id: string;
@@ -1250,27 +1268,66 @@ export function WarehouseInventoryHub({
       invoicedUnits?: number;
       ledgerEntry?: CFSLedgerEntry;
       shortfillUnits?: number;
+      containerNo?: string;
     },
-    recombineFloorStock: boolean = true
+    recombineFloorStock: boolean = true,
+    previewOverride?: UndoDispatchPreview
   ) => {
-    const invoiceNo = act.customInvoiceNo;
-    const plts = act.receivedPallets || act.invoicedPallets || 0;
-    const units = act.receivedUnits || act.invoicedUnits || 0;
+    const preview =
+      previewOverride ||
+      buildUndoDispatchPreview(entries, {
+        customInvoiceNo: act.customInvoiceNo,
+        ledgerEntryId: act.ledgerEntry?.id,
+        containerNo: act.containerNo
+      });
 
-    const res = restoreDispatchedRecord(act.id, act.customInvoiceNo, act.ledgerEntry?.id, recombineFloorStock);
-    if (res.success) {
-      if (recombineFloorStock && (res.recombinedFloorUnits || 0) > 0) {
+    const targets = preview.items.length > 0
+      ? preview.items
+      : [
+          {
+            entryId: act.ledgerEntry?.id || '',
+            customInvoiceNo: act.customInvoiceNo,
+            customer: act.ledgerEntry?.customer || '',
+            containerNos: act.containerNo ? [act.containerNo] : [],
+            palletNumbers: [],
+            palletCount: act.receivedPallets || act.invoicedPallets || 0,
+            unitCount: act.receivedUnits || act.invoicedUnits || 0
+          }
+        ];
+
+    let totalRestoredPlts = 0;
+    let totalRestoredUnits = 0;
+    let totalRecombinedUnits = 0;
+    let succeededCount = 0;
+    let lastError = '';
+
+    targets.forEach((item) => {
+      const logId = item.entryId === act.ledgerEntry?.id ? act.id : item.entryId;
+      const res = restoreDispatchedRecord(logId, item.customInvoiceNo, item.entryId, recombineFloorStock);
+      if (res.success) {
+        succeededCount += 1;
+        totalRestoredPlts += res.restoredPallets ?? item.palletCount;
+        totalRestoredUnits += res.restoredBatteries ?? item.unitCount;
+        totalRecombinedUnits += res.recombinedFloorUnits || 0;
+      } else if (res.error) {
+        lastError = res.error;
+      }
+    });
+
+    if (succeededCount > 0) {
+      const invSummary = targets.map((t) => `#${t.customInvoiceNo}`).join(', ');
+      if (recombineFloorStock && totalRecombinedUnits > 0) {
         showToast(
-          `Dispatch for #${invoiceNo} undone! Restored ${res.restoredPallets ?? plts} pallet(s) (${(res.restoredBatteries ?? units).toLocaleString()} units) and merged ${res.recombinedFloorUnits} loose units back into pallet stock.`
+          `Dispatch undone for ${invSummary}! Restored ${totalRestoredPlts} pallet(s) (${totalRestoredUnits.toLocaleString()} units) and merged ${totalRecombinedUnits} loose units back into pallet stock.`
         );
       } else {
         showToast(
-          `Dispatch for #${invoiceNo} undone! Restored ${res.restoredPallets ?? plts} pallet(s) (${(res.restoredBatteries ?? units).toLocaleString()} units) to active floor stock.`
+          `Dispatch undone for ${invSummary}! Restored ${totalRestoredPlts} pallet(s) (${totalRestoredUnits.toLocaleString()} units) to active floor stock.`
         );
       }
       reloadEntries();
     } else {
-      showToast(res.error || 'Failed to undo dispatch.');
+      showToast(lastError || 'Failed to undo dispatch.');
     }
   };
 
@@ -1284,15 +1341,8 @@ export function WarehouseInventoryHub({
     invoicedUnits?: number;
     ledgerEntry?: CFSLedgerEntry;
     shortfillUnits?: number;
+    containerNo?: string;
   }) => {
-    const invoiceNo = act.customInvoiceNo;
-    const plts = act.receivedPallets || act.invoicedPallets || 0;
-    const units = act.receivedUnits || act.invoicedUnits || 0;
-    const hasShortfill = Boolean(
-      (act.ledgerEntry?.shortFillLinks && act.ledgerEntry.shortFillLinks.length > 0) ||
-      (act.shortfillUnits && act.shortfillUnits > 0)
-    );
-
     const targetEntry =
       entries.find(
         (e) =>
@@ -1320,18 +1370,17 @@ export function WarehouseInventoryHub({
       return;
     }
 
-    const confirmMsg =
-      `Are you sure you want to undo the dispatch for Invoice #${invoiceNo}?\n\n` +
-      `• Restores: ${plts} pallet(s) / ${units.toLocaleString()} unit(s) back to active warehouse floor stock.\n` +
-      `• Container details: Cleared if fully returned to floor.\n` +
-      (hasShortfill
-        ? `• Shortfill: Linked shortfall(s) on prior invoices will cleanly fallback to CLEARED/pending dispatch on floor stock.\n`
-        : '') +
-      `\nClick OK to confirm and restore inventory.`;
+    const preview = buildUndoDispatchPreview(entries, {
+      customInvoiceNo: act.customInvoiceNo,
+      ledgerEntryId: act.ledgerEntry?.id,
+      containerNo: act.containerNo
+    });
 
-    if (!window.confirm(confirmMsg)) return;
-
-    executeUndoDispatch(act, false);
+    setUndoDispatchConfirmPrompt({
+      act,
+      preview,
+      recombineFloorStock: false
+    });
   };
 
   // Trash Bin Modal State & Handlers
@@ -3290,7 +3339,8 @@ export function WarehouseInventoryHub({
                                                           customInvoiceNo: inv.customInvoiceNo,
                                                           receivedPallets: t.pallets,
                                                           receivedUnits: t.batteries,
-                                                          ledgerEntry: inv
+                                                          ledgerEntry: inv,
+                                                          containerNo: t.containerNo
                                                         })}
                                                         className="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold flex items-center space-x-1 mx-auto transition-colors cursor-pointer"
                                                         title="Undo this dispatch and restore stock to floor"
@@ -5053,6 +5103,119 @@ export function WarehouseInventoryHub({
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Reload from Dispatch Tool</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {undoDispatchConfirmPrompt && (() => {
+        const { act, preview, recombineFloorStock } = undoDispatchConfirmPrompt;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in font-sans">
+            <div className="bg-surface border border-divider rounded-2xl max-w-2xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+              <div className="p-4 sm:p-5 border-b border-divider flex items-start justify-between gap-3 bg-surface shrink-0">
+                <div className="flex items-start space-x-3">
+                  <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center shrink-0">
+                    <RotateCcw className="w-5 h-5 text-amber-600" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm sm:text-base font-bold text-content-primary">
+                      Undo Dispatch &amp; Restore Container Stock
+                    </h3>
+                    <p className="text-xs text-content-secondary mt-0.5">
+                      Undoing this dispatch will undo the dispatch for the following pallets in the following invoices:
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUndoDispatchConfirmPrompt(null)}
+                  className="p-1.5 rounded-lg text-content-muted hover:text-content-primary hover:bg-surface-secondary transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-3 text-xs">
+                {preview.containerNos.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-content-secondary">Container(s):</span>
+                    {preview.containerNos.map((c) => (
+                      <span
+                        key={c}
+                        className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono font-bold"
+                      >
+                        {c}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="border border-divider rounded-xl overflow-hidden">
+                  <table className="w-full text-left border-collapse">
+                    <thead className="bg-surface-secondary text-[11px] font-bold text-content-secondary uppercase">
+                      <tr className="border-b border-divider">
+                        <th className="py-2 px-3">Invoice No.</th>
+                        <th className="py-2 px-3">Pallets Restored</th>
+                        <th className="py-2 px-3 text-right">Qty</th>
+                        <th className="py-2 px-3 text-right">Units</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-divider">
+                      {preview.items.map((item) => (
+                        <tr key={item.entryId} className="bg-surface">
+                          <td className="py-2.5 px-3 font-mono font-bold text-brand-primary whitespace-nowrap">
+                            #{item.customInvoiceNo}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-content-primary">
+                            {item.palletNumbers.length > 0 ? item.palletNumbers.join(', ') : `${item.palletCount} pallet(s)`}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-semibold whitespace-nowrap">
+                            {item.palletCount} Plt
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                            {item.unitCount.toLocaleString()} u
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot className="bg-surface-secondary/60 border-t border-divider font-bold">
+                      <tr>
+                        <td className="py-2 px-3" colSpan={2}>
+                          Total ({preview.items.length} {preview.items.length === 1 ? 'Invoice' : 'Invoices'})
+                        </td>
+                        <td className="py-2 px-3 text-right">{preview.totalPallets} Plt</td>
+                        <td className="py-2 px-3 text-right font-mono">{preview.totalUnits.toLocaleString()} u</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+
+                <p className="text-[11px] text-content-secondary">
+                  All listed pallets will return to active warehouse floor stock (`IN_WAREHOUSE`) and their container details will be cleared.
+                </p>
+              </div>
+
+              <div className="p-4 border-t border-divider bg-surface-secondary/40 flex items-center justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setUndoDispatchConfirmPrompt(null)}
+                  className="px-3.5 py-2 rounded-lg border border-divider bg-surface hover:bg-surface-secondary text-content-secondary text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUndoDispatchConfirmPrompt(null);
+                    executeUndoDispatch(act, recombineFloorStock, preview);
+                  }}
+                  className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold flex items-center space-x-1.5 shadow-sm cursor-pointer transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>OK — Undo Dispatch</span>
                 </button>
               </div>
             </div>

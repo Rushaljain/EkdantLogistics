@@ -5860,6 +5860,125 @@ export function markLedgerDocumentCreated(ledgerIds: string[], docType: 'DG' | '
   saveCFSLedgerEntries(updatedEntries);
 }
 
+export interface UndoDispatchPreviewItem {
+  entryId: string;
+  customInvoiceNo: string;
+  customer: string;
+  containerNos: string[];
+  palletNumbers: string[];
+  palletCount: number;
+  unitCount: number;
+}
+
+export interface UndoDispatchPreview {
+  containerNos: string[];
+  items: UndoDispatchPreviewItem[];
+  totalPallets: number;
+  totalUnits: number;
+}
+
+/**
+ * Finds all invoices & dispatched pallets associated with a container/dispatch
+ * so undoing a dispatch restores the entire container across all linked invoices.
+ */
+export function buildUndoDispatchPreview(
+  entries: CFSLedgerEntry[],
+  params: {
+    customInvoiceNo?: string;
+    ledgerEntryId?: string;
+    containerNo?: string;
+  }
+): UndoDispatchPreview {
+  const normCont = (c?: string) => (c || '').trim().toUpperCase();
+  const targetContainers = new Set<string>();
+
+  if (params.containerNo) {
+    params.containerNo
+      .split(/[,;/]+/)
+      .map((s) => normCont(s))
+      .filter((s) => s && s !== '-' && s !== '—')
+      .forEach((s) => targetContainers.add(s));
+  }
+
+  const primaryEntry = entries.find(
+    (e) =>
+      (params.ledgerEntryId && e.id === params.ledgerEntryId) ||
+      (params.customInvoiceNo &&
+        e.customInvoiceNo?.trim().toUpperCase() === params.customInvoiceNo.trim().toUpperCase())
+  );
+
+  if (targetContainers.size === 0 && primaryEntry) {
+    (primaryEntry.containerNo || '')
+      .split(/[,;/]+/)
+      .map((s) => normCont(s))
+      .filter((s) => s && s !== '-' && s !== '—')
+      .forEach((s) => targetContainers.add(s));
+    (primaryEntry.pallets || []).forEach((p) => {
+      if (p.status === 'STUFFED_DISPATCHED' && p.containerNo) {
+        const c = normCont(p.containerNo);
+        if (c) targetContainers.add(c);
+      }
+    });
+  }
+
+  const items: UndoDispatchPreviewItem[] = [];
+  entries.forEach((entry) => {
+    const stuffedPallets = (entry.pallets || []).filter((p) => p.status === 'STUFFED_DISPATCHED');
+    if (stuffedPallets.length === 0) return;
+
+    let matchingPallets: PalletStockUnit[] = [];
+    if (targetContainers.size > 0) {
+      matchingPallets = stuffedPallets.filter((p) => {
+        const pc = normCont(p.containerNo || entry.containerNo);
+        return Boolean(pc && targetContainers.has(pc));
+      });
+    } else if (primaryEntry && entry.id === primaryEntry.id) {
+      matchingPallets = stuffedPallets;
+    }
+
+    if (matchingPallets.length === 0) return;
+
+    const contSet = new Set<string>();
+    matchingPallets.forEach((p) => {
+      const c = normCont(p.containerNo || entry.containerNo);
+      if (c) contSet.add(c);
+    });
+
+    const palletNumbers = matchingPallets.map((p) => String(p.palletNumber || '').trim()).filter(Boolean);
+    const unitCount = matchingPallets.reduce(
+      (sum, p) => sum + (p.receivedBatteries || p.invoicedBatteries || 0),
+      0
+    );
+
+    items.push({
+      entryId: entry.id,
+      customInvoiceNo: entry.customInvoiceNo,
+      customer: entry.customer,
+      containerNos: Array.from(contSet),
+      palletNumbers,
+      palletCount: matchingPallets.length,
+      unitCount
+    });
+  });
+
+  const totalPallets = items.reduce((s, i) => s + i.palletCount, 0);
+  const totalUnits = items.reduce((s, i) => s + i.unitCount, 0);
+  const allConts = Array.from(
+    new Set(
+      targetContainers.size > 0
+        ? Array.from(targetContainers)
+        : items.flatMap((i) => i.containerNos)
+    )
+  );
+
+  return {
+    containerNos: allConts,
+    items,
+    totalPallets,
+    totalUnits
+  };
+}
+
 /**
  * Restores all pallets and units from a completed dispatch back into active floor stock.
  * Recomputes balances, reverts shortfill/shortfall links, and cleans up movement logs in local cache and Supabase.
