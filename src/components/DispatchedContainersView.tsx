@@ -4,9 +4,9 @@ import {
   CheckCircle2,
   FileText,
   FileSpreadsheet,
-  RefreshCw,
   ExternalLink,
   FolderOpen,
+  Lock,
   Scale,
   Ship
 } from 'lucide-react';
@@ -15,13 +15,9 @@ import {
   getDispatchedContainers,
   getVaultDocsForDispatchedContainer,
   hydrateDispatchedContainersFromCloud,
-  regenerateDispatchedContainerDocuments,
   type DispatchedContainerRecord
 } from '../utils/dispatchedContainersStore.ts';
-import { parseShippingBillPairs, type ShippingBillPair } from '../utils/containerPlanHelpers.ts';
-import { ShippingBillPairsEditor } from './ShippingBillPairsEditor.tsx';
-import { DateInput } from './DateInput.tsx';
-import { ShippingLineSelect } from './ShippingLineSelect.tsx';
+import { parseShippingBillPairs } from '../utils/containerPlanHelpers.ts';
 
 interface DispatchedContainersViewProps {
   searchQuery: string;
@@ -37,63 +33,31 @@ interface DispatchedContainerEditorPanelProps {
   vaultTick: number;
   onOpenDocs: () => void;
   onLoadIntoWorkspace: (shipment: ExtractedShipmentJSON) => void;
-  onRegenerated: (updatedRecord: DispatchedContainerRecord, msg: string) => void;
 }
 
 function DispatchedContainerEditorPanel({
   selectedRecord,
   vaultTick,
   onOpenDocs,
-  onLoadIntoWorkspace,
-  onRegenerated
+  onLoadIntoWorkspace
 }: DispatchedContainerEditorPanelProps): React.JSX.Element {
-  const [sealNumber, setSealNumber] = useState(selectedRecord.sealNumber || '');
-  const [bookingNumber, setBookingNumber] = useState(selectedRecord.bookingNumber || '');
-  const [carrierName, setCarrierName] = useState(selectedRecord.carrierName || '');
-  const [vesselName, setVesselName] = useState(selectedRecord.vesselName || '');
-  const [voyageNumber, setVoyageNumber] = useState(selectedRecord.voyageNumber || '');
-  const [shippingBillNumbers, setShippingBillNumbers] = useState(selectedRecord.shippingBillNumbers || '');
-  const [shippingBillDate, setShippingBillDate] = useState(selectedRecord.shippingBillDate || '');
-  const [shippingBillEntries, setShippingBillEntries] = useState<ShippingBillPair[]>(() =>
-    parseShippingBillPairs(
-      selectedRecord.shippingBillNumbers,
-      selectedRecord.shippingBillDate,
-      selectedRecord.shippingBillEntries
-    )
+  const shippingBillEntries = useMemo(
+    () =>
+      parseShippingBillPairs(
+        selectedRecord.shippingBillNumbers,
+        selectedRecord.shippingBillDate,
+        selectedRecord.shippingBillEntries
+      ),
+    [selectedRecord.shippingBillNumbers, selectedRecord.shippingBillDate, selectedRecord.shippingBillEntries]
   );
-  const [stuffingDate, setStuffingDate] = useState(selectedRecord.stuffingDate || '');
-  const [portGateInDate, setPortGateInDate] = useState(selectedRecord.portGateInDate || '');
-  const [isRegenerating, setIsRegenerating] = useState(false);
 
   const vaultDocs = useMemo(() => {
     void vaultTick;
     return getVaultDocsForDispatchedContainer(selectedRecord);
   }, [selectedRecord, vaultTick]);
 
-  const handleRegenerateAndReplace = () => {
-    if (isRegenerating) return;
-    setIsRegenerating(true);
-    try {
-      const { updatedRecord } = regenerateDispatchedContainerDocuments(selectedRecord, {
-        sealNumber,
-        bookingNumber,
-        carrierName,
-        vesselName,
-        voyageNumber,
-        shippingBillNumbers,
-        shippingBillDate,
-        shippingBillEntries,
-        stuffingDate,
-        portGateInDate
-      });
-      onRegenerated(
-        updatedRecord,
-        `Regenerated DG & BL for ${updatedRecord.containerNumber} (SB: ${shippingBillNumbers || 'Updated'}) and replaced previous docs in Vault.`
-      );
-    } finally {
-      setIsRegenerating(false);
-    }
-  };
+  const readOnlyBoxClass =
+    'w-full bg-surface-secondary/50 border border-divider/80 rounded-lg px-3 py-2 text-content-primary select-text min-h-[36px] flex items-center';
 
   return (
     <div className="lg:col-span-7 space-y-4">
@@ -107,6 +71,10 @@ function DispatchedContainerEditorPanel({
               </h3>
               <span className="text-xs text-content-secondary">
                 &bull; {selectedRecord.consigneeName || 'Shipment'}
+              </span>
+              <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                <Lock className="w-2.5 h-2.5" />
+                <span>Read-Only</span>
               </span>
             </div>
             <p className="text-[11px] text-content-secondary mt-1">
@@ -126,82 +94,78 @@ function DispatchedContainerEditorPanel({
           </button>
         </div>
 
-        {/* Editable Fields Grid (Paired SB No + Date + Key Specs) */}
+        {/* Read-Only Fields Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <ShippingBillPairsEditor
-            shippingBillNumbers={shippingBillNumbers}
-            shippingBillDate={shippingBillDate}
-            shippingBillEntries={shippingBillEntries}
-            testIdPrefix="dispatched-"
-            onChange={(next) => {
-              setShippingBillNumbers(next.shippingBillNumbers);
-              setShippingBillDate(next.shippingBillDate);
-              setShippingBillEntries(next.shippingBillEntries);
-            }}
-          />
+          <div className="sm:col-span-2 space-y-1.5">
+            <label className="block text-[11px] font-medium text-content-secondary">
+              Shipping Bill No(s) &amp; Date(s)
+            </label>
+            {shippingBillEntries.length > 0 ? (
+              <div className="space-y-1.5">
+                {shippingBillEntries.map((pair, idx) => (
+                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className={`${readOnlyBoxClass} font-mono`}>
+                      {pair.number?.trim() || <span className="text-content-muted">—</span>}
+                    </div>
+                    <div className={`${readOnlyBoxClass} font-mono`}>
+                      {pair.date?.trim() || <span className="text-content-muted">—</span>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className={`${readOnlyBoxClass} text-content-muted`}>—</div>
+            )}
+          </div>
 
           <div>
             <label className="block text-[11px] font-medium text-content-secondary mb-1">Seal Number</label>
-            <input
-              type="text"
-              value={sealNumber}
-              onChange={(e) => setSealNumber(e.target.value.toUpperCase())}
-              placeholder="e.g. SL987654"
-              className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary uppercase focus:outline-none focus:border-brand-primary"
-            />
+            <div className={`${readOnlyBoxClass} uppercase font-mono`}>
+              {selectedRecord.sealNumber || <span className="text-content-muted">—</span>}
+            </div>
           </div>
 
           <div>
             <label className="block text-[11px] font-medium text-content-secondary mb-1">Carrier Booking Ref.</label>
-            <input
-              type="text"
-              value={bookingNumber}
-              onChange={(e) => setBookingNumber(e.target.value.toUpperCase())}
-              placeholder="e.g. AMC2616964"
-              className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary uppercase focus:outline-none focus:border-brand-primary"
-            />
+            <div className={`${readOnlyBoxClass} uppercase font-mono`}>
+              {selectedRecord.bookingNumber || <span className="text-content-muted">—</span>}
+            </div>
           </div>
 
           <div>
             <label className="block text-[11px] font-medium text-content-secondary mb-1">Carrier / Shipping Line</label>
-            <ShippingLineSelect
-              value={carrierName}
-              onChange={setCarrierName}
-              testId="dispatched-carrier-shipping-line-select"
-            />
+            <div className={readOnlyBoxClass}>
+              {selectedRecord.carrierName || <span className="text-content-muted">—</span>}
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="block text-[11px] font-medium text-content-secondary mb-1">Vessel Name</label>
-              <input
-                type="text"
-                value={vesselName}
-                onChange={(e) => setVesselName(e.target.value.toUpperCase())}
-                placeholder="e.g. BROOKLYN BRIDGE"
-                className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary uppercase focus:outline-none focus:border-brand-primary"
-              />
+              <div className={`${readOnlyBoxClass} uppercase`}>
+                {selectedRecord.vesselName || <span className="text-content-muted">—</span>}
+              </div>
             </div>
             <div>
               <label className="block text-[11px] font-medium text-content-secondary mb-1">Voyage No.</label>
-              <input
-                type="text"
-                value={voyageNumber}
-                onChange={(e) => setVoyageNumber(e.target.value)}
-                placeholder="e.g. 0184E"
-                className="w-full bg-input-bg border border-divider rounded-lg px-3 py-2 text-content-primary focus:outline-none focus:border-brand-primary"
-              />
+              <div className={readOnlyBoxClass}>
+                {selectedRecord.voyageNumber || <span className="text-content-muted">—</span>}
+              </div>
             </div>
           </div>
 
           <div>
             <label className="block text-[11px] font-medium text-content-secondary mb-1">Stuffing Date</label>
-            <DateInput value={stuffingDate} onChange={setStuffingDate} placeholder="DD/MM/YYYY" />
+            <div className={`${readOnlyBoxClass} font-mono`}>
+              {selectedRecord.stuffingDate || <span className="text-content-muted">—</span>}
+            </div>
           </div>
 
           <div>
             <label className="block text-[11px] font-medium text-content-secondary mb-1">Port Gate-in Date</label>
-            <DateInput value={portGateInDate} onChange={setPortGateInDate} placeholder="DD/MM/YYYY" />
+            <div className={`${readOnlyBoxClass} font-mono`}>
+              {selectedRecord.portGateInDate || <span className="text-content-muted">—</span>}
+            </div>
           </div>
         </div>
 
@@ -257,21 +221,10 @@ function DispatchedContainerEditorPanel({
           </div>
         </div>
 
-        {/* Bottom Regenerate & Replace CTA */}
-        <div className="pt-2 border-t border-divider flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <p className="text-[11px] text-content-secondary">
-            Clicking regenerate updates linked Warehouse Ledger entries and <strong>replaces</strong> the existing DG &amp; BL files inside Docs Vault.
-          </p>
-          <button
-            type="button"
-            data-testid="regenerate-dispatched-docs-btn"
-            disabled={isRegenerating}
-            onClick={handleRegenerateAndReplace}
-            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm inline-flex items-center justify-center space-x-2 cursor-pointer shrink-0 disabled:opacity-60 transition-colors"
-          >
-            <RefreshCw className={`w-4 h-4 ${isRegenerating ? 'animate-spin' : ''}`} />
-            <span>{isRegenerating ? 'Regenerating...' : 'Regenerate DG & BL (Replace in Vault)'}</span>
-          </button>
+        {/* Read-Only Notice */}
+        <div className="pt-2 border-t border-divider flex items-center gap-2 text-[11px] text-content-secondary">
+          <Lock className="w-3.5 h-3.5 text-content-muted shrink-0" />
+          <span>Dispatched container records are read-only.</span>
         </div>
       </div>
     </div>
@@ -281,10 +234,10 @@ function DispatchedContainerEditorPanel({
 export function DispatchedContainersView({
   searchQuery,
   customerFilter,
-  onEntriesUpdated,
+  onEntriesUpdated: _onEntriesUpdated,
   onOpenDocs,
   onLoadIntoWorkspace,
-  onShowToast
+  onShowToast: _onShowToast
 }: DispatchedContainersViewProps): React.JSX.Element {
   const [records, setRecords] = useState<DispatchedContainerRecord[]>(() => getDispatchedContainers());
   const [selectedId, setSelectedId] = useState<string>(() => getDispatchedContainers()[0]?.id || '');
@@ -341,7 +294,7 @@ export function DispatchedContainersView({
         <Ship className="w-10 h-10 text-content-muted mx-auto opacity-75" />
         <h3 className="text-sm font-bold text-content-primary">No Dispatched Containers Found</h3>
         <p className="text-xs text-content-secondary max-w-md mx-auto">
-          Once you complete Stock-Out dispatch in the Dispatch Tool, each dispatched container will appear here so you can edit Shipping Bill numbers/dates and regenerate DG &amp; BL directly into Docs Vault.
+          Once you complete Stock-Out dispatch in the Dispatch Tool, each dispatched container will appear here as a read-only record.
         </p>
       </div>
     );
@@ -360,7 +313,7 @@ export function DispatchedContainersView({
               Dispatched Containers ({filteredRecords.length})
             </h3>
             <p className="text-[11px] text-content-secondary mt-0.5">
-              Select a container to update Shipping Bill details &amp; regenerate DG / BL
+              Select a container to view archived Shipping Bill &amp; dispatch details (Read-Only)
             </p>
           </div>
         </div>
@@ -427,7 +380,7 @@ export function DispatchedContainersView({
         </div>
       </div>
 
-      {/* RIGHT COLUMN: Keyed Editor Panel */}
+      {/* RIGHT COLUMN: Keyed Read-Only Details Panel */}
       {selectedRecord && (
         <DispatchedContainerEditorPanel
           key={`${selectedRecord.id}_${selectedRecord.updatedAt}`}
@@ -435,13 +388,6 @@ export function DispatchedContainersView({
           vaultTick={vaultTick}
           onOpenDocs={onOpenDocs}
           onLoadIntoWorkspace={onLoadIntoWorkspace}
-          onRegenerated={(updatedRecord, msg) => {
-            setSelectedId(updatedRecord.id);
-            reloadRecords();
-            onEntriesUpdated();
-            window.setTimeout(() => setVaultTick((t) => t + 1), 150);
-            onShowToast(msg);
-          }}
         />
       )}
     </div>

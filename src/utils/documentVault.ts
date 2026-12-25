@@ -12,6 +12,8 @@ import type {
 import { isSupabaseConfigured, supabase } from './supabaseClient.ts';
 import { getCurrentOperatorName, recordUserActivity } from './authStore.ts';
 import { logAppActivity } from './activityLogger.ts';
+import { getDispatchedContainers } from './dispatchedContainersStore.ts';
+import { parseShippingBillPairs } from './containerPlanHelpers.ts';
 
 export const VAULT_INDEX_STORAGE_KEY = 'ekdant_document_vault_index_v1';
 const VAULT_DB_NAME = 'ekdant_document_vault_db_v1';
@@ -116,20 +118,12 @@ export const VAULT_DOC_SLOTS: VaultSlotDefinition[] = [
     description: 'Carrier Bill of Lading instructions / copy (shared per container)'
   },
   {
-    slot: 'LOADING_SHEET',
-    label: 'Loading Sheet / Bay Plan',
-    shortLabel: 'Loading Sheet',
-    scope: 'CONTAINER',
-    accept: '.xlsx,.xls,.pdf,.html,.htm,.csv,.doc,.docx',
-    description: 'Container Bay Plan / Stuffing Loading Sheet (shared per container)'
-  },
-  {
     slot: 'CLP',
-    label: 'Container Load Plan (CLP)',
-    shortLabel: 'CLP',
+    label: 'Container Load Plan (CLP) / Loading Sheet',
+    shortLabel: 'CLP / Loading',
     scope: 'CONTAINER',
     accept: '.pdf,.xlsx,.xls,.doc,.docx,.html,.htm,.csv,.jpg,.jpeg,.png',
-    description: 'Container Load Plan / stuffing sheet (shared per container)'
+    description: 'User-uploaded Container Load Plan & stuffing loading sheet (1 per container)'
   },
   {
     slot: 'VGM',
@@ -337,6 +331,7 @@ export interface SaveVaultDocParams {
   mimeType?: string;
   source?: 'UPLOADED' | 'GENERATED';
   suppressActivityLog?: boolean;
+  replaceExisting?: boolean;
 }
 
 async function computeContentBlobId(buffer: ArrayBuffer, fallbackId: string): Promise<string> {
@@ -414,6 +409,7 @@ export async function saveDocumentToVault(params: SaveVaultDocParams): Promise<V
     const candidateDeleteRecords: VaultDocumentRecord[] = [];
 
     const filtered = latestExisting.filter((rec) => {
+      if (params.replaceExisting === false) return true;
       if (rec.slot !== params.slot) return true;
       if (scope === 'INVOICE') {
         const recKey = cleanCode(rec.invoiceNo);
@@ -940,7 +936,10 @@ export function resolveVaultSlotsForInvoice(
 
   return VAULT_DOC_SLOTS.map((definition) => {
     const matches = index.filter((doc) => {
-      if (doc.slot !== definition.slot) return false;
+      const slotMatches =
+        doc.slot === definition.slot ||
+        (definition.slot === 'CLP' && doc.slot === 'LOADING_SHEET');
+      if (!slotMatches) return false;
       if (definition.scope === 'INVOICE') {
         return (
           Boolean(invKey) &&
@@ -1344,4 +1343,260 @@ export function archiveGeneratedManifestToVault(
     source: 'GENERATED',
     suppressActivityLog: true
   });
+}
+
+export interface DispatchVaultGroup {
+  dispatchKey: string;
+  customer: string;
+  pod: string;
+  stuffingDate: string;
+  invoiceNumbers: string[];
+  invoices: CFSLedgerEntry[];
+  containers: string[];
+  shippingBills: Array<{ number: string; date: string }>;
+  invoiceDocs: Record<
+    string,
+    {
+      CARTING_INVOICE: VaultDocumentRecord | null;
+      PACKING_LIST: VaultDocumentRecord | null;
+      FINAL_INVOICE: VaultDocumentRecord | null;
+      TAX_INVOICE: VaultDocumentRecord | null;
+    }
+  >;
+  sbDocs: VaultDocumentRecord[];
+  blDoc: VaultDocumentRecord | null;
+  containerDocs: Record<
+    string,
+    {
+      DG_DECLARATION: VaultDocumentRecord | null;
+      CLP: VaultDocumentRecord | null;
+      VGM: VaultDocumentRecord | null;
+    }
+  >;
+  totalDocsCount: number;
+}
+
+export interface DispatchVaultBundle {
+  dispatches: DispatchVaultGroup[];
+  pendingInvoices: CFSLedgerEntry[];
+}
+
+export function buildDispatchVaultGroups(
+  entries: CFSLedgerEntry[],
+  vaultIndexArg?: VaultDocumentRecord[]
+): DispatchVaultBundle {
+  const vaultIndex = vaultIndexArg || getVaultIndex();
+  const dispatchedRecords = getDispatchedContainers();
+  const entryByInv = new Map<string, CFSLedgerEntry>();
+  entries.forEach((e) => {
+    const k = cleanCode(e.customInvoiceNo);
+    if (k) entryByInv.set(k, e);
+  });
+
+  // Group DispatchedContainerRecord by (customer, stuffingDate || dispatchedAt date)
+  const rawGroups = new Map<
+    string,
+    {
+      customer: string;
+      pod: string;
+      stuffingDate: string;
+      containers: Set<string>;
+      invSet: Set<string>;
+      sbMap: Map<string, { number: string; date: string }>;
+      sortKey: string;
+    }
+  >();
+
+  dispatchedRecords.forEach((rec) => {
+    const cust = (rec.consigneeName || 'CUSTOMER').trim();
+    const sDate = (rec.stuffingDate || rec.dispatchedAt?.slice(0, 10) || '').trim();
+    const key = `disp::${cust.toUpperCase()}::${sDate}`;
+    let grp = rawGroups.get(key);
+    if (!grp) {
+      grp = {
+        customer: cust,
+        pod: (rec.shipmentSnapshot?.portOfDischarge || '').trim(),
+        stuffingDate: sDate,
+        containers: new Set<string>(),
+        invSet: new Set<string>(),
+        sbMap: new Map<string, { number: string; date: string }>(),
+        sortKey: rec.dispatchedAt || sDate
+      };
+      rawGroups.set(key, grp);
+    }
+    if (rec.containerNumber) grp.containers.add(rec.containerNumber.trim().toUpperCase());
+    (rec.invoiceNumbers || []).forEach((inv) => {
+      const clean = String(inv || '').trim();
+      if (clean) grp!.invSet.add(clean);
+    });
+    const sbPairs = parseShippingBillPairs(rec.shippingBillNumbers, rec.shippingBillDate, rec.shippingBillEntries);
+    sbPairs.forEach((p) => {
+      const num = p.number.trim();
+      if (num && !grp!.sbMap.has(num)) {
+        grp!.sbMap.set(num, { number: num, date: p.date.trim() });
+      }
+    });
+  });
+
+  // Fallback for ledger entries marked stuffed without a DispatchedContainerRecord
+  const coveredInvKeys = new Set<string>();
+  rawGroups.forEach((g) => {
+    g.invSet.forEach((inv) => coveredInvKeys.add(cleanCode(inv)));
+  });
+
+  entries.forEach((e) => {
+    const isDispatched = (e.actualStuffedPallets || 0) > 0 || (e.pallets || []).some((p) => p.status === 'STUFFED_DISPATCHED');
+    if (!isDispatched) return;
+    const invKey = cleanCode(e.customInvoiceNo);
+    if (coveredInvKeys.has(invKey)) return;
+
+    const cust = (e.customer || 'CUSTOMER').trim();
+    const sDate = (e.stuffingDate || '').trim() || 'DISPATCHED';
+    const key = `disp::${cust.toUpperCase()}::${sDate}`;
+    let grp = rawGroups.get(key);
+    if (!grp) {
+      grp = {
+        customer: cust,
+        pod: (e.pod || '').trim(),
+        stuffingDate: sDate,
+        containers: new Set<string>(),
+        invSet: new Set<string>(),
+        sbMap: new Map<string, { number: string; date: string }>(),
+        sortKey: e.updatedAt || sDate
+      };
+      rawGroups.set(key, grp);
+    }
+    grp.invSet.add(e.customInvoiceNo);
+    getInvoiceContainerNumbers(e).forEach((c) => grp!.containers.add(c));
+    parseShippingBillPairs(e.shippingBillNo, e.shippingBillDate).forEach((p) => {
+      const num = p.number.trim();
+      if (num && !grp!.sbMap.has(num)) {
+        grp!.sbMap.set(num, { number: num, date: p.date.trim() });
+      }
+    });
+    coveredInvKeys.add(invKey);
+  });
+
+  const sortedVault = [...vaultIndex].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+
+  const findInvoiceSlotDoc = (invNo: string, slot: VaultDocSlot): VaultDocumentRecord | null => {
+    const ik = cleanCode(invNo);
+    if (!ik) return null;
+    return (
+      sortedVault.find(
+        (d) =>
+          d.slot === slot &&
+          (cleanCode(d.invoiceNo) === ik || d.linkedInvoiceNos.some((n) => cleanCode(n) === ik))
+      ) || null
+    );
+  };
+
+  const dispatches: DispatchVaultGroup[] = [];
+  rawGroups.forEach((grp, dispatchKey) => {
+    const invoiceNumbers = Array.from(grp.invSet);
+    const invKeys = new Set(invoiceNumbers.map((i) => cleanCode(i)));
+    const invoices = invoiceNumbers
+      .map((i) => entryByInv.get(cleanCode(i)))
+      .filter((e): e is CFSLedgerEntry => Boolean(e));
+
+    // Also pull any container numbers from matching ledger entries if missing
+    invoices.forEach((e) => {
+      getInvoiceContainerNumbers(e).forEach((c) => grp.containers.add(c));
+      if (grp.sbMap.size === 0) {
+        parseShippingBillPairs(e.shippingBillNo, e.shippingBillDate).forEach((p) => {
+          const num = p.number.trim();
+          if (num && !grp.sbMap.has(num)) grp.sbMap.set(num, { number: num, date: p.date.trim() });
+        });
+      }
+    });
+
+    const containers = Array.from(grp.containers);
+    const contKeys = new Set(containers.map((c) => cleanCode(c)));
+    const uniqueDocIds = new Set<string>();
+
+    const invoiceDocs: DispatchVaultGroup['invoiceDocs'] = {};
+    invoiceNumbers.forEach((inv) => {
+      const cart = findInvoiceSlotDoc(inv, 'CARTING_INVOICE');
+      const pack = findInvoiceSlotDoc(inv, 'PACKING_LIST');
+      const fin = findInvoiceSlotDoc(inv, 'FINAL_INVOICE');
+      const tax = findInvoiceSlotDoc(inv, 'TAX_INVOICE');
+      [cart, pack, fin, tax].forEach((d) => {
+        if (d) uniqueDocIds.add(d.id);
+      });
+      invoiceDocs[inv] = {
+        CARTING_INVOICE: cart,
+        PACKING_LIST: pack,
+        FINAL_INVOICE: fin,
+        TAX_INVOICE: tax
+      };
+    });
+
+    const sbDocs = sortedVault.filter(
+      (d) =>
+        d.slot === 'SHIPPING_BILL' &&
+        (invKeys.has(cleanCode(d.invoiceNo)) || d.linkedInvoiceNos.some((n) => invKeys.has(cleanCode(n))))
+    );
+    sbDocs.forEach((d) => uniqueDocIds.add(d.id));
+
+    const blDoc =
+      sortedVault.find(
+        (d) =>
+          d.slot === 'BILL_OF_LADING' &&
+          (invKeys.has(cleanCode(d.invoiceNo)) ||
+            d.linkedInvoiceNos.some((n) => invKeys.has(cleanCode(n))) ||
+            (d.containerNo && contKeys.has(cleanCode(d.containerNo))))
+      ) || null;
+    if (blDoc) uniqueDocIds.add(blDoc.id);
+
+    const containerDocs: DispatchVaultGroup['containerDocs'] = {};
+    containers.forEach((cont) => {
+      const ck = cleanCode(cont);
+      const matchContDoc = (slot: VaultDocSlot) => {
+        const match =
+          sortedVault.find((d) => {
+            const slotOk = d.slot === slot || (slot === 'CLP' && d.slot === 'LOADING_SHEET');
+            if (!slotOk) return false;
+            const dc = cleanCode(d.containerNo);
+            if (dc && dc === ck) return true;
+            if (!dc && containers.length === 1) {
+              return invKeys.has(cleanCode(d.invoiceNo)) || d.linkedInvoiceNos.some((n) => invKeys.has(cleanCode(n)));
+            }
+            return false;
+          }) || null;
+        if (match) uniqueDocIds.add(match.id);
+        return match;
+      };
+      containerDocs[cont] = {
+        DG_DECLARATION: matchContDoc('DG_DECLARATION'),
+        CLP: matchContDoc('CLP'),
+        VGM: matchContDoc('VGM')
+      };
+    });
+
+    dispatches.push({
+      dispatchKey,
+      customer: grp.customer,
+      pod: grp.pod,
+      stuffingDate: grp.stuffingDate,
+      invoiceNumbers,
+      invoices,
+      containers,
+      shippingBills: Array.from(grp.sbMap.values()),
+      invoiceDocs,
+      sbDocs,
+      blDoc,
+      containerDocs,
+      totalDocsCount: uniqueDocIds.size
+    });
+  });
+
+  dispatches.sort((a, b) => (b.stuffingDate || '').localeCompare(a.stuffingDate || ''));
+
+  const pendingInvoices = entries.filter((e) => {
+    const ik = cleanCode(e.customInvoiceNo);
+    const isStuffed = (e.actualStuffedPallets || 0) > 0 || (e.pallets || []).some((p) => p.status === 'STUFFED_DISPATCHED');
+    return !isStuffed && !coveredInvKeys.has(ik);
+  });
+
+  return { dispatches, pendingInvoices };
 }
