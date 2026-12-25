@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import type { CFSLedgerEntry } from '../types/index.ts';
 import { formatToDDMMYYYY, type CFSMonth } from './inventoryStore.ts';
 import { logAppActivity } from './activityLogger.ts';
@@ -418,42 +418,72 @@ export function buildCfsRentReportForEntry(
 }
 
 /**
- * Exports CFS Rent & Carting Charges MIS Report to Excel (.xlsx) matching the client's 12-column format.
+ * Exports CFS Rent & Carting Charges MIS Report to Excel (.xlsx) with crisp table borders,
+ * wrapped headers, number formatting (#,##0.00), and live formulas matching the client format.
  */
-export function exportCfsRentsExcel(
+export async function exportCfsRentsExcel(
   reports: CfsRentInvoiceReport[],
   selectedMonth: CFSMonth,
   fileNameLabel?: string
-): void {
-  const wb = XLSX.utils.book_new();
-  const wsData: any[][] = [];
-  const merges: XLSX.Range[] = [];
+): Promise<void> {
+  const wb = new ExcelJS.Workbook();
+  const sheetName = selectedMonth === 'ALL' ? 'CFS_Rents_ALL' : `CFS_Rents_${selectedMonth}`;
+  const ws = wb.addWorksheet(sheetName);
+
+  const thinBorder: Partial<ExcelJS.Borders> = {
+    top: { style: 'thin', color: { argb: 'FF000000' } },
+    left: { style: 'thin', color: { argb: 'FF000000' } },
+    bottom: { style: 'thin', color: { argb: 'FF000000' } },
+    right: { style: 'thin', color: { argb: 'FF000000' } }
+  };
+
+  ws.columns = [
+    { width: 15 }, // A: Invoice No.
+    { width: 15 }, // B: No of Pallets (F)
+    { width: 16 }, // C: Carting in Date (A)
+    { width: 16 }, // D: Stuffing Date (B)
+    { width: 26 }, // E: No.of Days in CFS - 7 free days
+    { width: 16 }, // F: Chargeable Days
+    { width: 15 }, // G: Rate for 30Days
+    { width: 20 }, // H: Rate for Above 30Days
+    { width: 16 }, // I: CFS Rent
+    { width: 22 }, // J: Carting Charges (300 x Pallets)
+    { width: 24 }, // K: Total CFS Rent and carting
+    { width: 16 }  // L: CONTAINER NO
+  ];
 
   reports.forEach((rep, repIdx) => {
     if (repIdx > 0) {
-      wsData.push([]);
+      ws.addRow([]);
     }
 
-    const row1Idx = wsData.length;
     const atlsPart = (rep.atlsInvoiceNo || '').trim();
     const podPart = rep.pod ? ` - ${rep.pod}` : '';
     const bannerTitle = `MIS REPORT-CFS RENT & CARTING CHARGES- INVOICE NO.ATLS/${atlsPart}${podPart}${rep.isApprox ? ' (APPROX)' : ''}`;
-    wsData.push([
-      bannerTitle,
-      '', '', '', '', '', '', '', '', '',
-      rep.containerLabel,
-      ''
-    ]);
-    merges.push({ s: { r: row1Idx, c: 0 }, e: { r: row1Idx, c: 9 } });
 
-    const clientRowIdx = wsData.length;
-    wsData.push([
-      `Client : ${rep.customer}${rep.pod ? `, ${rep.pod}` : ''}`,
-      '', '', '', '', '', '', '', '', '', '', ''
-    ]);
-    merges.push({ s: { r: clientRowIdx, c: 0 }, e: { r: clientRowIdx, c: 11 } });
+    const bannerRow = ws.addRow([bannerTitle, '', '', '', '', '', '', '', '', '', rep.containerLabel, '']);
+    const r1 = bannerRow.number;
+    ws.mergeCells(r1, 1, r1, 10);
+    for (let c = 1; c <= 12; c++) {
+      const cell = bannerRow.getCell(c);
+      cell.border = thinBorder;
+      cell.font = { name: 'Calibri', size: 10, bold: true };
+      cell.alignment = { vertical: 'middle', horizontal: c === 11 ? 'center' : 'left' };
+    }
+    bannerRow.height = 20;
 
-    wsData.push([
+    const clientRow = ws.addRow([`Client : ${rep.customer}${rep.pod ? `, ${rep.pod}` : ''}`]);
+    const r2 = clientRow.number;
+    ws.mergeCells(r2, 1, r2, 12);
+    for (let c = 1; c <= 12; c++) {
+      const cell = clientRow.getCell(c);
+      cell.border = thinBorder;
+      cell.font = { name: 'Calibri', size: 10, bold: true };
+      cell.alignment = { vertical: 'middle', horizontal: 'left' };
+    }
+    clientRow.height = 19;
+
+    const headerRow = ws.addRow([
       'Invoice No.',
       'No of Pallets (F)',
       'Carting in Date (A)',
@@ -467,60 +497,91 @@ export function exportCfsRentsExcel(
       'Total CFS Rent and carting',
       'CONTAINER NO'
     ]);
+    headerRow.height = 28;
+    for (let c = 1; c <= 12; c++) {
+      const cell = headerRow.getCell(c);
+      cell.border = thinBorder;
+      cell.font = { name: 'Calibri', size: 10, bold: true };
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    }
 
-    const firstDataRowExcel = wsData.length + 1; // 1-based Excel row
+    const firstDataRowExcel = headerRow.number + 1;
     rep.rows.forEach((row) => {
-      const r = wsData.length + 1;
-      wsData.push([
+      const dataRow = ws.addRow([
         row.invoiceNo,
         row.palletCount,
         row.cartingInDate,
         row.stuffingDate,
         row.daysInCfs,
-        { f: `MAX(0,E${r}-7)` },
+        null,
         row.rateSlab1,
         row.rateSlab2,
-        { f: `B${r}*(MIN(F${r},30)*G${r}+MAX(0,F${r}-30)*H${r})` },
-        { f: `300*B${r}` },
-        { f: `I${r}+J${r}` },
+        null,
+        null,
+        null,
         row.containerNo
       ]);
+      const r = dataRow.number;
+      dataRow.getCell(6).value = { formula: `MAX(0,E${r}-7)` };
+      dataRow.getCell(9).value = { formula: `B${r}*(MIN(F${r},30)*G${r}+MAX(0,F${r}-30)*H${r})` };
+      dataRow.getCell(10).value = { formula: `300*B${r}` };
+      dataRow.getCell(11).value = { formula: `I${r}+J${r}` };
+
+      dataRow.height = 18;
+      for (let c = 1; c <= 12; c++) {
+        const cell = dataRow.getCell(c);
+        cell.border = thinBorder;
+        cell.font = { name: 'Calibri', size: 10, bold: c === 9 };
+        if (c === 1 || c === 12) {
+          cell.alignment = { vertical: 'middle', horizontal: 'left' };
+        } else if (c >= 2 && c <= 4) {
+          cell.alignment = { vertical: 'middle', horizontal: 'center' };
+        } else {
+          cell.alignment = { vertical: 'middle', horizontal: 'right' };
+        }
+        if (c >= 9 && c <= 11) {
+          cell.numFmt = '#,##0.00';
+        }
+      }
     });
-    const lastDataRowExcel = wsData.length;
+    const lastDataRowExcel = ws.rowCount;
 
     if (rep.rows.length > 0) {
-      wsData.push([
-        '', '', '', '', '', '', '', '',
-        { f: `SUM(I${firstDataRowExcel}:I${lastDataRowExcel})` },
-        { f: `SUM(J${firstDataRowExcel}:J${lastDataRowExcel})` },
-        { f: `SUM(K${firstDataRowExcel}:K${lastDataRowExcel})` },
+      const totalRow = ws.addRow([
+        '', '', '', '', '', '', '', 'Total',
+        { formula: `SUM(I${firstDataRowExcel}:I${lastDataRowExcel})` },
+        { formula: `SUM(J${firstDataRowExcel}:J${lastDataRowExcel})` },
+        { formula: `SUM(K${firstDataRowExcel}:K${lastDataRowExcel})` },
         ''
       ]);
+      totalRow.height = 19;
+      totalRow.getCell(8).font = { name: 'Calibri', size: 10, bold: true };
+      totalRow.getCell(8).alignment = { vertical: 'middle', horizontal: 'right' };
+      for (let c = 9; c <= 11; c++) {
+        const cell = totalRow.getCell(c);
+        cell.border = thinBorder;
+        cell.font = { name: 'Calibri', size: 10, bold: true };
+        cell.alignment = { vertical: 'middle', horizontal: 'right' };
+        cell.numFmt = '#,##0.00';
+      }
     }
   });
 
-  const ws = XLSX.utils.aoa_to_sheet(wsData);
-  ws['!merges'] = merges;
-  ws['!cols'] = [
-    { wch: 15 }, // Invoice No.
-    { wch: 16 }, // No of Pallets (F)
-    { wch: 16 }, // Carting in Date (A)
-    { wch: 16 }, // Stuffing Date (B)
-    { wch: 24 }, // No.of Days in CFS - 7 free days
-    { wch: 16 }, // Chargeable Days
-    { wch: 14 }, // Rate for 30Days
-    { wch: 18 }, // Rate for Above 30Days
-    { wch: 16 }, // CFS Rent
-    { wch: 22 }, // Carting Charges
-    { wch: 24 }, // Total CFS Rent and carting
-    { wch: 16 }  // CONTAINER NO
-  ];
-
-  const sheetName = selectedMonth === 'ALL' ? 'CFS_Rents_ALL' : `CFS_Rents_${selectedMonth}`;
-  XLSX.utils.book_append_sheet(wb, ws, sheetName);
+  const buffer = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  });
   const stamp = new Date().toISOString().slice(0, 10);
   const safeLabel = fileNameLabel ? `${fileNameLabel.replace(/[^a-zA-Z0-9_-]/g, '_')}_` : '';
-  XLSX.writeFile(wb, `Aqua_Total_CFS_Rent_${safeLabel}${selectedMonth}_${stamp}.xlsx`);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Aqua_Total_CFS_Rent_${safeLabel}${selectedMonth}_${stamp}.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+
   logAppActivity({
     category: 'EXPORT',
     action: 'Exported CFS Rents Excel',
