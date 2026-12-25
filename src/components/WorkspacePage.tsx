@@ -446,7 +446,7 @@ export function WorkspacePage({
       const dgPlaceDateRaw =
         dgCustomOverrides?.['box_22_place_date'] || targetShipment.dgDeclarationPlaceAndDate || '';
       const dgExtractedDate = extractDateFromDgPlaceDate(dgPlaceDateRaw);
-      const effectiveStuffingDate = dgExtractedDate || targetShipment.stuffingDate?.trim() || today;
+      const effectiveStuffingDate = targetShipment.stuffingDate?.trim() || dgExtractedDate || today;
 
       const { stuffedCount } = executeWorkspaceDispatch(targetShipment, {
         containerNo: combinedContainerNo,
