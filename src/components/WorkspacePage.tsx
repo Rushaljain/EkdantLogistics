@@ -247,9 +247,11 @@ export function WorkspacePage({
   }, []);
 
   const handleLoadSavedPlanFromHeader = (plan: SavedContainerPlan) => {
-    onUpdateShipment(plan.shipmentJson);
+    const freshDgOverrides = { ...(plan.dgCustomOverrides || {}) };
+    delete freshDgOverrides['box_22_place_date'];
+    onUpdateShipment({ ...plan.shipmentJson, dgDeclarationPlaceAndDate: '' });
     onRestoreDgBlState?.({
-      dgCustomOverrides: plan.dgCustomOverrides || {},
+      dgCustomOverrides: freshDgOverrides,
       blCustomOverrides: plan.blCustomOverrides || {},
       selectedDgFormatId: plan.selectedDgFormatId,
       selectedBlFormatId: plan.selectedBlFormatId

@@ -2066,7 +2066,9 @@ export function ContainerBayWorkspace({
   }, []);
 
   const handleLoadSavedPlan = (plan: SavedContainerPlan) => {
-    const restShipment = plan.shipmentJson;
+    const restShipment = { ...plan.shipmentJson, dgDeclarationPlaceAndDate: '' };
+    const freshDgOverrides = { ...(plan.dgCustomOverrides || {}) };
+    delete freshDgOverrides['box_22_place_date'];
     const restoredConts: ContainerItem[] = (restShipment.containers || []).map((c, idx) => ({
       id: c.id || `container-${idx + 1}`,
       label: c.label || `Container ${idx + 1}`,
@@ -2111,7 +2113,7 @@ export function ContainerBayWorkspace({
     setSavedPlanSignature(null);
     setShowSavedPlansModal(false);
     onRestoreDgBlState?.({
-      dgCustomOverrides: plan.dgCustomOverrides || {},
+      dgCustomOverrides: freshDgOverrides,
       blCustomOverrides: plan.blCustomOverrides || {},
       selectedDgFormatId: plan.selectedDgFormatId,
       selectedBlFormatId: plan.selectedBlFormatId

@@ -414,12 +414,15 @@ export function App(): React.JSX.Element {
   };
 
   const handleLoadSavedPlanFromWarehouse = (plan: SavedContainerPlan) => {
-    setShipmentJson(plan.shipmentJson);
-    const derivedDg = deriveDGManifestFromJSON(plan.shipmentJson);
+    const freshShipment = { ...plan.shipmentJson, dgDeclarationPlaceAndDate: '' };
+    const freshDgOverrides = { ...(plan.dgCustomOverrides || {}) };
+    delete freshDgOverrides['box_22_place_date'];
+    setShipmentJson(freshShipment);
+    const derivedDg = deriveDGManifestFromJSON(freshShipment);
     setDgManifest(derivedDg);
-    const derivedBl = deriveBLManifestFromDG(derivedDg, undefined, plan.shipmentJson);
+    const derivedBl = deriveBLManifestFromDG(derivedDg, undefined, freshShipment);
     setBlManifest(derivedBl);
-    setDgCustomOverrides(plan.dgCustomOverrides || {});
+    setDgCustomOverrides(freshDgOverrides);
     setBlCustomOverrides(plan.blCustomOverrides || {});
     if (plan.selectedDgFormatId) {
       setSelectedDgFormatId(plan.selectedDgFormatId);
