@@ -255,6 +255,15 @@ export function WarehouseInventoryHub({
   const [expandedStatusLogInvoiceIds, setExpandedStatusLogInvoiceIds] = useState<Set<string>>(
     () => new Set(initialUi.expandedStatusLogInvoiceIds || [])
   );
+  const [expandedContainerCellIds, setExpandedContainerCellIds] = useState<Set<string>>(() => new Set());
+  const toggleContainerCellExpand = (invId: string) => {
+    setExpandedContainerCellIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(invId)) next.delete(invId);
+      else next.add(invId);
+      return next;
+    });
+  };
 
   // 3. Stock Ledgers (Shortfall & Shortfill Tracking) States
   const [shortfallLedgerFilter, setShortfallLedgerFilter] = useState<'ALL' | 'OPEN' | 'CLEARED'>(
@@ -2718,11 +2727,57 @@ export function WarehouseInventoryHub({
 
                               {/* 11. Container Nos */}
                               <td
-                                className="px-1.5 py-2 border-r border-divider font-mono text-[10.5px] truncate"
+                                className={`px-1.5 py-2 border-r border-divider font-mono text-[10.5px] align-top ${
+                                  expandedContainerCellIds.has(inv.id) ? 'whitespace-normal' : 'truncate'
+                                }`}
                                 title={containerList.length > 0 ? containerList.join(', ') : ''}
                               >
                                 {containerList.length > 0 ? (
-                                  <span className="font-semibold text-content-primary truncate block">{containerList.join(', ')}</span>
+                                  expandedContainerCellIds.has(inv.id) ? (
+                                    <span
+                                      role="button"
+                                      tabIndex={0}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleContainerCellExpand(inv.id);
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          toggleContainerCellExpand(inv.id);
+                                        }
+                                      }}
+                                      className="inline-block font-semibold text-brand-primary cursor-pointer hover:underline space-y-0.5 break-all leading-snug"
+                                      title="Click to collapse container numbers"
+                                    >
+                                      {containerList.map((cn, cnIdx) => (
+                                        <span key={cnIdx} className="block">
+                                          {cn}
+                                        </span>
+                                      ))}
+                                    </span>
+                                  ) : (
+                                    <span
+                                      role="button"
+                                      tabIndex={0}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleContainerCellExpand(inv.id);
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          toggleContainerCellExpand(inv.id);
+                                        }
+                                      }}
+                                      className="font-semibold text-content-primary hover:text-brand-primary truncate inline-block max-w-full align-bottom cursor-pointer"
+                                      title={`${containerList.join(', ')} (Click to expand)`}
+                                    >
+                                      {containerList.join(', ')}
+                                    </span>
+                                  )
                                 ) : (
                                   <span className="text-content-muted">—</span>
                                 )}
