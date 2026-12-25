@@ -422,7 +422,8 @@ export function buildCfsRentReportForEntry(
  */
 export function exportCfsRentsExcel(
   reports: CfsRentInvoiceReport[],
-  selectedMonth: CFSMonth
+  selectedMonth: CFSMonth,
+  fileNameLabel?: string
 ): void {
   const wb = XLSX.utils.book_new();
   const wsData: any[][] = [];
@@ -518,7 +519,8 @@ export function exportCfsRentsExcel(
   const sheetName = selectedMonth === 'ALL' ? 'CFS_Rents_ALL' : `CFS_Rents_${selectedMonth}`;
   XLSX.utils.book_append_sheet(wb, ws, sheetName);
   const stamp = new Date().toISOString().slice(0, 10);
-  XLSX.writeFile(wb, `Aqua_Total_CFS_Rent_Report_${selectedMonth}_${stamp}.xlsx`);
+  const safeLabel = fileNameLabel ? `${fileNameLabel.replace(/[^a-zA-Z0-9_-]/g, '_')}_` : '';
+  XLSX.writeFile(wb, `Aqua_Total_CFS_Rent_${safeLabel}${selectedMonth}_${stamp}.xlsx`);
   logAppActivity({
     category: 'EXPORT',
     action: 'Exported CFS Rents Excel',

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, FileSpreadsheet, Calculator, AlertTriangle, Save, Check, Layers } from 'lucide-react';
+import { ChevronDown, FileSpreadsheet, Calculator, AlertTriangle, Save, Check, Layers, Download } from 'lucide-react';
 import type { CFSLedgerEntry } from '../types/index.ts';
 import {
   CFS_MONTHS,
@@ -321,6 +321,21 @@ export function CfsRentsView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportCfsRentsExcel(
+                          [rep],
+                          selectedMonth,
+                          rep.atlsInvoiceNo ? `ATLS_${rep.atlsInvoiceNo}` : rep.customer
+                        )
+                      }
+                      title="Download this CFS Rent table (.xlsx)"
+                      aria-label="Download this CFS Rent table"
+                      className="p-1.5 rounded-md border border-slate-300 bg-white hover:bg-emerald-50 hover:border-emerald-400 text-emerald-700 transition-colors cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
                     <span className="text-[11px] font-semibold text-slate-600">Stuffing Date:</span>
                     <div className="w-36">
                       <DateInput
