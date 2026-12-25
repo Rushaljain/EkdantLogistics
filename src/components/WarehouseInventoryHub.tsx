@@ -2503,36 +2503,55 @@ export function WarehouseInventoryHub({
           <div className="space-y-4 pb-20 font-sans">
             {/* Status Logs Table */}
             <div className="bg-surface border border-divider rounded-xl shadow-xs overflow-hidden">
-              <div className="overflow-x-auto max-h-[720px]">
-                <table className="w-full text-xs font-mono border-collapse select-text">
-                  <thead className="bg-surface-secondary sticky top-0 z-10 border-b border-divider text-left text-[11px] font-semibold text-content-secondary">
+              <div className="overflow-y-auto overflow-x-auto max-h-[720px]">
+                <table className="w-full table-fixed text-[11px] font-mono border-collapse select-text">
+                  <colgroup>
+                    <col className="w-[7.5%]" />
+                    <col className="w-[6.5%]" />
+                    <col className="w-[10%]" />
+                    <col className="w-[3.5%]" />
+                    <col className="w-[4.5%]" />
+                    <col className="w-[3.5%]" />
+                    <col className="w-[4.5%]" />
+                    <col className="w-[3.5%]" />
+                    <col className="w-[4.5%]" />
+                    <col className="w-[3.5%]" />
+                    <col className="w-[4.5%]" />
+                    <col className="w-[3.5%]" />
+                    <col className="w-[4.5%]" />
+                    <col className="w-[9.5%]" />
+                    <col className="w-[8.5%]" />
+                    <col className="w-[9%]" />
+                    <col className="w-[9%]" />
+                  </colgroup>
+                  <thead className="bg-surface-secondary sticky top-0 z-10 border-b border-divider text-left text-[10px] font-semibold text-content-secondary">
                     {/* Row 1 Headers matching Master Reference */}
                     <tr>
-                      <th rowSpan={2} className="p-2.5 border-r border-divider whitespace-nowrap">Invoice No.</th>
-                      <th rowSpan={2} className="p-2.5 border-r border-divider whitespace-nowrap">Date</th>
-                      <th rowSpan={2} className="p-2.5 border-r border-divider whitespace-nowrap min-w-[140px]">Consignee</th>
-                      <th colSpan={2} className="p-2 border-r border-divider text-center font-semibold">Invoiced</th>
-                      <th colSpan={2} className="p-2 border-r border-divider text-center font-semibold">Received</th>
-                      <th colSpan={2} className="p-2 border-r border-divider text-center font-semibold">Shortfall/ Shortfill</th>
-                      <th colSpan={2} className="p-2 border-r border-divider text-center font-semibold">Floor Balance</th>
-                      <th colSpan={2} className="p-2 border-r border-divider text-center font-semibold">Dispatched</th>
-                      <th rowSpan={2} className="p-2.5 border-r border-divider whitespace-nowrap">References</th>
-                      <th rowSpan={2} className="p-2.5 border-r border-divider whitespace-nowrap">Container Nos</th>
-                      <th rowSpan={2} className="p-2.5 border-r border-divider text-center whitespace-nowrap">Status</th>
-                      <th rowSpan={2} className="p-2.5 text-center whitespace-nowrap">Action</th>
+                      <th rowSpan={2} className="px-1.5 py-2 border-r border-divider leading-tight">Invoice No.</th>
+                      <th rowSpan={2} className="px-1.5 py-2 border-r border-divider leading-tight">Date</th>
+                      <th rowSpan={2} className="px-1.5 py-2 border-r border-divider leading-tight">Consignee</th>
+                      <th colSpan={2} className="px-1 py-1.5 border-r border-divider text-center font-semibold leading-tight">Invoiced</th>
+                      <th colSpan={2} className="px-1 py-1.5 border-r border-divider text-center font-semibold leading-tight">Received</th>
+                      <th colSpan={2} className="px-1 py-1.5 border-r border-divider text-center font-semibold leading-tight">SF / Fill</th>
+                      <th colSpan={2} className="px-1 py-1.5 border-r border-divider text-center font-semibold leading-tight">Floor Bal.</th>
+                      <th colSpan={2} className="px-1 py-1.5 border-r border-divider text-center font-semibold leading-tight">Dispatched</th>
+                      <th rowSpan={2} className="px-1.5 py-2 border-r border-divider leading-tight">References</th>
+                      <th rowSpan={2} className="px-1.5 py-2 border-r border-divider leading-tight">Container Nos</th>
+                      <th rowSpan={2} className="px-1.5 py-2 border-r border-divider text-center leading-tight">Status</th>
+                      <th rowSpan={2} className="px-1.5 py-2 text-center leading-tight">Action</th>
                     </tr>
                     {/* Row 2 Sub-Headers: Plts / Units */}
-                    <tr className="border-t border-divider/60 text-[10px]">
-                      <th className="px-2 py-1 border-r border-divider text-right font-medium text-content-secondary">Plts</th>
-                      <th className="px-2 py-1 border-r border-divider text-right font-medium text-content-secondary">Units</th>
-                      <th className="px-2 py-1 border-r border-divider text-right font-medium text-content-secondary">Plts</th>
-                      <th className="px-2 py-1 border-r border-divider text-right font-medium text-content-secondary">Units</th>
-                      <th className="px-2 py-1 border-r border-divider text-right font-medium text-content-secondary">Plts</th>
-                      <th className="px-2 py-1 border-r border-divider text-right font-medium text-content-secondary">Units</th>
-                      <th className="px-2 py-1 border-r border-divider text-right font-medium text-content-secondary">Plts</th>
-                      <th className="px-2 py-1 border-r border-divider text-right font-medium text-content-secondary">Units</th>
-                      <th className="px-2 py-1 border-r border-divider text-right font-medium text-content-secondary">Plts</th>
-                      <th className="px-2 py-1 border-r border-divider text-right font-medium text-content-secondary">Units</th>
+                    <tr className="border-t border-divider/60 text-[9.5px]">
+                      <th className="px-1 py-1 border-r border-divider text-right font-medium text-content-secondary">Plts</th>
+                      <th className="px-1 py-1 border-r border-divider text-right font-medium text-content-secondary">Units</th>
+                      <th className="px-1 py-1 border-r border-divider text-right font-medium text-content-secondary">Plts</th>
+                      <th className="px-1 py-1 border-r border-divider text-right font-medium text-content-secondary">Units</th>
+                      <th className="px-1 py-1 border-r border-divider text-right font-medium text-content-secondary">Plts</th>
+                      <th className="px-1 py-1 border-r border-divider text-right font-medium text-content-secondary">Units</th>
+                      <th className="px-1 py-1 border-r border-divider text-right font-medium text-content-secondary">Plts</th>
+                      <th className="px-1 py-1 border-r border-divider text-right font-medium text-content-secondary">Units</th>
+                      <th className="px-1 py-1 border-r border-divider text-right font-medium text-content-secondary">Plts</th>
+                      <th className="px-1 py-1 border-r border-divider text-right font-medium text-content-secondary">Units</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-divider/60 tabular-nums">
@@ -2588,58 +2607,58 @@ export function WarehouseInventoryHub({
                               title="Click to expand/collapse chronological activity tracks & shortfall reconciliation"
                             >
                               {/* 1. Invoice No. + Expand button */}
-                              <td className="p-2.5 border-r border-divider whitespace-nowrap font-bold text-brand-primary">
-                                <div className="flex items-center space-x-1.5">
+                              <td className="px-1.5 py-2 border-r border-divider font-bold text-brand-primary truncate" title={`#${inv.customInvoiceNo}`}>
+                                <div className="flex items-center space-x-1 min-w-0">
                                   <button
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       toggleStatusLogExpand(inv.id);
                                     }}
-                                    className="p-1 hover:bg-surface-secondary rounded transition-colors text-content-muted hover:text-content-primary"
+                                    className="p-0.5 hover:bg-surface-secondary rounded transition-colors text-content-muted hover:text-content-primary shrink-0"
                                     title={isExpanded ? 'Collapse activity history' : 'Expand activity history'}
                                   >
                                     <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${isExpanded ? 'rotate-180 text-brand-primary' : ''}`} />
                                   </button>
-                                  <span>#{inv.customInvoiceNo}</span>
+                                  <span className="truncate">#{inv.customInvoiceNo}</span>
                                 </div>
                               </td>
 
                               {/* 2. Date */}
-                              <td className="p-2.5 border-r border-divider whitespace-nowrap text-content-secondary">
+                              <td className="px-1 py-2 border-r border-divider text-[10.5px] text-content-secondary truncate" title={inv.invoiceDate || inv.cartingInDate || '—'}>
                                 {inv.invoiceDate || inv.cartingInDate || '—'}
                               </td>
 
                               {/* 3. Consignee */}
-                              <td className="p-2.5 border-r border-divider whitespace-nowrap font-sans font-medium text-content-primary max-w-[150px] truncate" title={inv.customer}>
+                              <td className="px-1.5 py-2 border-r border-divider font-sans font-medium text-content-primary truncate" title={inv.customer}>
                                 {inv.customer}
                               </td>
 
                               {/* 4. Invoiced (Plts, Units) */}
-                              <td className="p-2.5 border-r border-divider text-right text-content-secondary font-medium">
+                              <td className="px-1 py-2 border-r border-divider text-right text-content-secondary font-medium">
                                 {inv.invoicedPallets}
                               </td>
-                              <td className="p-2.5 border-r border-divider text-right text-content-secondary">
+                              <td className="px-1 py-2 border-r border-divider text-right text-content-secondary">
                                 {inv.invoicedBatteries.toLocaleString()}
                               </td>
 
                               {/* 5. Received (Plts, Units) */}
-                              <td className="p-2.5 border-r border-divider text-right font-semibold text-content-primary">
+                              <td className="px-1 py-2 border-r border-divider text-right font-semibold text-content-primary">
                                 {inv.actualReceivedPallets !== undefined ? inv.actualReceivedPallets : inv.invoicedPallets}
                               </td>
-                              <td className="p-2.5 border-r border-divider text-right font-semibold text-content-primary">
+                              <td className="px-1 py-2 border-r border-divider text-right font-semibold text-content-primary">
                                 {(inv.actualReceivedBatteries !== undefined ? inv.actualReceivedBatteries : inv.invoicedBatteries).toLocaleString()}
                               </td>
 
                               {/* 6. Shortfall / Shortfill (Plts, Units) */}
-                              <td className="p-2.5 border-r border-divider text-right">
+                              <td className="px-1 py-2 border-r border-divider text-right">
                                 {sfPlts > 0 ? (
                                   <span className="text-rose-600 font-bold">-{sfPlts}</span>
                                 ) : (
                                   <span className="text-content-muted">0</span>
                                 )}
                               </td>
-                              <td className="p-2.5 border-r border-divider text-right">
+                              <td className="px-1 py-2 border-r border-divider text-right">
                                 {sfUnits > 0 ? (
                                   <span className="text-rose-600 font-bold">-{sfUnits.toLocaleString()}</span>
                                 ) : sfillUnits > 0 ? (
@@ -2650,14 +2669,14 @@ export function WarehouseInventoryHub({
                               </td>
 
                               {/* 7. Floor Balance (Plts, Units) */}
-                              <td className="p-2.5 border-r border-divider text-right font-medium">
+                              <td className="px-1 py-2 border-r border-divider text-right font-medium">
                                 {balPlt > 0 ? (
                                   <span className="text-content-primary font-bold">{balPlt}</span>
                                 ) : (
                                   <span className="text-content-muted">0</span>
                                 )}
                               </td>
-                              <td className="p-2.5 border-r border-divider text-right font-medium">
+                              <td className="px-1 py-2 border-r border-divider text-right font-medium">
                                 {balBat > 0 ? (
                                   <span className="text-content-primary font-bold">{balBat.toLocaleString()}</span>
                                 ) : (
@@ -2666,14 +2685,14 @@ export function WarehouseInventoryHub({
                               </td>
 
                               {/* 8. Dispatched (Plts, Units) */}
-                              <td className="p-2.5 border-r border-divider text-right text-content-secondary font-medium">
+                              <td className="px-1 py-2 border-r border-divider text-right text-content-secondary font-medium">
                                 {actualStuffedPlts > 0 ? (
                                   <span className="text-content-primary font-semibold">{actualStuffedPlts}</span>
                                 ) : (
                                   <span className="text-content-muted">0</span>
                                 )}
                               </td>
-                              <td className="p-2.5 border-r border-divider text-right text-content-secondary">
+                              <td className="px-1 py-2 border-r border-divider text-right text-content-secondary">
                                 {actualStuffedUnits > 0 ? (
                                   <span className="text-content-primary font-semibold">{actualStuffedUnits.toLocaleString()}</span>
                                 ) : (
@@ -2682,56 +2701,62 @@ export function WarehouseInventoryHub({
                               </td>
 
                               {/* 10. References */}
-                              <td className="p-2.5 border-r border-divider whitespace-nowrap font-mono text-[11px] text-content-secondary">
+                              <td
+                                className="px-1.5 py-2 border-r border-divider font-mono text-[10.5px] text-content-secondary truncate"
+                                title={inv.vehicleNo ? `Truck: ${inv.vehicleNo}` : inv.shippingBillNo ? `SB: ${inv.shippingBillNo}` : inv.pod ? `POD: ${inv.pod}` : ''}
+                              >
                                 {inv.vehicleNo ? (
-                                  <div>Truck: {inv.vehicleNo}</div>
+                                  <span className="truncate block">Truck: {inv.vehicleNo}</span>
                                 ) : inv.shippingBillNo ? (
-                                  <div>SB: {inv.shippingBillNo}</div>
+                                  <span className="truncate block">SB: {inv.shippingBillNo}</span>
                                 ) : inv.pod ? (
-                                  <div>POD: {inv.pod}</div>
+                                  <span className="truncate block">POD: {inv.pod}</span>
                                 ) : (
                                   <span className="text-content-muted">—</span>
                                 )}
                               </td>
 
                               {/* 11. Container Nos */}
-                              <td className="p-2.5 border-r border-divider whitespace-nowrap font-mono text-[11px]">
+                              <td
+                                className="px-1.5 py-2 border-r border-divider font-mono text-[10.5px] truncate"
+                                title={containerList.length > 0 ? containerList.join(', ') : ''}
+                              >
                                 {containerList.length > 0 ? (
-                                  <span className="font-semibold text-content-primary">{containerList.join(', ')}</span>
+                                  <span className="font-semibold text-content-primary truncate block">{containerList.join(', ')}</span>
                                 ) : (
                                   <span className="text-content-muted">—</span>
                                 )}
                               </td>
 
                               {/* 12. Status */}
-                              <td className="p-2.5 border-r border-divider text-center whitespace-nowrap">
-                                <div className="flex flex-col items-center gap-1">
+                              <td className="px-1 py-2 border-r border-divider text-center">
+                                <div className="flex flex-col items-center gap-0.5">
                                   {isPendingInward ? (
-                                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 uppercase tracking-tight" title="Multi-part inward: Remaining pallets/units pending arrival">
+                                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-300 uppercase tracking-tight leading-tight" title="Multi-part inward: Remaining pallets/units pending arrival">
                                       PENDING INWARD
                                     </span>
                                   ) : isFullyDispatched ? (
-                                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 uppercase">
+                                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 uppercase leading-tight">
                                       DISPATCHED
                                     </span>
                                   ) : isPartialDispatch ? (
-                                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 uppercase">
+                                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 uppercase leading-tight">
                                       PARTIAL
                                     </span>
                                   ) : (
-                                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200 uppercase">
+                                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-50 text-blue-800 border border-blue-200 uppercase leading-tight">
                                       IN WAREHOUSE
                                     </span>
                                   )}
 
                                   {hasShortfall && (
-                                    <span className="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                                    <span className="px-1 py-0.2 rounded text-[8.5px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
                                       Shortfall
                                     </span>
                                   )}
 
                                   {hasShortfill && (
-                                    <span className="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-purple-50 text-purple-700 border border-purple-200">
+                                    <span className="px-1 py-0.2 rounded text-[8.5px] font-semibold bg-purple-50 text-purple-700 border border-purple-200">
                                       Shortfill
                                     </span>
                                   )}
@@ -2739,8 +2764,8 @@ export function WarehouseInventoryHub({
                               </td>
 
                               {/* 13. Action */}
-                              <td className="p-2.5 text-center whitespace-nowrap">
-                                <div className="flex items-center justify-center space-x-1.5">
+                              <td className="px-1 py-2 text-center">
+                                <div className="flex items-center justify-center">
                                   {isFullyDispatched ? (
                                     <button
                                       type="button"
@@ -2749,10 +2774,10 @@ export function WarehouseInventoryHub({
                                         setEditingInwardEntry(inv);
                                         setShowManualInwardModal(true);
                                       }}
-                                      className="px-2 py-1 rounded bg-surface hover:bg-surface-secondary text-content-primary border border-divider text-xs font-semibold flex items-center space-x-1 transition-colors cursor-pointer"
+                                      className="px-1.5 py-1 rounded bg-surface hover:bg-surface-secondary text-content-primary border border-divider text-[10.5px] font-semibold flex items-center space-x-1 transition-colors cursor-pointer"
                                       title={`View Inward Details for Invoice #${inv.customInvoiceNo} (Dispatched - Locked)`}
                                     >
-                                      <Eye className="w-3 h-3 text-content-secondary" />
+                                      <Eye className="w-3 h-3 text-content-secondary shrink-0" />
                                       <span>View</span>
                                     </button>
                                   ) : isPendingInward ? (
@@ -2763,11 +2788,11 @@ export function WarehouseInventoryHub({
                                         setEditingInwardEntry(inv);
                                         setShowManualInwardModal(true);
                                       }}
-                                      className="px-2 py-1 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-semibold flex items-center space-x-1 transition-colors cursor-pointer shadow-2xs"
+                                      className="px-1.5 py-1 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[10px] font-semibold flex items-center space-x-1 transition-colors cursor-pointer shadow-2xs"
                                       title={`Receive subsequent pending stock for Invoice #${inv.customInvoiceNo}`}
                                     >
-                                      <Plus className="w-3 h-3 text-amber-700" />
-                                      <span>Receive Pending</span>
+                                      <Plus className="w-3 h-3 text-amber-700 shrink-0" />
+                                      <span>Receive</span>
                                     </button>
                                   ) : (
                                     <button
@@ -2777,10 +2802,10 @@ export function WarehouseInventoryHub({
                                         setEditingInwardEntry(inv);
                                         setShowManualInwardModal(true);
                                       }}
-                                      className="px-2 py-1 rounded bg-surface hover:bg-surface-secondary text-brand-primary border border-divider text-xs font-semibold flex items-center space-x-1 transition-colors cursor-pointer"
+                                      className="px-1.5 py-1 rounded bg-surface hover:bg-surface-secondary text-brand-primary border border-divider text-[10.5px] font-semibold flex items-center space-x-1 transition-colors cursor-pointer"
                                       title={`Edit Inward for Invoice #${inv.customInvoiceNo}`}
                                     >
-                                      <Pencil className="w-3 h-3" />
+                                      <Pencil className="w-3 h-3 shrink-0" />
                                       <span>Edit</span>
                                     </button>
                                   )}
