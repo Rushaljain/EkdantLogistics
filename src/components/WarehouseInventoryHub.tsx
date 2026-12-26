@@ -49,7 +49,6 @@ import {
   prepareShipmentWithLooseAllocations,
   type LooseStockSplitAllocation,
   getFloorStockItems,
-  exportCFSMasterReportXlsx,
   importCFSExcel,
   formatToDDMMYYYY,
   getDerivedInventoryMovements,
@@ -74,6 +73,7 @@ import {
   getInvoiceCartingStatus,
   getEntryInvoiceMonth
 } from '../utils/inventoryStore.ts';
+import { exportCFSMasterReportXlsx } from '../utils/inventoryExcelExporters.ts';
 import { ManualInwardModal } from './ManualInwardModal.tsx';
 import { CompactInvoiceBlock } from './CompactInvoiceBlock.tsx';
 import { hydrateVaultFromSupabase } from '../utils/documentVault.ts';

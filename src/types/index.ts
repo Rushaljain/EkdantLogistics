@@ -528,13 +528,13 @@ export function deriveBLManifestFromDG(
 
   // Extract vessel & voyage if split from Box 10
   const box10Parts = (dg.box10_vesselAndVoyage || '').split('/').map(s => s.trim());
-  const vessel = box10Parts[0] || (raw ? raw.vesselName : '');
-  const voyage = box10Parts[1] || (raw ? raw.voyageNumber : '');
+  const vessel = box10Parts[0] || raw?.vesselName || '';
+  const voyage = box10Parts[1] || raw?.voyageNumber || '';
 
   // Extract container & seal if split from Box 19
   const box19Parts = (dg.box19_containerAndSealNumber || '').split('/').map(s => s.trim());
-  const containerNo = box19Parts[0] || (raw ? raw.containerNumber : '');
-  const sealRaw = box19Parts[1] || (raw ? raw.sealNumber : '');
+  const containerNo = box19Parts[0] || raw?.containerNumber || '';
+  const sealRaw = String(box19Parts[1] || raw?.sealNumber || '');
   const sealNo = sealRaw.replace(/^SEAL:\s*/i, '');
 
   return {

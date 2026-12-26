@@ -493,6 +493,17 @@ export function sanitizeLegacyDeclarant(rawVal?: string, fallback = 'MR. AMIT PA
   return val;
 }
 
+/**
+ * Migrates legacy/stale emergency contact numbers (e.g. 9830*) to the active contact number.
+ */
+export function sanitizeLegacyEmergencyPhone(rawVal?: string): string {
+  const val = (rawVal || '').trim();
+  if (!val || /9830/i.test(val)) {
+    return COMPANY_DEFAULTS.emergencyContactPhone;
+  }
+  return val;
+}
+
 export function buildStandardDgCargoDescription(shipment: ExtractedShipmentJSON): string {
   const rawUn = (shipment.unNumber && shipment.unNumber.trim()) ? shipment.unNumber.trim() : COMPANY_DEFAULTS.unNumber;
   const rawDigits = rawUn.replace(/\D/g, '');
@@ -518,8 +529,7 @@ export function buildStandardDgCargoDescription(shipment: ExtractedShipmentJSON)
     : 0;
   const outerCount = livePalletCount || shipment.totalPallets || shipment.outerPackagingCount || 0;
   const innerCount = liveBoxCount || shipment.totalBoxes || shipment.innerPackageCount || shipment.totalPackages || 0;
-  const rawPhone = (shipment.emergencyContactPhone || '').trim();
-  const emergencyContactPhone = !rawPhone || /9830/i.test(rawPhone) ? COMPANY_DEFAULTS.emergencyContactPhone : rawPhone;
+  const emergencyContactPhone = sanitizeLegacyEmergencyPhone(shipment.emergencyContactPhone);
   const emergencyContactName = sanitizeLegacyDeclarant(shipment.emergencyContactName, COMPANY_DEFAULTS.emergencyContactName);
 
   const lines: string[] = [

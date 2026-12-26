@@ -12,7 +12,11 @@ import {
   DG_TEMPLATE_DEFINITIONS,
   buildTemplateCargoBlock
 } from '../utils/dgTemplates.ts';
-import { sanitizeDgCargoOverride, getTodayDgFormattedDate } from '../utils/manifestKeywordReference.ts';
+import {
+  sanitizeDgCargoOverride,
+  sanitizeLegacyEmergencyPhone,
+  getTodayDgFormattedDate
+} from '../utils/manifestKeywordReference.ts';
 import { COMPANY_DEFAULTS } from '../config/companyDefaults.ts';
 
 interface DgDocumentCanvasProps {
@@ -285,7 +289,9 @@ export function DgDocumentCanvas({
                 <EditableDocCell
                   boxNumber=""
                   label="24 HRS Emergency Contact Telephone Number: (with Country code / Area code / telephone no)"
-                  value={getVal('box_21_emergency_contact', activeShipment.emergencyContactPhone || '').replace(/handling\s*instructions/i, '').trim()}
+                  value={sanitizeLegacyEmergencyPhone(
+                    getVal('box_21_emergency_contact', activeShipment.emergencyContactPhone || '').replace(/handling\s*instructions/i, '').trim()
+                  )}
                   onChange={(val) => handleUpdate('box_21_emergency_contact', val, 'emergencyContactPhone')}
                   stage2Key="emergencyContactPhone"
                 />
@@ -712,9 +718,9 @@ export function DgDocumentCanvas({
                   value={getVal(
                     'box_9_place_of_receipt',
                     (isOneLine || isMscLine)
-                      ? `EMERGENCY CONTACT NUMBER : : ${COMPANY_DEFAULTS.emergencyContactName} MOB : ${activeShipment.emergencyContactPhone || COMPANY_DEFAULTS.emergencyContactPhone}`
-                      : (activeShipment.emergencyContactPhone ? `EMERGENCY CONTACT NUMBER: ${activeShipment.emergencyContactPhone}` : '')
-                  )}
+                      ? `EMERGENCY CONTACT NUMBER : ${COMPANY_DEFAULTS.emergencyContactName} MOB : ${sanitizeLegacyEmergencyPhone(activeShipment.emergencyContactPhone)}`
+                      : `EMERGENCY CONTACT NUMBER: ${sanitizeLegacyEmergencyPhone(activeShipment.emergencyContactPhone)}`
+                  ).replace(/9830\d{6}/g, COMPANY_DEFAULTS.emergencyContactPhone)}
                   onChange={(val) => handleUpdate('box_9_place_of_receipt', val, 'emergencyContactPhone')}
                   stage2Key="emergencyContactPhone"
                   placeholder="Additional handling instructions..."

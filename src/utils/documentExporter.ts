@@ -10,7 +10,8 @@ import {
   normalizeShippingMarksWithPalletRanges,
   buildStandardDgCargoDescription,
   sanitizeDgCargoOverride,
-  sanitizeLegacyDeclarant
+  sanitizeLegacyDeclarant,
+  sanitizeLegacyEmergencyPhone
 } from './manifestKeywordReference.ts';
 import { buildStandardBlCargoDescription } from './containerPlanHelpers.ts';
 import {
@@ -182,8 +183,8 @@ export async function generatePopulatedDocxBlob(
       portOfDischarge: val('box_12_port_of_discharge', shipment.portOfDischarge || ''),
       destination: val('box_13_destination', shipment.finalDestination || shipment.portOfDischarge || ''),
       emergencyContact: (isOneLine || isMscLine)
-        ? `${COMPANY_DEFAULTS.emergencyContactName} MOB : ${shipment.emergencyContactPhone || COMPANY_DEFAULTS.emergencyContactPhone}`
-        : val('box_21_emergency_contact', shipment.emergencyContactPhone || ''),
+        ? `${COMPANY_DEFAULTS.emergencyContactName} MOB : ${sanitizeLegacyEmergencyPhone(shipment.emergencyContactPhone)}`
+        : sanitizeLegacyEmergencyPhone(val('box_21_emergency_contact', shipment.emergencyContactPhone || '')),
       cargoDescriptionBlock: cargoBlock,
       box14CargoBlock: cargoBlock,
       grossMass: formatWeightWithKgs(val('box_16_gross_mass_kg', val('box_16_gross_mass', '')), shipment.grossWeightKg),
@@ -554,7 +555,9 @@ export async function exportManifestToDocx(
         const placeDate = normalizeDgPlaceDate(val('box_22_place_date', shipment.dgDeclarationPlaceAndDate || ''));
 
         const rawEmergency = val('box_21_emergency_contact', shipment.emergencyContactPhone || '');
-        const cleanEmergency = (/handling\s*instructions/i.test(rawEmergency) || !rawEmergency.trim()) ? '' : rawEmergency.trim();
+        const cleanEmergency = (/handling\s*instructions/i.test(rawEmergency) || !rawEmergency.trim())
+          ? ''
+          : (/9830/i.test(rawEmergency) ? sanitizeLegacyEmergencyPhone(rawEmergency) : rawEmergency.trim());
 
         let rawGrossMass = formatWeightWithKgs(val('box_16_gross_mass_kg', val('box_16_gross_mass', '')), shipment.grossWeightKg);
         rawGrossMass = rawGrossMass.replace(/^GR\s*WT\s*[:\s-]*/i, '');

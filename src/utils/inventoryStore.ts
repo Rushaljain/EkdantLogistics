@@ -3088,8 +3088,6 @@ export function executeWorkspaceDispatch(
   return { updatedEntries: affectedEntries, stuffedCount: totalStuffedCount };
 }
 
-export { exportCFSMasterReportXlsx, exportCFSStockReportXlsx, exportCFSCartingReportXlsx, exportCFSMovementLogsXlsx } from './inventoryExcelExporters.ts';
-
 /**
  * Imports an existing CFS Stock or Carting .xlsx into the persistent ledger
  */

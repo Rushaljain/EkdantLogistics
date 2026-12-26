@@ -1,6 +1,11 @@
 import type { ExtractedShipmentJSON, FormatSchemaJSON, MappedManifestField } from '../types/index.ts';
 import { deduplicateMultiLineText } from './manifestMatcher.ts';
-import { normalizeShippingMarksWithPalletRanges, sanitizeDgCargoOverride } from './manifestKeywordReference.ts';
+import {
+  normalizeShippingMarksWithPalletRanges,
+  sanitizeDgCargoOverride,
+  sanitizeLegacyDeclarant,
+  sanitizeLegacyEmergencyPhone
+} from './manifestKeywordReference.ts';
 import { buildStandardBlCargoDescription } from './containerPlanHelpers.ts';
 import {
   type DgTemplateId,
@@ -114,11 +119,18 @@ function generateDgManifestHtml(
   const box17CntrType = isOneLine || isMscLine ? "1x20'" : (isDiamond ? "01X20 GP" : (isNomination || isVstar ? "20 GP" : (shipment.containerType || "20' GP")));
 
   const rawDecl20 = val((id, lbl) => id.includes('box_20') || lbl.includes('container / vehicle packing certificate')) || shipment.dgDeclarantName || COMPANY_DEFAULTS.declarantName;
-  const box20Declarant = (!rawDecl20 || /exide/i.test(rawDecl20) || rawDecl20 === shipment.shipperName) ? COMPANY_DEFAULTS.declarantName : rawDecl20;
-  const box21Emergency = val((id, lbl) => id.includes('box_9') || id.includes('box_21') || lbl.includes('emergency')) || shipment.emergencyContactPhone || COMPANY_DEFAULTS.emergencyContactPhone;
+  const box20Declarant = (!rawDecl20 || /exide/i.test(rawDecl20) || rawDecl20 === shipment.shipperName)
+    ? COMPANY_DEFAULTS.declarantName
+    : sanitizeLegacyDeclarant(rawDecl20, COMPANY_DEFAULTS.declarantName);
+  const rawEmergency21 = val((id, lbl) => id.includes('box_9') || id.includes('box_21') || lbl.includes('emergency')) || shipment.emergencyContactPhone || '';
+  const box21Emergency = /9830/i.test(rawEmergency21)
+    ? rawEmergency21.replace(/9830\d{6}/g, COMPANY_DEFAULTS.emergencyContactPhone)
+    : sanitizeLegacyEmergencyPhone(rawEmergency21);
   const rawDecl22 = val((id, lbl) => (id.includes('box_22') || lbl.includes("shipper's declaration") || lbl.includes('shipper declaration')) && !id.includes('place_date') && !lbl.includes('place')) ||
     (shipment.dgDeclarantName || COMPANY_DEFAULTS.declarantName);
-  const box22ShipperDecl = (!rawDecl22 || /exide/i.test(rawDecl22) || rawDecl22 === shipment.shipperName) ? COMPANY_DEFAULTS.declarantName : rawDecl22;
+  const box22ShipperDecl = (!rawDecl22 || /exide/i.test(rawDecl22) || rawDecl22 === shipment.shipperName)
+    ? COMPANY_DEFAULTS.declarantName
+    : sanitizeLegacyDeclarant(rawDecl22, COMPANY_DEFAULTS.declarantName);
 
   if (isAnlHaz) {
     return `<!DOCTYPE html>
