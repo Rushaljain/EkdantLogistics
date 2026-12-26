@@ -11,6 +11,7 @@ interface ShippingBillPairsEditorProps {
   shippingBillNumbers: string;
   shippingBillDate: string;
   shippingBillEntries?: ShippingBillPair[];
+  availableInvoices?: string[];
   onChange: (next: {
     shippingBillNumbers: string;
     shippingBillDate: string;
@@ -27,9 +28,11 @@ export function ShippingBillPairsEditor({
   shippingBillNumbers,
   shippingBillDate,
   shippingBillEntries,
+  availableInvoices = [],
   onChange,
   testIdPrefix = ''
 }: ShippingBillPairsEditorProps): React.JSX.Element {
+  const showInvoicePicker = availableInvoices.length > 1;
   const pairs = parseShippingBillPairs(shippingBillNumbers, shippingBillDate, shippingBillEntries);
 
   const handleAdd = () => {
@@ -80,7 +83,7 @@ export function ShippingBillPairsEditor({
             data-testid={`${testIdPrefix}sb-pair-row-${idx}`}
             className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
           >
-            <div className="sm:col-span-6">
+            <div className={showInvoicePicker ? 'sm:col-span-4' : 'sm:col-span-6'}>
               <input
                 type="text"
                 value={pair.number}
@@ -89,13 +92,30 @@ export function ShippingBillPairsEditor({
                 className="w-full px-3 py-2 rounded-lg bg-input-bg border border-divider text-content-primary focus:outline-none focus:border-brand-primary text-xs"
               />
             </div>
-            <div className="sm:col-span-5">
+            <div className={showInvoicePicker ? 'sm:col-span-4' : 'sm:col-span-5'}>
               <DateInput
                 value={pair.date}
                 onChange={(val) => handleUpdate(idx, { date: val })}
                 placeholder={`SB #${idx + 1} Date (DD/MM/YYYY)`}
               />
             </div>
+            {showInvoicePicker && (
+              <div className="sm:col-span-3">
+                <select
+                  value={pair.invoiceNo || ''}
+                  onChange={(e) => handleUpdate(idx, { invoiceNo: e.target.value })}
+                  aria-label={`Invoice for SB #${idx + 1}`}
+                  className="w-full px-2 py-2 rounded-lg bg-input-bg border border-divider text-content-primary focus:outline-none focus:border-brand-primary text-[11px] font-mono"
+                >
+                  <option value="">All / Auto</option>
+                  {availableInvoices.map((inv) => (
+                    <option key={inv} value={inv}>
+                      #{inv}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="sm:col-span-1 flex justify-end">
               {pairs.length > 1 && (
                 <button

@@ -72,7 +72,7 @@ export interface ContainerItem {
   containerType: ContainerType;
   tareWeightKg: number;
   bookingNumber?: string;
-  shippingBillEntries?: Array<{ number: string; date: string }>;
+  shippingBillEntries?: Array<{ number: string; date: string; invoiceNo?: string }>;
   palletIndices?: number[];
 }
 
@@ -209,7 +209,7 @@ export function ContainerBayWorkspace({
   const [shippingBillDate, setShippingBillDate] = useState<string>(
     shipmentJson.shippingBillDate || ''
   );
-  const [shippingBillEntries, setShippingBillEntries] = useState<Array<{ number: string; date: string }>>(() => {
+  const [shippingBillEntries, setShippingBillEntries] = useState<Array<{ number: string; date: string; invoiceNo?: string }>>(() => {
     const firstCont = initialContainers[0];
     if (firstCont?.shippingBillEntries && firstCont.shippingBillEntries.length > 0) {
       return firstCont.shippingBillEntries;
@@ -727,7 +727,7 @@ export function ContainerBayWorkspace({
       };
     });
 
-    const mergedSbPairs: Array<{ number: string; date: string }> = [];
+    const mergedSbPairs: Array<{ number: string; date: string; invoiceNo?: string }> = [];
     const seenSbKeys = new Set<string>();
     const addSbPair = (pair: { number?: string; date?: string }) => {
       const num = (pair.number || '').trim();
@@ -767,7 +767,11 @@ export function ContainerBayWorkspace({
         : shippingBillDate.trim(),
       shippingBillEntries: mergedSbPairs.length > 0
         ? mergedSbPairs
-        : shippingBillEntries.map((e) => ({ number: e.number.trim(), date: e.date.trim() })),
+        : shippingBillEntries.map((e) => ({
+            number: e.number.trim(),
+            date: e.date.trim(),
+            ...(e.invoiceNo?.trim() ? { invoiceNo: e.invoiceNo.trim() } : {})
+          })),
       stuffingDate: stuffingDate.trim(),
       portGateInDate: portGateInDate.trim(),
       totalPallets: resolvedTotalPallets,
@@ -1939,7 +1943,11 @@ export function ContainerBayWorkspace({
       bookingNumber: bookingNumber.trim(),
       shippingBillNumbers: shippingBillNumbers.trim(),
       shippingBillDate: shippingBillDate.trim(),
-      shippingBillEntries: shippingBillEntries.map((e) => ({ number: e.number.trim(), date: e.date.trim() })),
+      shippingBillEntries: shippingBillEntries.map((e) => ({
+        number: e.number.trim(),
+        date: e.date.trim(),
+        ...(e.invoiceNo?.trim() ? { invoiceNo: e.invoiceNo.trim() } : {})
+      })),
       stuffingDate: stuffingDate.trim(),
       portGateInDate: portGateInDate.trim()
     };
@@ -3357,6 +3365,15 @@ export function ContainerBayWorkspace({
                   shippingBillNumbers={shippingBillNumbers}
                   shippingBillDate={shippingBillDate}
                   shippingBillEntries={shippingBillEntries}
+                  availableInvoices={Array.from(
+                    new Set(
+                      pallets
+                        .map((p) => (p.invoiceNumber || '').trim())
+                        .concat(shipmentJson.invoiceNumbers || [])
+                        .map((v) => v.trim())
+                        .filter(Boolean)
+                    )
+                  )}
                   onChange={(next) => {
                     setShippingBillEntries(next.shippingBillEntries);
                     setShippingBillNumbers(next.shippingBillNumbers);

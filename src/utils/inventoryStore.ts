@@ -637,6 +637,8 @@ export function recomputeCFSDerivedFields(entry: CFSLedgerEntry): CFSLedgerEntry
     !hasUnarrivedPendingPallets &&
     entry.inwardStatus !== 'PENDING_INWARD';
 
+  const hasArrivedStock = recPallets > 0 || stfPallets > 0;
+
   const pickCleanDate = (d?: string | null): string => {
     const s = String(d || '').trim();
     if (!s || s === '-' || s === '—' || /^(n\/a|null|undefined|false)$/i.test(s)) return '';
@@ -650,9 +652,9 @@ export function recomputeCFSDerivedFields(entry: CFSLedgerEntry): CFSLedgerEntry
     pickCleanDate(entry.truckReportingDate) ||
     pickCleanDate(entry.lastPltRecdDate) ||
     (entry.createdAt ? formatToDDMMYYYY(new Date(entry.createdAt)) : '');
-  // Only freeze Ageing at portGateInDate once cargo is actually dispatched; while stock remains in warehouse, count up to today
+  // Only freeze Ageing at portGateInDate once cargo is actually dispatched; un-arrived stock stays at 0 days
   const ageingEndDate = isFullyDispatched ? pickCleanDate(entry.portGateInDate) : undefined;
-  const daysInCFS = safeDiffDays(ageingStartDate, ageingEndDate);
+  const daysInCFS = hasArrivedStock ? safeDiffDays(ageingStartDate, ageingEndDate) : 0;
 
   let remarks = entry.remarks || '';
   if (
@@ -662,7 +664,8 @@ export function recomputeCFSDerivedFields(entry: CFSLedgerEntry): CFSLedgerEntry
     remarks === 'PARTIAL / PENDING GATE-IN' ||
     remarks === 'FACTORY SHORTFALL' ||
     remarks === 'IN CFS - READY' ||
-    remarks === 'PENDING GATE-IN'
+    remarks === 'PENDING GATE-IN' ||
+    remarks === 'Carting In-Progress'
   ) {
     if (isFullyDispatched && shortfallPallets === 0) {
       remarks = 'DONE';
@@ -2278,20 +2281,28 @@ export function resolveShipmentFieldsForEntry(
     ).join(', ');
 
     const seenSb = new Set<string>();
+    const entryInvUpper = normUpper(entry.customInvoiceNo);
+    const taggedMatches: ShippingBillPair[] = [];
+    const allContainerSbs: ShippingBillPair[] = [];
     matchedContainers.forEach((cont) => {
       if (cont.shippingBillEntries && cont.shippingBillEntries.length > 0) {
         cont.shippingBillEntries.forEach((sb) => {
-          const parsed = parseShippingBillPairs(sb.number, sb.date);
+          const parsed = parseShippingBillPairs(sb.number, sb.date, [sb]);
           parsed.forEach((p) => {
             const num = p.number.trim();
-            if (num && !seenSb.has(num)) {
+            if (!num) return;
+            if (p.invoiceNo && normUpper(p.invoiceNo) === entryInvUpper) {
+              if (!taggedMatches.some((x) => x.number === num)) taggedMatches.push(p);
+            }
+            if (!seenSb.has(num)) {
               seenSb.add(num);
-              sbPairs.push({ number: num, date: p.date.trim() });
+              allContainerSbs.push({ number: num, date: p.date.trim(), ...(p.invoiceNo ? { invoiceNo: p.invoiceNo } : {}) });
             }
           });
         });
       }
     });
+    sbPairs = taggedMatches.length > 0 ? taggedMatches : allContainerSbs;
   } else if (containers.length <= 1) {
     resolvedContainerNo = norm(containers[0]?.containerNumber || shipment.containerNumber);
     resolvedSealNo = norm(containers[0]?.sealNumber || shipment.sealNumber);
@@ -2348,13 +2359,21 @@ export function syncStage2FieldsToLedger(shipment: ExtractedShipmentJSON): void 
   const vehicleNo = shipment.dispatchVehicleNo?.trim() || '';
 
   let hasChanged = false;
+  const updatedIds = new Set<string>();
 
   const updatedEntries = existing.map((entry) => {
+    const isActuallyDispatched =
+      (entry.actualStuffedPallets || 0) > 0 ||
+      (entry.pallets || []).some((p) => p.status === 'STUFFED_DISPATCHED');
+    // Never write draft Container Plan / DG edits onto undispatched IN_WAREHOUSE rows
+    if (!isActuallyDispatched) return entry;
+
     const matchesInvoice = invoiceSet.has(entry.customInvoiceNo.trim().toUpperCase());
     const matchesContainer = Boolean(containerNo && entry.containerNo && entry.containerNo.trim().toUpperCase() === containerNo.toUpperCase());
 
     if (matchesInvoice || matchesContainer) {
       hasChanged = true;
+      updatedIds.add(entry.id);
       const scoped = resolveShipmentFieldsForEntry(entry, shipment);
       return recomputeCFSDerivedFields({
         ...entry,
@@ -2373,9 +2392,7 @@ export function syncStage2FieldsToLedger(shipment: ExtractedShipmentJSON): void 
   if (hasChanged) {
     saveCFSLedgerEntries(updatedEntries);
     updatedEntries.forEach((entry) => {
-      const matchesInvoice = invoiceSet.has(entry.customInvoiceNo.trim().toUpperCase());
-      const matchesContainer = Boolean(containerNo && entry.containerNo && entry.containerNo.trim().toUpperCase() === containerNo.toUpperCase());
-      if (matchesInvoice || matchesContainer) {
+      if (updatedIds.has(entry.id)) {
         syncEntryToCloud(entry);
       }
     });

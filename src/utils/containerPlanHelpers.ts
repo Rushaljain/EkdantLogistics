@@ -817,6 +817,7 @@ export function allocatePalletsInvoiceFirst(
 export interface ShippingBillPair {
   number: string;
   date: string;
+  invoiceNo?: string;
 }
 
 /**
@@ -847,7 +848,7 @@ function cleanSingleShippingBillToken(rawToken: string): { number: string; inlin
 export function parseShippingBillPairs(
   sbNumbers?: string,
   sbDates?: string,
-  sbEntries?: Array<{ number: string; date: string }>,
+  sbEntries?: Array<{ number: string; date: string; invoiceNo?: string }>,
   defaultDate = ''
 ): ShippingBillPair[] {
   if (sbEntries && sbEntries.length > 0) {
@@ -855,12 +856,14 @@ export function parseShippingBillPairs(
       .map((e, idx) => {
         const cleaned = cleanSingleShippingBillToken(e.number || '');
         const dt = (e.date || cleaned.inlineDate || (idx === 0 && cleaned.number ? defaultDate : '')).trim();
+        const inv = (e.invoiceNo || '').trim();
         return {
           number: cleaned.number,
-          date: dt
+          date: dt,
+          ...(inv ? { invoiceNo: inv } : {})
         };
       })
-      .filter((p) => p.number || p.date);
+      .filter((p) => p.number || p.date || p.invoiceNo);
   }
 
   const rawTokens = (sbNumbers || '')
@@ -908,7 +911,11 @@ export function serializeShippingBillPairs(pairs: ShippingBillPair[]): {
   return {
     shippingBillNumbers: safePairs.map((p) => p.number.trim()).filter(Boolean).join(', '),
     shippingBillDate: safePairs.map((p) => p.date.trim()).filter(Boolean).join(', '),
-    shippingBillEntries: safePairs.map((p) => ({ number: p.number, date: p.date }))
+    shippingBillEntries: safePairs.map((p) => ({
+      number: p.number,
+      date: p.date,
+      ...(p.invoiceNo?.trim() ? { invoiceNo: p.invoiceNo.trim() } : {})
+    }))
   };
 }
 

@@ -13,6 +13,29 @@ import {
   getEntryInvoiceMonth,
   resolveEarliestPalletTruckingSummary
 } from './inventoryStore.ts';
+import { parseFlexibleDate } from './dateUtils.ts';
+
+function normalizeExcelDate(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s || s === '-' || s === '—') return '';
+  const d = parseFlexibleDate(s);
+  if (!d) return s;
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+function sanitizeCartingSlipNo(rawSlip?: string, shippingBillNo?: string): string {
+  const s = String(rawSlip || '').trim();
+  if (!s) return '';
+  if (/^SB\.?\s*NO/i.test(s)) return '';
+  const sbNorm = String(shippingBillNo || '').replace(/\s+/g, '');
+  if (sbNorm && s.replace(/\s+/g, '') === sbNorm) return '';
+  // Guard against comma-separated 7-digit SB lists accidentally copied into cartingSlipNo
+  if (/^\d{7}(\s*,\s*\d{7})+$/.test(s)) return '';
+  return s;
+}
 /**
  * 1-Click Multi-Tab Unified 25-Column Master Report Export (.xlsx)
  * Consolidates CFS Stock and Carting into a single master sheet with zero row loss.
@@ -37,9 +60,25 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
   });
 
   const resolveEntryExportMeta = (e: CFSLedgerEntry) => {
+    const isActuallyDispatched =
+      (e.actualStuffedPallets || 0) > 0 ||
+      (e.pallets || []).some((p) => p.status === 'STUFFED_DISPATCHED');
+
+    if (!isActuallyDispatched) {
+      return {
+        effectiveStuffingDate: '',
+        effectiveContainerNo: '',
+        effectiveSealNo: '',
+        cleanSbNo: '',
+        cleanSbDate: '',
+        sbSummary: ''
+      };
+    }
+
     const palletContainers = Array.from(
       new Set(
         (e.pallets || [])
+          .filter((p) => p.status === 'STUFFED_DISPATCHED')
           .map((p) => (p.containerNo || '').trim().toUpperCase())
           .filter(Boolean)
       )
@@ -65,10 +104,19 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
     matchedDispatches.forEach((d) => {
       const pairs = parseShippingBillPairs(d.shippingBillNumbers, d.shippingBillDate, d.shippingBillEntries)
         .filter((p) => p.number.trim());
+      const taggedForThisInv = pairs.filter((p) => p.invoiceNo && p.invoiceNo.trim().toUpperCase() === invUpper);
       const dInvoices = (d.invoiceNumbers || []).map((i) => i.trim().toUpperCase()).filter(Boolean);
       const invIdx = invUpper ? dInvoices.indexOf(invUpper) : -1;
 
-      if (invIdx >= 0 && dInvoices.length > 1 && pairs.length === dInvoices.length) {
+      if (taggedForThisInv.length > 0) {
+        taggedForThisInv.forEach((p) => {
+          const num = p.number.trim();
+          if (num && !seenSb.has(num)) {
+            seenSb.add(num);
+            sbPairsFromDispatches.push({ number: num, date: p.date.trim() });
+          }
+        });
+      } else if (invIdx >= 0 && dInvoices.length > 1 && pairs.length === dInvoices.length) {
         const p = pairs[invIdx];
         const num = p.number.trim();
         if (num && !seenSb.has(num)) {
@@ -116,11 +164,18 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
         cleanSb.shippingBillDate || e.shippingBillDate
       ) || [e.shippingBillNo, e.shippingBillDate].filter(Boolean).join(' / ');
 
+    const formattedSbDates = (cleanSb.shippingBillDate || e.shippingBillDate || '')
+      .split(/\s*,\s*/)
+      .map((dt) => normalizeExcelDate(dt))
+      .filter(Boolean)
+      .join(', ');
+
     return {
+      effectiveStuffingDate: normalizeExcelDate(e.stuffingDate || ''),
       effectiveContainerNo,
       effectiveSealNo,
       cleanSbNo: cleanSb.shippingBillNumbers || e.shippingBillNo || '',
-      cleanSbDate: cleanSb.shippingBillDate || e.shippingBillDate || '',
+      cleanSbDate: formattedSbDates,
       sbSummary
     };
   };
@@ -172,14 +227,25 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
     // Row 3+: Data Rows with Live Formulas (Every unique row is preserved intact)
     rows.forEach((e, idx) => {
       const r = idx + 3; // 1-based Excel row number
-      const invoiceDate = e.invoiceDate || (e.createdAt ? formatToDDMMYYYY(new Date(e.createdAt)) : '');
+      const invoiceDate = normalizeExcelDate(e.invoiceDate || (e.createdAt ? formatToDDMMYYYY(new Date(e.createdAt)) : ''));
       const firstTruck = resolveEarliestPalletTruckingSummary(e.pallets);
-      const effectiveCartingDate = firstTruck.cartingInDate || e.cartingInDate || '';
-      const truckDate = firstTruck.truckReportingDate || e.truckReportingDate || e.lastPltRecdDate || effectiveCartingDate || '';
+      const effectiveCartingDate = normalizeExcelDate(firstTruck.cartingInDate || e.cartingInDate || '');
+      const truckDate = normalizeExcelDate(firstTruck.truckReportingDate || e.truckReportingDate || e.lastPltRecdDate || effectiveCartingDate || '');
       const effectiveVehicleNo = firstTruck.vehicleNo || e.vehicleNo || '';
-      const slipNo = firstTruck.cartingSlipNo || e.cartingSlipNo || e.gateInStatus || '';
-      const { effectiveContainerNo, effectiveSealNo, cleanSbNo, cleanSbDate } = resolveEntryExportMeta(e);
-      const combinedRemarks = [e.remarks, e.unloadingRemarks].filter(Boolean).join(' | ');
+      const rawSlipNo = firstTruck.cartingSlipNo || e.cartingSlipNo || e.gateInStatus || '';
+      const slipNo = sanitizeCartingSlipNo(rawSlipNo, e.shippingBillNo);
+      const { effectiveStuffingDate, effectiveContainerNo, effectiveSealNo, cleanSbNo, cleanSbDate } = resolveEntryExportMeta(e);
+      const hasArrived = (e.actualReceivedPallets || 0) > 0 || (e.actualStuffedPallets || 0) > 0;
+      const exportDaysInCfs = hasArrived ? (e.daysInCFS || 0) : 0;
+      const isFullyShipped =
+        (e.actualStuffedPallets || 0) > 0 &&
+        (e.balancePallets || 0) === 0 &&
+        (e.balanceBatteries || 0) === 0;
+      const baseRemarks =
+        e.remarks === 'Carting In-Progress' && isFullyShipped
+          ? ((e.shortfallPallets || 0) > 0 || (e.shortfallBatteries || 0) > 0 ? 'FACTORY SHORTFALL' : 'DONE')
+          : e.remarks;
+      const combinedRemarks = [baseRemarks, e.unloadingRemarks].filter(Boolean).join(' | ');
 
       wsData.push([
         idx + 1,                                       // 1: Sr. No.
@@ -199,14 +265,14 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
         { f: `G${r}-M${r}` },                          // 15: Shortfall Batteries formula
         e.actualStuffedPallets || 0,                   // 16: Stuffed Pallets
         e.actualStuffedBatteries || 0,                 // 17: Stuffed Batteries
-        e.stuffingDate || '',                          // 18: Stuffing Date
+        effectiveStuffingDate,                         // 18: Stuffing Date
         effectiveContainerNo,                          // 19: Container No.
         effectiveSealNo,                               // 20: Seal No.
         cleanSbNo,                                     // 21: Shipping Bill No.
         cleanSbDate,                                   // 22: SB Date
         { f: `+L${r}-P${r}` },                         // 23: Balance Pallets formula
         { f: `+M${r}-Q${r}` },                         // 24: Balance Batteries formula
-        e.daysInCFS || 0,                              // 25: Days in CFS
+        exportDaysInCfs,                               // 25: Days in CFS
         combinedRemarks                                // 26: Remarks
       ]);
     });
@@ -304,9 +370,25 @@ export function exportCFSStockReportXlsx(entries: CFSLedgerEntry[], targetMonth:
   });
 
   const resolveEntryExportMeta = (e: CFSLedgerEntry) => {
+    const isActuallyDispatched =
+      (e.actualStuffedPallets || 0) > 0 ||
+      (e.pallets || []).some((p) => p.status === 'STUFFED_DISPATCHED');
+
+    if (!isActuallyDispatched) {
+      return {
+        effectiveStuffingDate: '',
+        effectiveContainerNo: '',
+        effectiveSealNo: '',
+        cleanSbNo: '',
+        cleanSbDate: '',
+        sbSummary: ''
+      };
+    }
+
     const palletContainers = Array.from(
       new Set(
         (e.pallets || [])
+          .filter((p) => p.status === 'STUFFED_DISPATCHED')
           .map((p) => (p.containerNo || '').trim().toUpperCase())
           .filter(Boolean)
       )
@@ -332,10 +414,19 @@ export function exportCFSStockReportXlsx(entries: CFSLedgerEntry[], targetMonth:
     matchedDispatches.forEach((d) => {
       const pairs = parseShippingBillPairs(d.shippingBillNumbers, d.shippingBillDate, d.shippingBillEntries)
         .filter((p) => p.number.trim());
+      const taggedForThisInv = pairs.filter((p) => p.invoiceNo && p.invoiceNo.trim().toUpperCase() === invUpper);
       const dInvoices = (d.invoiceNumbers || []).map((i) => i.trim().toUpperCase()).filter(Boolean);
       const invIdx = invUpper ? dInvoices.indexOf(invUpper) : -1;
 
-      if (invIdx >= 0 && dInvoices.length > 1 && pairs.length === dInvoices.length) {
+      if (taggedForThisInv.length > 0) {
+        taggedForThisInv.forEach((p) => {
+          const num = p.number.trim();
+          if (num && !seenSb.has(num)) {
+            seenSb.add(num);
+            sbPairsFromDispatches.push({ number: num, date: p.date.trim() });
+          }
+        });
+      } else if (invIdx >= 0 && dInvoices.length > 1 && pairs.length === dInvoices.length) {
         const p = pairs[invIdx];
         const num = p.number.trim();
         if (num && !seenSb.has(num)) {
@@ -383,11 +474,18 @@ export function exportCFSStockReportXlsx(entries: CFSLedgerEntry[], targetMonth:
         cleanSb.shippingBillDate || e.shippingBillDate
       ) || [e.shippingBillNo, e.shippingBillDate].filter(Boolean).join(' / ');
 
+    const formattedSbDates = (cleanSb.shippingBillDate || e.shippingBillDate || '')
+      .split(/\s*,\s*/)
+      .map((dt) => normalizeExcelDate(dt))
+      .filter(Boolean)
+      .join(', ');
+
     return {
+      effectiveStuffingDate: normalizeExcelDate(e.stuffingDate || ''),
       effectiveContainerNo,
       effectiveSealNo,
       cleanSbNo: cleanSb.shippingBillNumbers || e.shippingBillNo || '',
-      cleanSbDate: cleanSb.shippingBillDate || e.shippingBillDate || '',
+      cleanSbDate: formattedSbDates,
       sbSummary
     };
   };

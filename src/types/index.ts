@@ -94,7 +94,7 @@ export interface ContainerAllocation {
   maxPallets?: number;
   tareWeightKg: number;
   bookingNumber?: string;
-  shippingBillEntries?: Array<{ number: string; date: string }>;
+  shippingBillEntries?: Array<{ number: string; date: string; invoiceNo?: string }>;
   palletIndices?: number[];
   pallets: Pallet[];
   assignedPalletIds: string[];
@@ -139,7 +139,7 @@ export interface ExtractedShipmentJSON {
   bookingNumber: string;
   shippingBillNumbers: string;
   shippingBillDate?: string;
-  shippingBillEntries?: Array<{ number: string; date: string }>;
+  shippingBillEntries?: Array<{ number: string; date: string; invoiceNo?: string }>;
   stuffingDate?: string;
   portGateInDate?: string;
   dispatchVehicleNo?: string;

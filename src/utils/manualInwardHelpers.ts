@@ -695,7 +695,7 @@ export function buildInitialModalValues(
       truckReportingDate: editingEntry.truckReportingDate || editingEntry.cartingInDate || '',
       cartingInDate: editingEntry.cartingInDate || '',
       vehicleNo: editingEntry.vehicleNo || '',
-      cartingSlipNo: editingEntry.shippingBillNo || '',
+      cartingSlipNo: editingEntry.cartingSlipNo || '',
       remarks: editingEntry.remarks || '',
       invoiceNotes: editingEntry.invoiceNotes || [],
       palletRows: rows,

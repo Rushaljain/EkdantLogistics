@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveShipmentFieldsForEntry } from '../inventoryStore.ts';
+import { resolveShipmentFieldsForEntry, recomputeCFSDerivedFields } from '../inventoryStore.ts';
 import { formatPairedShippingBillsForDoc } from '../containerPlanHelpers.ts';
 import type { CFSLedgerEntry, ExtractedShipmentJSON } from '../../types/index.ts';
 
@@ -58,5 +58,76 @@ describe('resolveShipmentFieldsForEntry (per-invoice scoping)', () => {
     expect(resB.sealNo).toBe('J1245773');
     expect(resB.shippingBillNo).toBe('9841135');
     expect(resB.shippingBillDate).toBe('24/12/2026');
+  });
+
+  it('prefers explicit invoiceNo tags on ShippingBillPair when fewer SBs than invoices share a container', () => {
+    const shipment = {
+      pallets: [
+        { id: 'p1', palletNumber: '1', invoiceNumber: 'CHW000437' },
+        { id: 'p2', palletNumber: '2', invoiceNumber: 'TAL000354' }
+      ],
+      containers: [
+        {
+          id: 'c1',
+          containerNumber: 'BWLU2105974',
+          sealNumber: '138124',
+          assignedPalletIds: ['p1', 'p2'],
+          palletIndices: [0, 1],
+          shippingBillEntries: [
+            { number: '9648127', date: '16/12/2026', invoiceNo: 'CHW000437' },
+            { number: '9223871', date: '03/12/2026', invoiceNo: 'TAL000354' }
+          ]
+        }
+      ]
+    } as unknown as ExtractedShipmentJSON;
+
+    const e1 = { id: 'e1', customInvoiceNo: 'CHW000437', pallets: [{ id: 'p1', palletNumber: '1' }] } as unknown as CFSLedgerEntry;
+    const e2 = { id: 'e2', customInvoiceNo: 'TAL000354', pallets: [{ id: 'p2', palletNumber: '2' }] } as unknown as CFSLedgerEntry;
+
+    expect(resolveShipmentFieldsForEntry(e1, shipment).shippingBillNo).toBe('9648127');
+    expect(resolveShipmentFieldsForEntry(e2, shipment).shippingBillNo).toBe('9223871');
+  });
+});
+
+describe('recomputeCFSDerivedFields (remarks & un-arrived ageing)', () => {
+  it('transitions stale Carting In-Progress remarks to DONE once fully dispatched', () => {
+    const entry = {
+      id: 'e1',
+      customInvoiceNo: 'TAL000311',
+      invoicedPallets: 2,
+      invoicedBatteries: 200,
+      actualReceivedPallets: 2,
+      actualReceivedBatteries: 200,
+      actualStuffedPallets: 2,
+      actualStuffedBatteries: 200,
+      remarks: 'Carting In-Progress',
+      pallets: [
+        { id: 'p1', palletNumber: '1', status: 'STUFFED_DISPATCHED', invoicedBatteries: 100, receivedBatteries: 100 },
+        { id: 'p2', palletNumber: '2', status: 'STUFFED_DISPATCHED', invoicedBatteries: 100, receivedBatteries: 100 }
+      ]
+    } as unknown as CFSLedgerEntry;
+
+    const recomputed = recomputeCFSDerivedFields(entry);
+    expect(recomputed.remarks).toBe('DONE');
+  });
+
+  it('keeps daysInCFS at 0 when no stock has arrived at CFS yet', () => {
+    const entry = {
+      id: 'e2',
+      customInvoiceNo: 'CHW000470',
+      invoicedPallets: 2,
+      invoicedBatteries: 85,
+      actualReceivedPallets: 0,
+      actualReceivedBatteries: 0,
+      actualStuffedPallets: 0,
+      actualStuffedBatteries: 0,
+      cartingInDate: '22.12.2026',
+      pallets: [
+        { id: 'p1', palletNumber: '1', status: 'PENDING_GATE_IN', invoicedBatteries: 85, receivedBatteries: 0 }
+      ]
+    } as unknown as CFSLedgerEntry;
+
+    const recomputed = recomputeCFSDerivedFields(entry);
+    expect(recomputed.daysInCFS).toBe(0);
   });
 });
