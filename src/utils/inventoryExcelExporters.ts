@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { CFSLedgerEntry, InventoryMovementRecord } from '../types/index.ts';
 import { logAppActivity } from './activityLogger.ts';
+import { formatPairedShippingBillsForDoc } from './containerPlanHelpers.ts';
 import {
   type CFSMonth,
   formatToDDMMYYYY,
@@ -75,7 +76,9 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
       const truckDate = firstTruck.truckReportingDate || e.truckReportingDate || e.lastPltRecdDate || effectiveCartingDate || '';
       const effectiveVehicleNo = firstTruck.vehicleNo || e.vehicleNo || '';
       const slipNo = firstTruck.cartingSlipNo || e.cartingSlipNo || e.gateInStatus || '';
-      const sbSummary = [e.shippingBillNo, e.shippingBillDate].filter(Boolean).join(' / ');
+      const sbSummary =
+        formatPairedShippingBillsForDoc(e.shippingBillNo, e.shippingBillDate) ||
+        [e.shippingBillNo, e.shippingBillDate].filter(Boolean).join(' / ');
       const combinedRemarks = [e.remarks, e.unloadingRemarks].filter(Boolean).join(' | ');
 
       wsData.push([

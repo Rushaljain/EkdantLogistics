@@ -30,6 +30,11 @@ import type {
 } from '../types/index.ts';
 import { CONTAINER_SPECS, createEmptyShipmentJSON } from '../types/index.ts';
 import {
+  parseShippingBillPairs,
+  serializeShippingBillPairs,
+  type ShippingBillPair
+} from './containerPlanHelpers.ts';
+import {
   synthesizePalletRanges,
   cleanTechnicalName,
   resolveShipmentBrandsLabel
@@ -2204,6 +2209,125 @@ export function getFloorStockItems(customEntries?: CFSLedgerEntry[]): FloorStock
  * Synchronizes Shipping Bill No, Shipping Bill Date, Container No, and Seal No
  * edited in the Workspace into matching CFS Ledger rows.
  */
+export function resolveShipmentFieldsForEntry(
+  entry: CFSLedgerEntry,
+  shipment: ExtractedShipmentJSON
+): {
+  containerNo: string;
+  sealNo: string;
+  shippingBillNo: string;
+  shippingBillDate: string;
+} {
+  const containers = shipment.containers || [];
+  const norm = (v?: string | number) => String(v || '').trim();
+  const normUpper = (v?: string | number) => norm(v).toUpperCase();
+
+  const matchedContainers: typeof containers = [];
+  const matchedContIds = new Set<string>();
+
+  if (containers.length > 0) {
+    const entryPalletIds = new Set((entry.pallets || []).map((p) => p.id).filter(Boolean));
+    const entryPalletNums = new Set(
+      (entry.pallets || []).map((p) => normUpper(p.palletNumber)).filter(Boolean)
+    );
+    const entryContSet = new Set(
+      (entry.containerNo || '')
+        .split(/[,;/]+/)
+        .map((c) => normUpper(c))
+        .filter(Boolean)
+    );
+    (entry.pallets || []).forEach((p) => {
+      if (p.containerNo) entryContSet.add(normUpper(p.containerNo));
+    });
+
+    containers.forEach((cont) => {
+      let matches = false;
+      if ((cont.assignedPalletIds || []).some((pid) => entryPalletIds.has(pid))) {
+        matches = true;
+      }
+      if (!matches && (cont.palletIndices || []).length > 0 && (shipment.pallets || []).length > 0) {
+        for (const idx of cont.palletIndices || []) {
+          const sp = shipment.pallets[idx];
+          if (!sp) continue;
+          if ((sp.id && entryPalletIds.has(sp.id)) || entryPalletNums.has(normUpper(sp.palletNumber))) {
+            matches = true;
+            break;
+          }
+        }
+      }
+      if (!matches && cont.containerNumber && entryContSet.has(normUpper(cont.containerNumber))) {
+        matches = true;
+      }
+      if (matches && !matchedContIds.has(cont.id)) {
+        matchedContIds.add(cont.id);
+        matchedContainers.push(cont);
+      }
+    });
+  }
+
+  let resolvedContainerNo = '';
+  let resolvedSealNo = '';
+  let sbPairs: ShippingBillPair[] = [];
+
+  if (matchedContainers.length > 0) {
+    resolvedContainerNo = Array.from(
+      new Set(matchedContainers.map((c) => norm(c.containerNumber)).filter(Boolean))
+    ).join(', ');
+    resolvedSealNo = Array.from(
+      new Set(matchedContainers.map((c) => norm(c.sealNumber)).filter(Boolean))
+    ).join(', ');
+
+    const seenSb = new Set<string>();
+    matchedContainers.forEach((cont) => {
+      if (cont.shippingBillEntries && cont.shippingBillEntries.length > 0) {
+        cont.shippingBillEntries.forEach((sb) => {
+          const parsed = parseShippingBillPairs(sb.number, sb.date);
+          parsed.forEach((p) => {
+            const num = p.number.trim();
+            if (num && !seenSb.has(num)) {
+              seenSb.add(num);
+              sbPairs.push({ number: num, date: p.date.trim() });
+            }
+          });
+        });
+      }
+    });
+  } else if (containers.length <= 1) {
+    resolvedContainerNo = norm(containers[0]?.containerNumber || shipment.containerNumber);
+    resolvedSealNo = norm(containers[0]?.sealNumber || shipment.sealNumber);
+    if (containers[0]?.shippingBillEntries && containers[0].shippingBillEntries.length > 0) {
+      sbPairs = parseShippingBillPairs(undefined, undefined, containers[0].shippingBillEntries).filter((p) =>
+        p.number.trim()
+      );
+    }
+  }
+
+  if (sbPairs.length === 0) {
+    const parsedGlobal = parseShippingBillPairs(
+      shipment.shippingBillNumbers,
+      shipment.shippingBillDate,
+      shipment.shippingBillEntries
+    ).filter((p) => p.number.trim());
+    const seen = new Set<string>();
+    sbPairs = parsedGlobal.filter((p) => {
+      if (seen.has(p.number)) return false;
+      seen.add(p.number);
+      return true;
+    });
+  }
+
+  const serialized = sbPairs.length > 0
+    ? serializeShippingBillPairs(sbPairs)
+    : { shippingBillNumbers: '', shippingBillDate: '' };
+
+  return {
+    containerNo: resolvedContainerNo,
+    sealNo: resolvedSealNo,
+    shippingBillNo: serialized.shippingBillNumbers,
+    shippingBillDate: serialized.shippingBillDate
+  };
+}
+
 export function syncStage2FieldsToLedger(shipment: ExtractedShipmentJSON): void {
   if (!shipment) return;
   const existing = getCFSLedgerEntries();
@@ -2211,9 +2335,6 @@ export function syncStage2FieldsToLedger(shipment: ExtractedShipmentJSON): void 
 
   const invoiceSet = new Set((shipment.invoiceNumbers || []).map((i) => i.trim().toUpperCase()));
   const containerNo = shipment.containerNumber?.trim() || '';
-  const sealNo = shipment.sealNumber?.trim() || '';
-  const shippingBillNo = shipment.shippingBillNumbers?.trim() || '';
-  const shippingBillDate = shipment.shippingBillDate?.trim() || shipment.invoiceDates?.[0]?.trim() || '';
   const stuffingDate = shipment.stuffingDate?.trim() || '';
   const portGateInDate = shipment.portGateInDate?.trim() || '';
   const vehicleNo = shipment.dispatchVehicleNo?.trim() || '';
@@ -2226,15 +2347,16 @@ export function syncStage2FieldsToLedger(shipment: ExtractedShipmentJSON): void 
 
     if (matchesInvoice || matchesContainer) {
       hasChanged = true;
+      const scoped = resolveShipmentFieldsForEntry(entry, shipment);
       return recomputeCFSDerivedFields({
         ...entry,
-        shippingBillNo: shippingBillNo || entry.shippingBillNo,
-        shippingBillDate: shippingBillDate || entry.shippingBillDate,
+        shippingBillNo: scoped.shippingBillNo || entry.shippingBillNo,
+        shippingBillDate: scoped.shippingBillDate || entry.shippingBillDate,
         stuffingDate: stuffingDate || entry.stuffingDate,
         portGateInDate: portGateInDate || entry.portGateInDate,
         vehicleNo: vehicleNo || entry.vehicleNo,
-        containerNo: containerNo || entry.containerNo,
-        sealNo: sealNo || entry.sealNo
+        containerNo: scoped.containerNo || entry.containerNo,
+        sealNo: scoped.sealNo || entry.sealNo
       });
     }
     return entry;
@@ -2806,8 +2928,11 @@ export function executeWorkspaceDispatch(
     const currentDispatched = new Set(entry.dispatchedPalletIds || []);
     newlyStuffedPalletIds.forEach((id) => currentDispatched.add(id));
 
-    const entryResolvedContainers = Array.from(entryContainerSet).filter(Boolean).join(', ') || dispatchDetails.containerNo;
-    const entryResolvedSeals = Array.from(entrySealSet).filter(Boolean).join(', ') || dispatchDetails.sealNo;
+    const scopedFields = resolveShipmentFieldsForEntry(entry, shipment);
+    const entryResolvedContainers = Array.from(entryContainerSet).filter(Boolean).join(', ') || scopedFields.containerNo || dispatchDetails.containerNo;
+    const entryResolvedSeals = Array.from(entrySealSet).filter(Boolean).join(', ') || scopedFields.sealNo || dispatchDetails.sealNo;
+    const entryResolvedSbNo = scopedFields.shippingBillNo || dispatchDetails.shippingBillNo || entry.shippingBillNo;
+    const entryResolvedSbDate = scopedFields.shippingBillDate || dispatchDetails.shippingBillDate || entry.shippingBillDate;
 
     const updated = recomputeCFSDerivedFields({
       ...entry,
@@ -2817,8 +2942,8 @@ export function executeWorkspaceDispatch(
       actualStuffedBatteries: (entry.actualStuffedBatteries || 0) + newlyStuffedBatteries,
       containerNo: entryResolvedContainers || entry.containerNo,
       sealNo: entryResolvedSeals || entry.sealNo,
-      shippingBillNo: dispatchDetails.shippingBillNo || entry.shippingBillNo,
-      shippingBillDate: dispatchDetails.shippingBillDate || entry.shippingBillDate,
+      shippingBillNo: entryResolvedSbNo,
+      shippingBillDate: entryResolvedSbDate,
       stuffingDate: dispatchDetails.stuffingDate || entry.stuffingDate || today,
       portGateInDate: dispatchDetails.portGateInDate || entry.portGateInDate || today,
       vehicleNo: dispatchDetails.vehicleNo || entry.vehicleNo,
@@ -2853,8 +2978,8 @@ export function executeWorkspaceDispatch(
         grossWeightKg: grossKg,
         containerNo: entryResolvedContainers,
         sealNo: entryResolvedSeals,
-        shippingBillNo: dispatchDetails.shippingBillNo || entry.shippingBillNo,
-        shippingBillDate: dispatchDetails.shippingBillDate || entry.shippingBillDate,
+        shippingBillNo: entryResolvedSbNo,
+        shippingBillDate: entryResolvedSbDate,
         vehicleNo: dispatchDetails.vehicleNo || entry.vehicleNo,
         remainingBalancePallets: updated.balancePallets,
         remainingBalanceBatteries: updated.balanceBatteries,
