@@ -1,7 +1,11 @@
 import * as XLSX from 'xlsx';
 import type { CFSLedgerEntry, InventoryMovementRecord } from '../types/index.ts';
 import { logAppActivity } from './activityLogger.ts';
-import { formatPairedShippingBillsForDoc } from './containerPlanHelpers.ts';
+import {
+  formatPairedShippingBillsForDoc,
+  parseShippingBillPairs,
+  serializeShippingBillPairs
+} from './containerPlanHelpers.ts';
 import {
   type CFSMonth,
   formatToDDMMYYYY,
@@ -79,6 +83,14 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
       const sbSummary =
         formatPairedShippingBillsForDoc(e.shippingBillNo, e.shippingBillDate) ||
         [e.shippingBillNo, e.shippingBillDate].filter(Boolean).join(' / ');
+      const palletContainers = Array.from(
+        new Set(
+          (e.pallets || [])
+            .map((p) => (p.containerNo || '').trim().toUpperCase())
+            .filter(Boolean)
+        )
+      );
+      const effectiveContainerNo = palletContainers.length > 0 ? palletContainers.join(', ') : (e.containerNo || '');
       const combinedRemarks = [e.remarks, e.unloadingRemarks].filter(Boolean).join(' | ');
 
       wsData.push([
@@ -100,7 +112,7 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
         e.actualStuffedPallets || 0,                   // 16: Stuffed Pallets
         e.actualStuffedBatteries || 0,                 // 17: Stuffed Batteries
         e.stuffingDate || '',                          // 18: Stuffing Date
-        e.containerNo || '',                           // 19: Container No.
+        effectiveContainerNo,                          // 19: Container No.
         e.sealNo || '',                                // 20: Seal No.
         sbSummary,                                     // 21: Shipping Bill No. & Date
         { f: `+L${r}-P${r}` },                         // 22: Balance Pallets formula
@@ -253,6 +265,15 @@ export function exportCFSStockReportXlsx(entries: CFSLedgerEntry[], targetMonth:
     // Row 3+: Data Rows with Live Formulas
     rows.forEach((e, idx) => {
       const r = idx + 3; // 1-based Excel row number
+      const palletContainers = Array.from(
+        new Set(
+          (e.pallets || [])
+            .map((p) => (p.containerNo || '').trim().toUpperCase())
+            .filter(Boolean)
+        )
+      );
+      const effectiveContainerNo = palletContainers.length > 0 ? palletContainers.join(', ') : (e.containerNo || '');
+      const cleanSb = serializeShippingBillPairs(parseShippingBillPairs(e.shippingBillNo, e.shippingBillDate));
       wsData.push([
         e.customer || '',
         e.customInvoiceNo || '',
@@ -267,9 +288,9 @@ export function exportCFSStockReportXlsx(entries: CFSLedgerEntry[], targetMonth:
         e.actualStuffedBatteries || 0,
         { f: `+E${r}-J${r}` }, // Balance pallets formula
         { f: `+F${r}-K${r}` }, // Balance batteries formula
-        e.shippingBillNo || '',
-        e.shippingBillDate || '',
-        e.containerNo || '',
+        cleanSb.shippingBillNumbers || e.shippingBillNo || '',
+        cleanSb.shippingBillDate || e.shippingBillDate || '',
+        effectiveContainerNo,
         e.sealNo || '',
         e.stuffingDate || '',
         e.pickupDate || '',
@@ -422,25 +443,28 @@ export function exportCFSCartingReportXlsx(entries: CFSLedgerEntry[]): void {
 
 
 export function exportCFSMovementLogsXlsx(records: InventoryMovementRecord[]): void {
-  const rows = records.map((r) => ({
-    'Received Date': r.receivedDate || r.movementDate || '-',
-    'Dispatched Date': r.dispatchedDate || '-',
-    'Status': r.status === 'DISPATCHED' ? 'Dispatched' : r.status === 'PARTIAL_DISPATCHED' ? 'Partial Dispatched' : 'In Stock',
-    'Customer / Consignee': r.customer,
-    'Custom Invoice No.': r.customInvoiceNo,
-    'Model / Description': r.modelDescription,
-    'Pallets': r.pallets,
-    'Units': r.batteries,
-    'Gross Weight (kg)': r.grossWeightKg || 0,
-    'Container No.': r.containerNo || '-',
-    'Seal No.': r.sealNo || '-',
-    'Shipping Bill No.': r.shippingBillNo || '-',
-    'SB Date': r.shippingBillDate || '-',
-    'Vehicle / Haulier': r.vehicleNo || '-',
-    'Remaining Balance (Plt)': r.remainingBalancePallets,
-    'Remaining Balance (Units)': r.remainingBalanceBatteries,
-    'Remarks': r.remarks || ''
-  }));
+  const rows = records.map((r) => {
+    const cleanSb = serializeShippingBillPairs(parseShippingBillPairs(r.shippingBillNo, r.shippingBillDate));
+    return {
+      'Received Date': r.receivedDate || r.movementDate || '-',
+      'Dispatched Date': r.dispatchedDate || '-',
+      'Status': r.status === 'DISPATCHED' ? 'Dispatched' : r.status === 'PARTIAL_DISPATCHED' ? 'Partial Dispatched' : 'In Stock',
+      'Customer / Consignee': r.customer,
+      'Custom Invoice No.': r.customInvoiceNo,
+      'Model / Description': r.modelDescription,
+      'Pallets': r.pallets,
+      'Units': r.batteries,
+      'Gross Weight (kg)': r.grossWeightKg || 0,
+      'Container No.': r.containerNo || '-',
+      'Seal No.': r.sealNo || '-',
+      'Shipping Bill No.': cleanSb.shippingBillNumbers || r.shippingBillNo || '-',
+      'SB Date': cleanSb.shippingBillDate || r.shippingBillDate || '-',
+      'Vehicle / Haulier': r.vehicleNo || '-',
+      'Remaining Balance (Plt)': r.remainingBalancePallets,
+      'Remaining Balance (Units)': r.remainingBalanceBatteries,
+      'Remarks': r.remarks || ''
+    };
+  });
 
   const ws = XLSX.utils.json_to_sheet(rows);
   ws['!cols'] = [
