@@ -6,6 +6,7 @@ import {
   parseShippingBillPairs,
   serializeShippingBillPairs
 } from './containerPlanHelpers.ts';
+import { getDispatchedContainers } from './dispatchedContainersStore.ts';
 import {
   type CFSMonth,
   formatToDDMMYYYY,
@@ -27,6 +28,68 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
   if (monthsToExport.length === 0) {
     monthsToExport.push('OCT');
   }
+
+  // Build per-container Seal & SB lookup from DispatchedContainerRecord so legacy entries recover exact per-container values
+  const dispatchedByCont = new Map<string, ReturnType<typeof getDispatchedContainers>[number]>();
+  getDispatchedContainers().forEach((rec) => {
+    const k = (rec.containerNumber || '').trim().toUpperCase();
+    if (k) dispatchedByCont.set(k, rec);
+  });
+
+  const resolveEntryExportMeta = (e: CFSLedgerEntry) => {
+    const palletContainers = Array.from(
+      new Set(
+        (e.pallets || [])
+          .map((p) => (p.containerNo || '').trim().toUpperCase())
+          .filter(Boolean)
+      )
+    );
+    const effectiveContainerNo = palletContainers.length > 0 ? palletContainers.join(', ') : (e.containerNo || '');
+    const matchedContKeys = effectiveContainerNo
+      .split(/[,;/]+/)
+      .map((c) => c.trim().toUpperCase())
+      .filter(Boolean);
+    const matchedDispatches = matchedContKeys
+      .map((k) => dispatchedByCont.get(k))
+      .filter((r): r is NonNullable<typeof r> => Boolean(r));
+
+    const sealFromDispatches = Array.from(
+      new Set(matchedDispatches.map((d) => (d.sealNumber || '').trim()).filter(Boolean))
+    ).join(', ');
+    const effectiveSealNo = sealFromDispatches || e.sealNo || '';
+
+    const sbPairsFromDispatches: Array<{ number: string; date: string }> = [];
+    const seenSb = new Set<string>();
+    matchedDispatches.forEach((d) => {
+      const pairs = parseShippingBillPairs(d.shippingBillNumbers, d.shippingBillDate, d.shippingBillEntries);
+      pairs.forEach((p) => {
+        const num = p.number.trim();
+        if (num && !seenSb.has(num)) {
+          seenSb.add(num);
+          sbPairsFromDispatches.push({ number: num, date: p.date.trim() });
+        }
+      });
+    });
+
+    const cleanSb =
+      sbPairsFromDispatches.length > 0
+        ? serializeShippingBillPairs(sbPairsFromDispatches)
+        : serializeShippingBillPairs(parseShippingBillPairs(e.shippingBillNo, e.shippingBillDate));
+
+    const sbSummary =
+      formatPairedShippingBillsForDoc(
+        cleanSb.shippingBillNumbers || e.shippingBillNo,
+        cleanSb.shippingBillDate || e.shippingBillDate
+      ) || [e.shippingBillNo, e.shippingBillDate].filter(Boolean).join(' / ');
+
+    return {
+      effectiveContainerNo,
+      effectiveSealNo,
+      cleanSbNo: cleanSb.shippingBillNumbers || e.shippingBillNo || '',
+      cleanSbDate: cleanSb.shippingBillDate || e.shippingBillDate || '',
+      sbSummary
+    };
+  };
 
   // Helper to build a sheet for a given set of rows
   const buildSheetForRows = (rows: CFSLedgerEntry[]) => {
@@ -80,17 +143,7 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
       const truckDate = firstTruck.truckReportingDate || e.truckReportingDate || e.lastPltRecdDate || effectiveCartingDate || '';
       const effectiveVehicleNo = firstTruck.vehicleNo || e.vehicleNo || '';
       const slipNo = firstTruck.cartingSlipNo || e.cartingSlipNo || e.gateInStatus || '';
-      const sbSummary =
-        formatPairedShippingBillsForDoc(e.shippingBillNo, e.shippingBillDate) ||
-        [e.shippingBillNo, e.shippingBillDate].filter(Boolean).join(' / ');
-      const palletContainers = Array.from(
-        new Set(
-          (e.pallets || [])
-            .map((p) => (p.containerNo || '').trim().toUpperCase())
-            .filter(Boolean)
-        )
-      );
-      const effectiveContainerNo = palletContainers.length > 0 ? palletContainers.join(', ') : (e.containerNo || '');
+      const { effectiveContainerNo, effectiveSealNo, sbSummary } = resolveEntryExportMeta(e);
       const combinedRemarks = [e.remarks, e.unloadingRemarks].filter(Boolean).join(' | ');
 
       wsData.push([
@@ -113,7 +166,7 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
         e.actualStuffedBatteries || 0,                 // 17: Stuffed Batteries
         e.stuffingDate || '',                          // 18: Stuffing Date
         effectiveContainerNo,                          // 19: Container No.
-        e.sealNo || '',                                // 20: Seal No.
+        effectiveSealNo,                               // 20: Seal No.
         sbSummary,                                     // 21: Shipping Bill No. & Date
         { f: `+L${r}-P${r}` },                         // 22: Balance Pallets formula
         { f: `+M${r}-Q${r}` },                         // 23: Balance Batteries formula
@@ -206,6 +259,68 @@ export function exportCFSStockReportXlsx(entries: CFSLedgerEntry[], targetMonth:
     monthsToExport.push('OCT');
   }
 
+  // Build per-container Seal & SB lookup from DispatchedContainerRecord so legacy entries recover exact per-container values
+  const dispatchedByCont = new Map<string, ReturnType<typeof getDispatchedContainers>[number]>();
+  getDispatchedContainers().forEach((rec) => {
+    const k = (rec.containerNumber || '').trim().toUpperCase();
+    if (k) dispatchedByCont.set(k, rec);
+  });
+
+  const resolveEntryExportMeta = (e: CFSLedgerEntry) => {
+    const palletContainers = Array.from(
+      new Set(
+        (e.pallets || [])
+          .map((p) => (p.containerNo || '').trim().toUpperCase())
+          .filter(Boolean)
+      )
+    );
+    const effectiveContainerNo = palletContainers.length > 0 ? palletContainers.join(', ') : (e.containerNo || '');
+    const matchedContKeys = effectiveContainerNo
+      .split(/[,;/]+/)
+      .map((c) => c.trim().toUpperCase())
+      .filter(Boolean);
+    const matchedDispatches = matchedContKeys
+      .map((k) => dispatchedByCont.get(k))
+      .filter((r): r is NonNullable<typeof r> => Boolean(r));
+
+    const sealFromDispatches = Array.from(
+      new Set(matchedDispatches.map((d) => (d.sealNumber || '').trim()).filter(Boolean))
+    ).join(', ');
+    const effectiveSealNo = sealFromDispatches || e.sealNo || '';
+
+    const sbPairsFromDispatches: Array<{ number: string; date: string }> = [];
+    const seenSb = new Set<string>();
+    matchedDispatches.forEach((d) => {
+      const pairs = parseShippingBillPairs(d.shippingBillNumbers, d.shippingBillDate, d.shippingBillEntries);
+      pairs.forEach((p) => {
+        const num = p.number.trim();
+        if (num && !seenSb.has(num)) {
+          seenSb.add(num);
+          sbPairsFromDispatches.push({ number: num, date: p.date.trim() });
+        }
+      });
+    });
+
+    const cleanSb =
+      sbPairsFromDispatches.length > 0
+        ? serializeShippingBillPairs(sbPairsFromDispatches)
+        : serializeShippingBillPairs(parseShippingBillPairs(e.shippingBillNo, e.shippingBillDate));
+
+    const sbSummary =
+      formatPairedShippingBillsForDoc(
+        cleanSb.shippingBillNumbers || e.shippingBillNo,
+        cleanSb.shippingBillDate || e.shippingBillDate
+      ) || [e.shippingBillNo, e.shippingBillDate].filter(Boolean).join(' / ');
+
+    return {
+      effectiveContainerNo,
+      effectiveSealNo,
+      cleanSbNo: cleanSb.shippingBillNumbers || e.shippingBillNo || '',
+      cleanSbDate: cleanSb.shippingBillDate || e.shippingBillDate || '',
+      sbSummary
+    };
+  };
+
   // Helper to build a sheet for a given set of rows
   const buildSheetForRows = (rows: CFSLedgerEntry[]) => {
     const wsData: any[][] = [];
@@ -265,15 +380,7 @@ export function exportCFSStockReportXlsx(entries: CFSLedgerEntry[], targetMonth:
     // Row 3+: Data Rows with Live Formulas
     rows.forEach((e, idx) => {
       const r = idx + 3; // 1-based Excel row number
-      const palletContainers = Array.from(
-        new Set(
-          (e.pallets || [])
-            .map((p) => (p.containerNo || '').trim().toUpperCase())
-            .filter(Boolean)
-        )
-      );
-      const effectiveContainerNo = palletContainers.length > 0 ? palletContainers.join(', ') : (e.containerNo || '');
-      const cleanSb = serializeShippingBillPairs(parseShippingBillPairs(e.shippingBillNo, e.shippingBillDate));
+      const { effectiveContainerNo, effectiveSealNo, cleanSbNo, cleanSbDate } = resolveEntryExportMeta(e);
       wsData.push([
         e.customer || '',
         e.customInvoiceNo || '',
@@ -288,10 +395,10 @@ export function exportCFSStockReportXlsx(entries: CFSLedgerEntry[], targetMonth:
         e.actualStuffedBatteries || 0,
         { f: `+E${r}-J${r}` }, // Balance pallets formula
         { f: `+F${r}-K${r}` }, // Balance batteries formula
-        cleanSb.shippingBillNumbers || e.shippingBillNo || '',
-        cleanSb.shippingBillDate || e.shippingBillDate || '',
+        cleanSbNo,
+        cleanSbDate,
         effectiveContainerNo,
-        e.sealNo || '',
+        effectiveSealNo,
         e.stuffingDate || '',
         e.pickupDate || '',
         e.portGateInDate || '',
