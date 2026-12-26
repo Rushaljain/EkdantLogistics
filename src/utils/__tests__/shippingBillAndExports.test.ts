@@ -90,6 +90,20 @@ describe('parseShippingBillPairs & formatPairedShippingBillsForDoc', () => {
       )
     ).toBe('5622160 DT. 16.10.2026, 5622161 DT. 17.10.2026');
   });
+
+  it('filters bare date tokens out of Shipping Bill numbers and strips empty date commas', () => {
+    const pairs = parseShippingBillPairs(
+      '9401595, 9395071, 08/12/2026, 08/12/2026',
+      '24.12.2026, , , 08/12/2026, , ,'
+    );
+    expect(pairs).toEqual([
+      { number: '9401595', date: '24.12.2026' },
+      { number: '9395071', date: '08/12/2026' }
+    ]);
+    const serialized = serializeShippingBillPairs(pairs);
+    expect(serialized.shippingBillNumbers).toBe('9401595, 9395071');
+    expect(serialized.shippingBillDate).toBe('24.12.2026, 08/12/2026');
+  });
 });
 
 describe('DG & BL cargo description exports', () => {

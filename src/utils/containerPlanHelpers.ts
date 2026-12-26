@@ -831,7 +831,12 @@ function cleanSingleShippingBillToken(rawToken: string): { number: string; inlin
     inlineDate = dtMatch[1].trim();
     token = token.replace(dtMatch[0], '').trim();
   }
-  token = token.replace(/^(?:SB\.?\s*NO\.?\s*[:.-]?\s*)+/i, '').trim();
+  token = token.replace(/^(?:SB\.?\s*(?:NO\.?)?\s*[:.-]?\s*)+/i, '').trim();
+  // A bare date token (e.g. "08/12/2026") is a date, never a Shipping Bill number
+  if (/^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$/.test(token)) {
+    if (!inlineDate) inlineDate = token;
+    token = '';
+  }
   return { number: token, inlineDate };
 }
 
@@ -846,34 +851,47 @@ export function parseShippingBillPairs(
   defaultDate = ''
 ): ShippingBillPair[] {
   if (sbEntries && sbEntries.length > 0) {
-    return sbEntries.map((e, idx) => {
-      const cleaned = cleanSingleShippingBillToken(e.number || '');
-      const dt = (e.date || cleaned.inlineDate || (idx === 0 && cleaned.number ? defaultDate : '')).trim();
-      return {
-        number: cleaned.number,
-        date: dt
-      };
-    });
+    return sbEntries
+      .map((e, idx) => {
+        const cleaned = cleanSingleShippingBillToken(e.number || '');
+        const dt = (e.date || cleaned.inlineDate || (idx === 0 && cleaned.number ? defaultDate : '')).trim();
+        return {
+          number: cleaned.number,
+          date: dt
+        };
+      })
+      .filter((p) => p.number || p.date);
   }
 
-  const rawNums = (sbNumbers || '')
+  const rawTokens = (sbNumbers || '')
     .split(/[,\n]/)
     .map((s) => s.trim())
     .filter(Boolean);
   const rawDates = (sbDates || '')
     .split(/[,\n]/)
-    .map((s) => s.trim());
+    .map((s) => s.trim())
+    .filter(Boolean);
 
-  if (rawNums.length === 0 && rawDates.every((d) => !d)) {
+  const cleanedTokens = rawTokens.map((t) => cleanSingleShippingBillToken(t));
+  const numItems = cleanedTokens.filter((c) => Boolean(c.number));
+  const leakedDatesFromNums = cleanedTokens.filter((c) => !c.number && Boolean(c.inlineDate)).map((c) => c.inlineDate);
+  const poolDates = rawDates.length > 0 ? rawDates : leakedDatesFromNums;
+
+  if (numItems.length === 0 && poolDates.length === 0) {
     return [{ number: '', date: defaultDate }];
   }
 
-  const count = Math.max(1, rawNums.length, rawDates.filter(Boolean).length);
+  const count = Math.max(1, numItems.length);
   const pairs: ShippingBillPair[] = [];
   for (let i = 0; i < count; i++) {
-    const cleaned = cleanSingleShippingBillToken(rawNums[i] ?? '');
-    const dt = (cleaned.inlineDate || rawDates[i] || (i === 0 && cleaned.number ? (rawDates[0] || defaultDate) : '')).trim();
-    pairs.push({ number: cleaned.number, date: dt });
+    const item = numItems[i];
+    const dt = (
+      item?.inlineDate ||
+      poolDates[i] ||
+      (poolDates.length === 1 ? poolDates[0] : '') ||
+      (i === 0 && item?.number ? defaultDate : '')
+    ).trim();
+    pairs.push({ number: item?.number || '', date: dt });
   }
   return pairs;
 }
@@ -889,7 +907,7 @@ export function serializeShippingBillPairs(pairs: ShippingBillPair[]): {
   const safePairs = pairs.length > 0 ? pairs : [{ number: '', date: '' }];
   return {
     shippingBillNumbers: safePairs.map((p) => p.number.trim()).filter(Boolean).join(', '),
-    shippingBillDate: safePairs.map((p) => p.date.trim()).join(', '),
+    shippingBillDate: safePairs.map((p) => p.date.trim()).filter(Boolean).join(', '),
     shippingBillEntries: safePairs.map((p) => ({ number: p.number, date: p.date }))
   };
 }
