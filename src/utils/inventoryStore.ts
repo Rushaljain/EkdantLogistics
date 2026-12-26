@@ -2309,11 +2309,19 @@ export function resolveShipmentFieldsForEntry(
       shipment.shippingBillEntries
     ).filter((p) => p.number.trim());
     const seen = new Set<string>();
-    sbPairs = parsedGlobal.filter((p) => {
+    const dedupedGlobal = parsedGlobal.filter((p) => {
       if (seen.has(p.number)) return false;
       seen.add(p.number);
       return true;
     });
+    const invUpper = normUpper(entry.customInvoiceNo);
+    const shipInvs = (shipment.invoiceNumbers || []).map((i) => normUpper(i)).filter(Boolean);
+    const invIdx = invUpper ? shipInvs.indexOf(invUpper) : -1;
+    if (invIdx >= 0 && shipInvs.length > 1 && dedupedGlobal.length === shipInvs.length) {
+      sbPairs = [dedupedGlobal[invIdx]];
+    } else {
+      sbPairs = dedupedGlobal;
+    }
   }
 
   const serialized = sbPairs.length > 0
