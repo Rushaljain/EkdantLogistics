@@ -22,6 +22,7 @@ interface CfsRentsViewProps {
   selectedMonth: CFSMonth;
   onSelectMonth: (month: CFSMonth) => void;
   onEntriesUpdated: () => void;
+  toolbarPrefix?: React.ReactNode;
 }
 
 const ATLS_STORAGE_KEY = 'ekdant_cfs_rent_atls_v1';
@@ -43,7 +44,8 @@ export function CfsRentsView({
   entries,
   selectedMonth,
   onSelectMonth,
-  onEntriesUpdated
+  onEntriesUpdated,
+  toolbarPrefix
 }: CfsRentsViewProps): React.JSX.Element {
   const [todayStr] = useState(() => formatToDDMMYYYY(new Date()));
   const [groupingMode, setGroupingMode] = useState<CfsRentGroupingMode>('dispatch');
@@ -177,88 +179,93 @@ export function CfsRentsView({
   };
 
   return (
-    <div className="space-y-4">
-      {/* Top Bar: Month Filter, Grouping Toggle, Totals Summary & Excel Download */}
-      <div className="bg-surface border border-divider rounded-2xl p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center space-x-2">
-            <Calculator className="w-4 h-4 text-brand-primary" />
-            <h2 className="text-sm font-bold text-content-primary">
-              CFS Rent &amp; Carting Charges ({reports.length} {reports.length === 1 ? 'Table' : 'Tables'})
-            </h2>
-          </div>
+    <div className="space-y-3">
+      {/* Single Unified Control Bar (merged Search/Section/Customer + Month, Toggle, Totals & Download) */}
+      <div
+        className={`bg-surface border border-divider rounded-xl px-3.5 py-2.5 shadow-xs flex flex-col gap-2 text-xs ${
+          toolbarPrefix ? '-mt-1' : ''
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {toolbarPrefix}
 
-          <div className="relative">
-            <select
-              value={selectedMonth}
-              onChange={(e) => onSelectMonth(e.target.value as CFSMonth)}
-              aria-label="Filter CFS Rents by month"
-              className="pl-3 pr-8 py-1.5 bg-surface-secondary border border-divider rounded-lg text-xs font-semibold text-content-primary focus:outline-none focus:border-brand-primary cursor-pointer appearance-none shadow-2xs"
-            >
-              {CFS_MONTHS.map((m) => (
-                <option key={m} value={m} className="bg-surface text-content-primary">
-                  {m === 'ALL' ? 'All Months' : `Month: ${m}`}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          </div>
+            <div className="relative shrink-0">
+              <select
+                value={selectedMonth}
+                onChange={(e) => onSelectMonth(e.target.value as CFSMonth)}
+                aria-label="Filter CFS Rents by month"
+                className="pl-3 pr-8 py-1.5 bg-surface-secondary border border-divider rounded-lg text-xs font-semibold text-content-primary focus:outline-none focus:border-brand-primary cursor-pointer appearance-none shadow-2xs"
+              >
+                {CFS_MONTHS.map((m) => (
+                  <option key={m} value={m} className="bg-surface text-content-primary">
+                    {m === 'ALL' ? 'All Months' : `Month: ${m}`}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            </div>
 
-          {/* Grouping Mode Toggle: By Dispatch vs Customer Monthly Report */}
-          <div className="inline-flex items-center rounded-lg border border-divider bg-surface-secondary p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setGroupingMode('dispatch')}
-              className={`px-2.5 py-1 rounded-md font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                groupingMode === 'dispatch'
-                  ? 'bg-brand-primary text-white shadow-2xs'
-                  : 'text-content-secondary hover:text-content-primary'
-              }`}
-              title="Group invoices by customer per dispatch"
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>By Dispatch</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setGroupingMode('customer_monthly')}
-              className={`px-2.5 py-1 rounded-md font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                groupingMode === 'customer_monthly'
-                  ? 'bg-brand-primary text-white shadow-2xs'
-                  : 'text-content-secondary hover:text-content-primary'
-              }`}
-              title="Combine all dispatches for each customer into one monthly report"
-            >
-              <span>Customer Monthly Report</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="px-2.5 py-1 rounded-lg bg-surface-secondary border border-divider text-content-secondary font-medium">
-              Pallets: <strong className="text-content-primary">{grandSummary.pallets}</strong>
-            </span>
-            <span className="px-2.5 py-1 rounded-lg bg-surface-secondary border border-divider text-content-secondary font-medium">
-              CFS Rent: <strong className="text-content-primary">&#8377;{formatInr(grandSummary.cfsRent)}</strong>
-            </span>
-            <span className="px-2.5 py-1 rounded-lg bg-surface-secondary border border-divider text-content-secondary font-medium">
-              Carting: <strong className="text-content-primary">&#8377;{formatInr(grandSummary.carting)}</strong>
-            </span>
-            <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold">
-              Grand Total: <strong>&#8377;{formatInr(grandSummary.total)}</strong>
-            </span>
+            {/* Grouping Mode Toggle: By Dispatch vs Customer Monthly Report */}
+            <div className="inline-flex items-center rounded-lg border border-divider bg-surface-secondary p-0.5 text-xs shrink-0">
+              <button
+                type="button"
+                onClick={() => setGroupingMode('dispatch')}
+                className={`px-2.5 py-1 rounded-md font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  groupingMode === 'dispatch'
+                    ? 'bg-brand-primary text-white shadow-2xs'
+                    : 'text-content-secondary hover:text-content-primary'
+                }`}
+                title="Group invoices by customer per dispatch"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>By Dispatch</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setGroupingMode('customer_monthly')}
+                className={`px-2.5 py-1 rounded-md font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  groupingMode === 'customer_monthly'
+                    ? 'bg-brand-primary text-white shadow-2xs'
+                    : 'text-content-secondary hover:text-content-primary'
+                }`}
+                title="Combine all dispatches for each customer into one monthly report"
+              >
+                <span>Customer Monthly Report</span>
+              </button>
+            </div>
           </div>
 
           <button
             type="button"
             disabled={reports.length === 0}
             onClick={() => exportCfsRentsExcel(reports, selectedMonth)}
-            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             <span>Download Excel ({selectedMonth})</span>
           </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-divider/60">
+          <div className="flex items-center space-x-1.5 mr-1">
+            <Calculator className="w-3.5 h-3.5 text-brand-primary" />
+            <span className="text-xs font-bold text-content-primary">
+              CFS Rent &amp; Carting Charges ({reports.length} {reports.length === 1 ? 'Table' : 'Tables'})
+            </span>
+          </div>
+          <span className="px-2 py-0.5 rounded-md bg-surface-secondary border border-divider text-content-secondary font-medium text-[11px]">
+            Pallets: <strong className="text-content-primary">{grandSummary.pallets}</strong>
+          </span>
+          <span className="px-2 py-0.5 rounded-md bg-surface-secondary border border-divider text-content-secondary font-medium text-[11px]">
+            CFS Rent: <strong className="text-content-primary">&#8377;{formatInr(grandSummary.cfsRent)}</strong>
+          </span>
+          <span className="px-2 py-0.5 rounded-md bg-surface-secondary border border-divider text-content-secondary font-medium text-[11px]">
+            Carting: <strong className="text-content-primary">&#8377;{formatInr(grandSummary.carting)}</strong>
+          </span>
+          <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold text-[11px]">
+            Grand Total: <strong>&#8377;{formatInr(grandSummary.total)}</strong>
+          </span>
         </div>
       </div>
 

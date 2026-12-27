@@ -1832,6 +1832,7 @@ export function WarehouseInventoryHub({
         </div>
 
         {/* CONTROLS BAR: SEARCH (FIRST OPTION) + SECTION DROPDOWN + CUSTOMER DROPDOWN + STATUS (FOR INVENTORY / LOGS) */}
+        {activeSection !== 'cfs_rents' && (
         <div className="px-4 sm:px-6 py-2.5 bg-surface border-t border-divider flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
             {/* Search Input - FIRST OPTION in row */}
@@ -2007,10 +2008,55 @@ export function WarehouseInventoryHub({
                 </div>
               </div>
             )}
+
+            {/* Date Range Filter merged directly into the single bar for 4. Monthly Live */}
+            {activeSection === 'reports' && (
+              <div className="flex items-center space-x-1.5 font-mono text-xs shrink-0">
+                <span className="text-content-secondary font-sans text-xs shrink-0 font-medium">Dates:</span>
+                <input
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                  className="px-2 py-1 rounded-lg bg-surface-secondary/50 border border-divider text-xs text-content-primary focus:outline-none focus:border-brand-primary"
+                  title="From Date"
+                />
+                <span className="text-content-muted">–</span>
+                <input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => setDateTo(e.target.value)}
+                  className="px-2 py-1 rounded-lg bg-surface-secondary/50 border border-divider text-xs text-content-primary focus:outline-none focus:border-brand-primary"
+                  title="To Date"
+                />
+                {(dateFrom || dateTo) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDateFrom('');
+                      setDateTo('');
+                    }}
+                    className="text-xs text-rose-600 hover:underline font-sans font-medium cursor-pointer ml-1"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Right Actions */}
           <div className="flex items-center space-x-2 shrink-0">
+            {activeSection === 'reports' && (
+              <button
+                type="button"
+                onClick={() => exportCFSMasterReportXlsx(filteredEntries, selectedMonth)}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer text-xs shrink-0"
+                title="Export unified Master Report with live Excel formulas and zero row loss"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Export Master Report (.xlsx)</span>
+              </button>
+            )}
             {activeSection === 'inventory' && selectedPalletsStats.count > 0 && (
               <div className="flex items-center space-x-2 shrink-0 animate-in fade-in duration-150">
                 <div className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg bg-brand-primary/5 border border-brand-primary/30 text-content-primary text-xs font-mono font-medium shadow-2xs">
@@ -2056,6 +2102,7 @@ export function WarehouseInventoryHub({
             )}
           </div>
         </div>
+        )}
       </header>
 
       {/* MAIN CONTENT AREA: OCCUPIES 100% FULL WIDTH (GRID REMOVED) */}
@@ -3495,6 +3542,72 @@ export function WarehouseInventoryHub({
             selectedMonth={selectedMonth}
             onSelectMonth={setSelectedMonth}
             onEntriesUpdated={() => setEntries(getCFSLedgerEntries())}
+            toolbarPrefix={
+              <>
+                <div className="relative w-44 sm:w-52 shrink-0">
+                  <Search className="w-3.5 h-3.5 text-content-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search invoice, container, vehicle..."
+                    className="w-full pl-8 pr-7 py-1.5 bg-surface-secondary/50 border border-divider rounded-lg text-xs text-content-primary placeholder-content-muted focus:outline-none focus:border-brand-primary"
+                  />
+                  {searchQuery && (
+                    <button
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-content-muted hover:text-content-primary cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center space-x-1.5 shrink-0">
+                  <label htmlFor="section-select-rents" className="text-content-secondary font-medium shrink-0">
+                    Section:
+                  </label>
+                  <div className="relative">
+                    <select
+                      id="section-select-rents"
+                      value={activeSection}
+                      onChange={(e) => setActiveSection(e.target.value as HubSection)}
+                      className="pl-3 pr-8 py-1.5 bg-surface-secondary border border-divider rounded-lg font-medium text-content-primary focus:outline-none focus:border-brand-primary cursor-pointer text-xs appearance-none shadow-2xs"
+                    >
+                      <option value="inventory">1. Inventory ({availablePalletUnits.length}p)</option>
+                      <option value="status_logs">2. Status Logs ({filteredStatusLogInvoices.length})</option>
+                      <option value="stock_ledgers">3. Stock Ledgers ({allShortfallIncidents.length})</option>
+                      <option value="reports">4. Monthly Live ({filteredEntries.length})</option>
+                      <option value="dispatched">5. Dispatched Containers ({kpis.dispatchedContainersCount})</option>
+                      <option value="cfs_rents">6. CFS Rents ({filteredEntries.length})</option>
+                    </select>
+                    <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                </div>
+
+                <div className="flex items-center space-x-1.5 shrink-0">
+                  <label htmlFor="customer-select-rents" className="text-content-secondary font-medium shrink-0">
+                    Customer:
+                  </label>
+                  <div className="relative">
+                    <select
+                      id="customer-select-rents"
+                      value={customerFilter}
+                      onChange={(e) => setCustomerFilter(e.target.value)}
+                      className="pl-3 pr-8 py-1.5 bg-surface-secondary border border-divider rounded-lg font-medium text-content-primary focus:outline-none focus:border-brand-primary cursor-pointer text-xs max-w-[180px] truncate appearance-none shadow-2xs"
+                    >
+                      <option value="ALL">All Customers ({kpis.totalBalancePallets}p)</option>
+                      {customerDropdownData.map((c) => (
+                        <option key={c.customer} value={c.customer}>
+                          {c.customer} ({c.pallets}p)
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-3.5 h-3.5 text-content-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                </div>
+              </>
+            }
           />
         )}
 
@@ -3503,70 +3616,6 @@ export function WarehouseInventoryHub({
             ===================================================================== */}
         {activeSection === 'reports' && (
           <div className="space-y-3 pb-20 font-sans">
-            {/* Slim Unified Control Bar */}
-            <div className="bg-surface border border-divider rounded-xl p-3 sm:p-4 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs">
-              {/* Left: Fiscal Month & Date Range */}
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="flex items-center space-x-1.5">
-                  <span className="text-content-secondary font-medium shrink-0">Month:</span>
-                  <select
-                    value={selectedMonth}
-                    onChange={(e) => setSelectedMonth(e.target.value as CFSMonth)}
-                    className="px-2.5 py-1 bg-surface-secondary border border-divider rounded-md font-semibold text-content-primary focus:outline-none focus:border-brand-primary cursor-pointer text-xs"
-                  >
-                    <option value="ALL">All Months</option>
-                    {CFS_MONTHS.filter((m) => m !== 'ALL').map((m) => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="flex items-center space-x-1.5 font-mono">
-                  <span className="text-content-secondary font-sans text-xs shrink-0 font-medium">Dates:</span>
-                  <input
-                    type="date"
-                    value={dateFrom}
-                    onChange={(e) => setDateFrom(e.target.value)}
-                    className="px-2 py-0.5 rounded bg-surface border border-divider text-xs text-content-primary focus:outline-none focus:border-brand-primary"
-                    title="From Date"
-                  />
-                  <span className="text-content-muted">–</span>
-                  <input
-                    type="date"
-                    value={dateTo}
-                    onChange={(e) => setDateTo(e.target.value)}
-                    className="px-2 py-0.5 rounded bg-surface border border-divider text-xs text-content-primary focus:outline-none focus:border-brand-primary"
-                    title="To Date"
-                  />
-                  {(dateFrom || dateTo) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDateFrom('');
-                        setDateTo('');
-                      }}
-                      className="text-xs text-rose-600 hover:underline font-sans font-medium cursor-pointer ml-1"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Right: Export Button */}
-              <div className="flex items-center">
-                <button
-                  type="button"
-                  onClick={() => exportCFSMasterReportXlsx(filteredEntries, selectedMonth)}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer text-xs"
-                  title="Export unified Master Report with live Excel formulas and zero row loss"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>Export Master Report (.xlsx)</span>
-                </button>
-              </div>
-            </div>
-
             {/* Unified 26-Column Master Report Table (100% synced with Excel download) */}
             <div className="bg-surface border border-divider rounded-xl shadow-xs overflow-hidden">
               <div className="overflow-x-auto max-h-[720px]">
