@@ -319,6 +319,10 @@ describe('Output Verification Suite — Binary Templates (public/templates/) XML
       expect(plain).not.toContain('19700007');
       expect(plain.toUpperCase()).not.toContain('AUTO CENTRAL');
       expect(plain).toContain('2794');
+      expect(plain).toContain('3 Page of Page');
+      if (id !== 'MSC_LINE_DG' && id !== 'ONE_LINE_DG') {
+        expect(plain).toContain('1 OF 1');
+      }
     });
   }
 
