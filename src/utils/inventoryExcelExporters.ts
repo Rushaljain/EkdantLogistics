@@ -36,22 +36,42 @@ function sanitizeCartingSlipNo(rawSlip?: string, shippingBillNo?: string): strin
   if (/^\d{7}(\s*,\s*\d{7})+$/.test(s)) return '';
   return s;
 }
+export interface MasterReportRow {
+  entryId: string;
+  srNo: number;
+  customInvoiceNo: string;
+  invoiceDate: string;
+  customer: string;
+  pod: string;
+  invoicedPallets: number;
+  invoicedBatteries: number;
+  truckReportingDate: string;
+  cartingInDate: string;
+  vehicleNo: string;
+  cartingSlipNo: string;
+  actualReceivedPallets: number;
+  actualReceivedBatteries: number;
+  shortfallPallets: number;
+  shortfallBatteries: number;
+  stuffedPallets: number;
+  stuffedBatteries: number;
+  stuffingDate: string;
+  containerNo: string;
+  sealNo: string;
+  shippingBillNo: string;
+  shippingBillDate: string;
+  balancePallets: number;
+  balanceBatteries: number;
+  daysInCFS: number;
+  remarks: string;
+}
+
 /**
- * 1-Click Multi-Tab Unified 25-Column Master Report Export (.xlsx)
- * Consolidates CFS Stock and Carting into a single master sheet with zero row loss.
- * Includes Grouped 2-Row Headers and Live Excel Formulas (=F3-L3, =G3-M3, =+L3-P3, =+M3-Q3)
+ * Single source of truth for the 26-column Unified Master Report.
+ * Shared by both the Monthly Live on-screen table and exportCFSMasterReportXlsx
+ * so UI values and downloaded Excel files always stay 100% in sync.
  */
-export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth: CFSMonth = 'ALL'): void {
-  const wb = XLSX.utils.book_new();
-
-  const monthsToExport: string[] = targetMonth === 'ALL'
-    ? Array.from(new Set(entries.map((e) => getEntryInvoiceMonth(e) || 'OCT'))).filter(Boolean)
-    : [targetMonth];
-
-  if (monthsToExport.length === 0) {
-    monthsToExport.push('OCT');
-  }
-
+export function buildMasterReportRows(entries: CFSLedgerEntry[]): MasterReportRow[] {
   // Build per-container Seal & SB lookup from DispatchedContainerRecord so legacy entries recover exact per-container values
   const dispatchedByCont = new Map<string, ReturnType<typeof getDispatchedContainers>[number]>();
   getDispatchedContainers().forEach((rec) => {
@@ -70,8 +90,7 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
         effectiveContainerNo: '',
         effectiveSealNo: '',
         cleanSbNo: '',
-        cleanSbDate: '',
-        sbSummary: ''
+        cleanSbDate: ''
       };
     }
 
@@ -158,12 +177,6 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
         ? serializeShippingBillPairs(sbPairsFromDispatches)
         : serializeShippingBillPairs(fallbackPairs);
 
-    const sbSummary =
-      formatPairedShippingBillsForDoc(
-        cleanSb.shippingBillNumbers || e.shippingBillNo,
-        cleanSb.shippingBillDate || e.shippingBillDate
-      ) || [e.shippingBillNo, e.shippingBillDate].filter(Boolean).join(' / ');
-
     const formattedSbDates = (cleanSb.shippingBillDate || e.shippingBillDate || '')
       .split(/\s*,\s*/)
       .map((dt) => normalizeExcelDate(dt))
@@ -175,12 +188,87 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
       effectiveContainerNo,
       effectiveSealNo,
       cleanSbNo: cleanSb.shippingBillNumbers || e.shippingBillNo || '',
-      cleanSbDate: formattedSbDates,
-      sbSummary
+      cleanSbDate: formattedSbDates
     };
   };
 
-  // Helper to build a sheet for a given set of rows
+  return entries.map((e, idx) => {
+    const invoiceDate = normalizeExcelDate(e.invoiceDate || (e.createdAt ? formatToDDMMYYYY(new Date(e.createdAt)) : ''));
+    const firstTruck = resolveEarliestPalletTruckingSummary(e.pallets);
+    const effectiveCartingDate = normalizeExcelDate(firstTruck.cartingInDate || e.cartingInDate || '');
+    const truckDate = normalizeExcelDate(firstTruck.truckReportingDate || e.truckReportingDate || e.lastPltRecdDate || effectiveCartingDate || '');
+    const effectiveVehicleNo = firstTruck.vehicleNo || e.vehicleNo || '';
+    const rawSlipNo = firstTruck.cartingSlipNo || e.cartingSlipNo || e.gateInStatus || '';
+    const slipNo = sanitizeCartingSlipNo(rawSlipNo, e.shippingBillNo);
+    const { effectiveStuffingDate, effectiveContainerNo, effectiveSealNo, cleanSbNo, cleanSbDate } = resolveEntryExportMeta(e);
+    const hasArrived = (e.actualReceivedPallets || 0) > 0 || (e.actualStuffedPallets || 0) > 0;
+    const exportDaysInCfs = hasArrived ? (e.daysInCFS || 0) : 0;
+    const isFullyShipped =
+      (e.actualStuffedPallets || 0) > 0 &&
+      (e.balancePallets || 0) === 0 &&
+      (e.balanceBatteries || 0) === 0;
+    const baseRemarks =
+      e.remarks === 'Carting In-Progress' && isFullyShipped
+        ? ((e.shortfallPallets || 0) > 0 || (e.shortfallBatteries || 0) > 0 ? 'FACTORY SHORTFALL' : 'DONE')
+        : e.remarks;
+    const combinedRemarks = [baseRemarks, e.unloadingRemarks].filter(Boolean).join(' | ');
+
+    const invoicedPallets = e.invoicedPallets || 0;
+    const invoicedBatteries = e.invoicedBatteries || 0;
+    const actualReceivedPallets = e.actualReceivedPallets || 0;
+    const actualReceivedBatteries = e.actualReceivedBatteries || 0;
+    const stuffedPallets = e.actualStuffedPallets || 0;
+    const stuffedBatteries = e.actualStuffedBatteries || 0;
+
+    return {
+      entryId: e.id,
+      srNo: idx + 1,
+      customInvoiceNo: e.customInvoiceNo || '',
+      invoiceDate,
+      customer: e.customer || '',
+      pod: e.pod || '',
+      invoicedPallets,
+      invoicedBatteries,
+      truckReportingDate: truckDate,
+      cartingInDate: effectiveCartingDate,
+      vehicleNo: effectiveVehicleNo,
+      cartingSlipNo: slipNo,
+      actualReceivedPallets,
+      actualReceivedBatteries,
+      shortfallPallets: invoicedPallets - actualReceivedPallets,
+      shortfallBatteries: invoicedBatteries - actualReceivedBatteries,
+      stuffedPallets,
+      stuffedBatteries,
+      stuffingDate: effectiveStuffingDate,
+      containerNo: effectiveContainerNo,
+      sealNo: effectiveSealNo,
+      shippingBillNo: cleanSbNo,
+      shippingBillDate: cleanSbDate,
+      balancePallets: actualReceivedPallets - stuffedPallets,
+      balanceBatteries: actualReceivedBatteries - stuffedBatteries,
+      daysInCFS: exportDaysInCfs,
+      remarks: combinedRemarks
+    };
+  });
+}
+
+/**
+ * 1-Click Multi-Tab Unified 26-Column Master Report Export (.xlsx)
+ * Consolidates CFS Stock and Carting into a single master sheet with zero row loss.
+ * Includes Grouped 2-Row Headers and Live Excel Formulas (=F3-L3, =G3-M3, =+L3-P3, =+M3-Q3)
+ */
+export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth: CFSMonth = 'ALL'): void {
+  const wb = XLSX.utils.book_new();
+
+  const monthsToExport: string[] = targetMonth === 'ALL'
+    ? Array.from(new Set(entries.map((e) => getEntryInvoiceMonth(e) || 'OCT'))).filter(Boolean)
+    : [targetMonth];
+
+  if (monthsToExport.length === 0) {
+    monthsToExport.push('OCT');
+  }
+
+  // Helper to build a sheet for a given set of rows using shared buildMasterReportRows
   const buildSheetForRows = (rows: CFSLedgerEntry[]) => {
     const wsData: any[][] = [];
 
@@ -225,55 +313,35 @@ export function exportCFSMasterReportXlsx(entries: CFSLedgerEntry[], targetMonth
     ]);
 
     // Row 3+: Data Rows with Live Formulas (Every unique row is preserved intact)
-    rows.forEach((e, idx) => {
+    buildMasterReportRows(rows).forEach((rowData, idx) => {
       const r = idx + 3; // 1-based Excel row number
-      const invoiceDate = normalizeExcelDate(e.invoiceDate || (e.createdAt ? formatToDDMMYYYY(new Date(e.createdAt)) : ''));
-      const firstTruck = resolveEarliestPalletTruckingSummary(e.pallets);
-      const effectiveCartingDate = normalizeExcelDate(firstTruck.cartingInDate || e.cartingInDate || '');
-      const truckDate = normalizeExcelDate(firstTruck.truckReportingDate || e.truckReportingDate || e.lastPltRecdDate || effectiveCartingDate || '');
-      const effectiveVehicleNo = firstTruck.vehicleNo || e.vehicleNo || '';
-      const rawSlipNo = firstTruck.cartingSlipNo || e.cartingSlipNo || e.gateInStatus || '';
-      const slipNo = sanitizeCartingSlipNo(rawSlipNo, e.shippingBillNo);
-      const { effectiveStuffingDate, effectiveContainerNo, effectiveSealNo, cleanSbNo, cleanSbDate } = resolveEntryExportMeta(e);
-      const hasArrived = (e.actualReceivedPallets || 0) > 0 || (e.actualStuffedPallets || 0) > 0;
-      const exportDaysInCfs = hasArrived ? (e.daysInCFS || 0) : 0;
-      const isFullyShipped =
-        (e.actualStuffedPallets || 0) > 0 &&
-        (e.balancePallets || 0) === 0 &&
-        (e.balanceBatteries || 0) === 0;
-      const baseRemarks =
-        e.remarks === 'Carting In-Progress' && isFullyShipped
-          ? ((e.shortfallPallets || 0) > 0 || (e.shortfallBatteries || 0) > 0 ? 'FACTORY SHORTFALL' : 'DONE')
-          : e.remarks;
-      const combinedRemarks = [baseRemarks, e.unloadingRemarks].filter(Boolean).join(' | ');
-
       wsData.push([
-        idx + 1,                                       // 1: Sr. No.
-        e.customInvoiceNo || '',                       // 2: Custom Invoice No.
-        invoiceDate,                                   // 3: Invoice Date
-        e.customer || '',                              // 4: Customer / Buyer
-        e.pod || '',                                   // 5: Destination / POD
-        e.invoicedPallets || 0,                        // 6: Invoiced Pallets
-        e.invoicedBatteries || 0,                      // 7: Invoiced Batteries
-        truckDate,                                     // 8: Truck Reporting Date
-        effectiveCartingDate,                          // 9: Carting In Date
-        effectiveVehicleNo,                            // 10: Vehicle / Truck No.
-        slipNo,                                        // 11: Carting Slip / Gate Pass No.
-        e.actualReceivedPallets || 0,                  // 12: Actual Received Pallets
-        e.actualReceivedBatteries || 0,                // 13: Actual Received Batteries
+        rowData.srNo,                                  // 1: Sr. No.
+        rowData.customInvoiceNo,                       // 2: Custom Invoice No.
+        rowData.invoiceDate,                           // 3: Invoice Date
+        rowData.customer,                              // 4: Customer / Buyer
+        rowData.pod,                                   // 5: Destination / POD
+        rowData.invoicedPallets,                       // 6: Invoiced Pallets
+        rowData.invoicedBatteries,                     // 7: Invoiced Batteries
+        rowData.truckReportingDate,                    // 8: Truck Reporting Date
+        rowData.cartingInDate,                         // 9: Carting In Date
+        rowData.vehicleNo,                             // 10: Vehicle / Truck No.
+        rowData.cartingSlipNo,                         // 11: Carting Slip / Gate Pass No.
+        rowData.actualReceivedPallets,                 // 12: Actual Received Pallets
+        rowData.actualReceivedBatteries,               // 13: Actual Received Batteries
         { f: `F${r}-L${r}` },                          // 14: Shortfall Pallets formula
         { f: `G${r}-M${r}` },                          // 15: Shortfall Batteries formula
-        e.actualStuffedPallets || 0,                   // 16: Stuffed Pallets
-        e.actualStuffedBatteries || 0,                 // 17: Stuffed Batteries
-        effectiveStuffingDate,                         // 18: Stuffing Date
-        effectiveContainerNo,                          // 19: Container No.
-        effectiveSealNo,                               // 20: Seal No.
-        cleanSbNo,                                     // 21: Shipping Bill No.
-        cleanSbDate,                                   // 22: SB Date
+        rowData.stuffedPallets,                        // 16: Stuffed Pallets
+        rowData.stuffedBatteries,                      // 17: Stuffed Batteries
+        rowData.stuffingDate,                          // 18: Stuffing Date
+        rowData.containerNo,                           // 19: Container No.
+        rowData.sealNo,                                // 20: Seal No.
+        rowData.shippingBillNo,                        // 21: Shipping Bill No.
+        rowData.shippingBillDate,                      // 22: SB Date
         { f: `+L${r}-P${r}` },                         // 23: Balance Pallets formula
         { f: `+M${r}-Q${r}` },                         // 24: Balance Batteries formula
-        exportDaysInCfs,                               // 25: Days in CFS
-        combinedRemarks                                // 26: Remarks
+        rowData.daysInCFS,                             // 25: Days in CFS
+        rowData.remarks                                // 26: Remarks
       ]);
     });
 

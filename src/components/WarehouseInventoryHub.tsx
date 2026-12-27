@@ -73,7 +73,10 @@ import {
   getInvoiceCartingStatus,
   getEntryInvoiceMonth
 } from '../utils/inventoryStore.ts';
-import { exportCFSMasterReportXlsx } from '../utils/inventoryExcelExporters.ts';
+import {
+  buildMasterReportRows,
+  exportCFSMasterReportXlsx
+} from '../utils/inventoryExcelExporters.ts';
 import { ManualInwardModal } from './ManualInwardModal.tsx';
 import { CompactInvoiceBlock } from './CompactInvoiceBlock.tsx';
 import { hydrateVaultFromSupabase } from '../utils/documentVault.ts';
@@ -1945,13 +1948,13 @@ export function WarehouseInventoryHub({
               </div>
             )}
 
-            {/* In-line Export Action for Section 2: Status Logs */}
+            {/* In-line Export Action for Section 2: Status Logs (synced with Monthly Live Master Report) */}
             {activeSection === 'status_logs' && (
               <button
                 type="button"
-                onClick={() => exportCFSMasterReportXlsx(filteredStatusLogInvoices, selectedMonth)}
+                onClick={() => exportCFSMasterReportXlsx(filteredEntries, selectedMonth)}
                 className="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-secondary text-content-primary border border-divider text-xs font-semibold flex items-center space-x-1.5 transition-colors shadow-xs cursor-pointer shrink-0"
-                title="Export Status Logs to Excel"
+                title="Export Unified 26-Column Master Report (synced with Monthly Live)"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
                 <span>Export Status Logs (.xlsx)</span>
@@ -3564,95 +3567,89 @@ export function WarehouseInventoryHub({
               </div>
             </div>
 
-            {/* Master Report Table (22 Columns) */}
+            {/* Unified 26-Column Master Report Table (100% synced with Excel download) */}
             <div className="bg-surface border border-divider rounded-xl shadow-xs overflow-hidden">
               <div className="overflow-x-auto max-h-[720px]">
                 <table className="w-full text-xs font-mono border-collapse select-text">
                   <thead className="bg-surface-secondary sticky top-0 z-10 border-b border-divider text-left text-[11px] font-semibold text-content-secondary">
-                    {/* Row 1: Merged Category Headers */}
+                    {/* Row 1: Merged Group Headers (26 Columns — matches Excel exactly) */}
                     <tr className="border-b border-divider/60">
-                      <th rowSpan={2} className="py-2.5 px-2.5 border-r border-divider whitespace-nowrap align-bottom font-semibold text-content-primary">Customer</th>
-                      <th rowSpan={2} className="py-2.5 px-2.5 border-r border-divider whitespace-nowrap align-bottom font-semibold text-content-primary">Custom Invoice No</th>
-                      <th colSpan={2} className="py-2 px-2.5 border-r border-divider text-center font-semibold bg-slate-100/80 text-content-primary">As received from EIL-</th>
-                      <th colSpan={2} className="py-2 px-2.5 border-r border-divider text-center font-semibold bg-slate-100/80 text-content-primary">Actual Received from</th>
-                      <th colSpan={2} className="py-2 px-2.5 border-r border-divider text-center font-semibold bg-rose-50 text-rose-800">Short fall</th>
-                      <th rowSpan={2} className="py-2.5 px-2.5 border-r border-divider whitespace-nowrap align-bottom font-semibold text-content-primary">Carting in Date</th>
-                      <th colSpan={2} className="py-2 px-2.5 border-r border-divider text-center font-semibold bg-slate-100/80 text-content-primary">Actual Stuffed Qty</th>
-                      <th colSpan={2} className="py-2 px-2.5 border-r border-divider text-center font-semibold bg-emerald-50 text-emerald-800">Balance Qty</th>
-                      <th rowSpan={2} className="py-2.5 px-2.5 border-r border-divider whitespace-nowrap align-bottom font-semibold text-content-primary">Shipping Bill No</th>
-                      <th rowSpan={2} className="py-2.5 px-2.5 border-r border-divider whitespace-nowrap align-bottom font-semibold text-content-primary">Date</th>
-                      <th rowSpan={2} className="py-2.5 px-2.5 border-r border-divider whitespace-nowrap align-bottom font-semibold text-content-primary">Container No</th>
-                      <th rowSpan={2} className="py-2.5 px-2.5 border-r border-divider whitespace-nowrap align-bottom font-semibold text-content-primary">Seal No</th>
-                      <th rowSpan={2} className="py-2.5 px-2.5 border-r border-divider whitespace-nowrap align-bottom font-semibold text-content-primary">Stuffing Date</th>
-                      <th rowSpan={2} className="py-2.5 px-2.5 border-r border-divider whitespace-nowrap align-bottom font-semibold text-content-primary">Pick-up Date</th>
-                      <th rowSpan={2} className="py-2.5 px-2.5 border-r border-divider whitespace-nowrap align-bottom font-semibold text-content-primary">Gate-in Date</th>
-                      <th rowSpan={2} className="py-2.5 px-2.5 border-r border-divider text-center whitespace-nowrap align-bottom font-semibold text-content-primary">No of Days in CFS</th>
-                      <th rowSpan={2} className="py-2.5 px-2.5 whitespace-nowrap align-bottom font-semibold text-content-primary">Remark</th>
+                      <th colSpan={5} className="py-2 px-2.5 border-r border-divider text-center font-semibold bg-slate-100/80 text-content-primary">Shipment Identity</th>
+                      <th colSpan={2} className="py-2 px-2.5 border-r border-divider text-center font-semibold bg-slate-100/80 text-content-primary">EIL Invoiced Qty</th>
+                      <th colSpan={6} className="py-2 px-2.5 border-r border-divider text-center font-semibold bg-blue-50/70 text-blue-900">Gate-In &amp; Carting Details</th>
+                      <th colSpan={2} className="py-2 px-2.5 border-r border-divider text-center font-semibold bg-rose-50 text-rose-800">Factory Shortfall</th>
+                      <th colSpan={7} className="py-2 px-2.5 border-r border-divider text-center font-semibold bg-indigo-50/70 text-indigo-900">Dispatch &amp; Stuffing</th>
+                      <th colSpan={4} className="py-2 px-2.5 text-center font-semibold bg-emerald-50 text-emerald-800">Live Balance &amp; Ageing</th>
                     </tr>
-                    {/* Row 2: Sub-column Headers */}
+                    {/* Row 2: Exact 26 Column Headers */}
                     <tr className="border-b border-divider">
-                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px]">No of Pallets</th>
-                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px]">No of Batteries</th>
-                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px]">No of Pallets</th>
-                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px]">No of Batteries</th>
-                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px] text-rose-700">No of Pallets</th>
-                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px] text-rose-700">No of Batteries</th>
-                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px]">No of Pallets</th>
-                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px]">No of Batteries</th>
-                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px] text-emerald-700">No of Pallets</th>
-                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px] text-emerald-700">No of Batteries</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider text-center whitespace-nowrap font-medium text-[10px]">Sr. No.</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider whitespace-nowrap font-medium text-[10px]">Custom Invoice No.</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider whitespace-nowrap font-medium text-[10px]">Invoice Date</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider whitespace-nowrap font-medium text-[10px]">Customer / Buyer</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider whitespace-nowrap font-medium text-[10px]">Destination / POD</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px]">Invoiced Pallets</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px]">Invoiced Batteries</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider whitespace-nowrap font-medium text-[10px]">Truck Reporting Date</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider whitespace-nowrap font-medium text-[10px]">Carting In Date</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider whitespace-nowrap font-medium text-[10px]">Vehicle / Truck No.</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider whitespace-nowrap font-medium text-[10px]">Carting Slip / Gate Pass No.</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px]">Actual Received Pallets</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px]">Actual Received Batteries</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px] text-rose-700">Shortfall Pallets</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px] text-rose-700">Shortfall Batteries</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px]">Stuffed Pallets</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px]">Stuffed Batteries</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider whitespace-nowrap font-medium text-[10px]">Stuffing Date</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider whitespace-nowrap font-medium text-[10px]">Container No.</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider whitespace-nowrap font-medium text-[10px]">Seal No.</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider whitespace-nowrap font-medium text-[10px]">Shipping Bill No.</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider whitespace-nowrap font-medium text-[10px]">SB Date</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px] text-emerald-700">Balance Pallets</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider text-right whitespace-nowrap font-medium text-[10px] text-emerald-700">Balance Batteries</th>
+                      <th className="py-1.5 px-2.5 border-r border-divider text-center whitespace-nowrap font-medium text-[10px]">Days in CFS</th>
+                      <th className="py-1.5 px-2.5 whitespace-nowrap font-medium text-[10px]">Remarks</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-divider/60 tabular-nums">
                     {filteredEntries.length === 0 ? (
                       <tr>
-                        <td colSpan={22} className="p-12 text-center text-content-muted">
+                        <td colSpan={26} className="p-12 text-center text-content-muted">
                           <Package className="w-8 h-8 mx-auto mb-2 opacity-50" />
                           <p>No invoices match the selected monthly report criteria.</p>
                         </td>
                       </tr>
                     ) : (
-                      filteredEntries.map((e) => {
-                        const sfStats = getEntryShortfallStats(e, selectedMonth);
-                        const actualRecPlt = e.actualReceivedPallets ?? e.invoicedPallets;
-                        const actualRecBat = e.actualReceivedBatteries ?? e.invoicedBatteries;
-                        return (
-                        <tr key={e.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap font-sans font-medium text-content-primary">{e.customer}</td>
-                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap font-bold text-brand-primary">#{e.customInvoiceNo}</td>
-                          <td className="py-2 px-2.5 border-r border-divider text-right">{e.invoicedPallets}</td>
-                          <td className="py-2 px-2.5 border-r border-divider text-right">{e.invoicedBatteries.toLocaleString()}</td>
-                          <td className="py-2 px-2.5 border-r border-divider text-right font-semibold text-emerald-800">{actualRecPlt}</td>
-                          <td className="py-2 px-2.5 border-r border-divider text-right font-semibold text-emerald-800">{actualRecBat.toLocaleString()}</td>
-                          <td
-                            className="py-2 px-2.5 border-r border-divider text-right text-rose-700 font-semibold"
-                            title={sfStats.shortPlt > 0 && sfStats.remainingPlt === 0 ? `Recorded shortfall: ${sfStats.shortPlt} Plt (Recovered / Fulfilled)` : undefined}
-                          >
-                            {sfStats.shortPlt}
-                          </td>
-                          <td
-                            className="py-2 px-2.5 border-r border-divider text-right text-rose-700 font-semibold"
-                            title={sfStats.shortBat > 0 && sfStats.remainingBat === 0 ? `Recorded shortfall: ${sfStats.shortBat} Units (Recovered / Fulfilled)` : undefined}
-                          >
-                            {sfStats.shortBat.toLocaleString()}
-                          </td>
-                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{e.cartingInDate || e.invoiceDate || '—'}</td>
-                          <td className="py-2 px-2.5 border-r border-divider text-right">{e.actualStuffedPallets || 0}</td>
-                          <td className="py-2 px-2.5 border-r border-divider text-right">{(e.actualStuffedBatteries || 0).toLocaleString()}</td>
-                          <td className="py-2 px-2.5 border-r border-divider text-right font-bold text-emerald-700">{e.balancePallets || 0}</td>
-                          <td className="py-2 px-2.5 border-r border-divider text-right font-medium text-content-primary">{(e.balanceBatteries || 0).toLocaleString()}</td>
-                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{e.shippingBillNo || '—'}</td>
-                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{e.shippingBillDate || '—'}</td>
-                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap font-medium text-content-primary">{e.containerNo || '—'}</td>
-                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{e.sealNo || '—'}</td>
-                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{e.stuffingDate || '—'}</td>
-                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{e.pickupDate || '—'}</td>
-                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{e.portGateInDate || '—'}</td>
-                          <td className="py-2 px-2.5 border-r border-divider text-center">{e.daysInCFS || 0}</td>
-                          <td className="py-2 px-2.5 whitespace-nowrap text-content-secondary">{e.remarks || '—'}</td>
+                      buildMasterReportRows(filteredEntries).map((row) => (
+                        <tr key={row.entryId} className="hover:bg-slate-50/80 transition-colors">
+                          <td className="py-2 px-2.5 border-r border-divider text-center text-content-secondary">{row.srNo}</td>
+                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap font-bold text-brand-primary">{row.customInvoiceNo}</td>
+                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{row.invoiceDate || ''}</td>
+                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap font-sans font-medium text-content-primary">{row.customer}</td>
+                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap font-sans text-content-secondary">{row.pod}</td>
+                          <td className="py-2 px-2.5 border-r border-divider text-right">{row.invoicedPallets}</td>
+                          <td className="py-2 px-2.5 border-r border-divider text-right">{row.invoicedBatteries}</td>
+                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{row.truckReportingDate}</td>
+                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{row.cartingInDate}</td>
+                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{row.vehicleNo}</td>
+                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{row.cartingSlipNo}</td>
+                          <td className="py-2 px-2.5 border-r border-divider text-right font-semibold text-emerald-800">{row.actualReceivedPallets}</td>
+                          <td className="py-2 px-2.5 border-r border-divider text-right font-semibold text-emerald-800">{row.actualReceivedBatteries}</td>
+                          <td className="py-2 px-2.5 border-r border-divider text-right text-rose-700 font-semibold">{row.shortfallPallets}</td>
+                          <td className="py-2 px-2.5 border-r border-divider text-right text-rose-700 font-semibold">{row.shortfallBatteries}</td>
+                          <td className="py-2 px-2.5 border-r border-divider text-right">{row.stuffedPallets}</td>
+                          <td className="py-2 px-2.5 border-r border-divider text-right">{row.stuffedBatteries}</td>
+                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{row.stuffingDate}</td>
+                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap font-medium text-content-primary">{row.containerNo}</td>
+                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{row.sealNo}</td>
+                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{row.shippingBillNo}</td>
+                          <td className="py-2 px-2.5 border-r border-divider whitespace-nowrap">{row.shippingBillDate}</td>
+                          <td className="py-2 px-2.5 border-r border-divider text-right font-bold text-emerald-700">{row.balancePallets}</td>
+                          <td className="py-2 px-2.5 border-r border-divider text-right font-medium text-content-primary">{row.balanceBatteries}</td>
+                          <td className="py-2 px-2.5 border-r border-divider text-center">{row.daysInCFS}</td>
+                          <td className="py-2 px-2.5 whitespace-nowrap text-content-secondary">{row.remarks}</td>
                         </tr>
-                        );
-                      })
+                      ))
                     )}
                   </tbody>
                 </table>
