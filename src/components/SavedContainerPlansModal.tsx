@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   FolderOpen,
   X,
@@ -26,6 +26,15 @@ export function SavedContainerPlansModal({
   onSelectPlan,
   onDeletePlan
 }: SavedContainerPlansModalProps): React.JSX.Element | null {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (
@@ -97,7 +106,11 @@ export function SavedContainerPlansModal({
                     </div>
 
                     <div className="text-[11px] text-content-secondary">
-                      {plan.customer || 'No consignee'} &bull; {plan.totalAllocatedPallets} pallets &bull; Updated{' '}
+                      {plan.customer || 'No consignee'} &bull;{' '}
+                      {plan.shipmentJson?.pallets?.length
+                        ? `${plan.totalAllocatedPallets}/${plan.shipmentJson.pallets.length} pallets assigned`
+                        : `${plan.totalAllocatedPallets} pallets`}{' '}
+                      &bull; Updated{' '}
                       {new Date(plan.updatedAt).toLocaleString(undefined, {
                         day: '2-digit',
                         month: 'short',

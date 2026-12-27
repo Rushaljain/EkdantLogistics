@@ -1385,6 +1385,7 @@ export function WarehouseInventoryHub({
 
   // Trash Bin Modal State & Handlers
   const [showTrashBinModal, setShowTrashBinModal] = useState(false);
+  const [confirmEmptyBin, setConfirmEmptyBin] = useState(false);
 
   // Deletion Confirmation Modal State & Handlers
   const [itemToDelete, setItemToDelete] = useState<{
@@ -4343,23 +4344,46 @@ export function WarehouseInventoryHub({
               </div>
               <div className="flex items-center space-x-2">
                 {canAdminActions && trashBinItems.length > 0 && (
-                  <button
-                    data-testid="empty-bin-btn"
-                    onClick={() => {
-                      if (!isAdminOrITActive()) return;
-                      if (window.confirm('Permanently empty all items in the Recycle Bin?')) {
-                        emptyCFSTrashBin();
-                        setTrashBinItems([]);
-                        showToast('Recycle Bin emptied.');
-                      }
-                    }}
-                    className="px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:text-rose-700 hover:bg-rose-50 rounded border border-rose-200 transition-colors cursor-pointer"
-                  >
-                    Empty Bin
-                  </button>
+                  confirmEmptyBin ? (
+                    <div className="flex items-center space-x-1.5">
+                      <button
+                        data-testid="confirm-empty-bin-btn"
+                        onClick={() => {
+                          if (!isAdminOrITActive()) return;
+                          emptyCFSTrashBin();
+                          setTrashBinItems([]);
+                          setConfirmEmptyBin(false);
+                          showToast('Recycle Bin emptied.');
+                        }}
+                        className="px-2.5 py-1 text-[11px] font-bold text-white bg-rose-600 hover:bg-rose-700 rounded transition-colors cursor-pointer"
+                      >
+                        Confirm Empty
+                      </button>
+                      <button
+                        onClick={() => setConfirmEmptyBin(false)}
+                        className="px-2 py-1 text-[11px] font-semibold text-content-secondary hover:bg-slate-200/70 rounded transition-colors cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      data-testid="empty-bin-btn"
+                      onClick={() => {
+                        if (!isAdminOrITActive()) return;
+                        setConfirmEmptyBin(true);
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:text-rose-700 hover:bg-rose-50 rounded border border-rose-200 transition-colors cursor-pointer"
+                    >
+                      Empty Bin
+                    </button>
+                  )
                 )}
                 <button
-                  onClick={() => setShowTrashBinModal(false)}
+                  onClick={() => {
+                    setConfirmEmptyBin(false);
+                    setShowTrashBinModal(false);
+                  }}
                   className="p-1.5 text-content-muted hover:text-content-primary rounded-lg hover:bg-slate-200/60 transition-colors cursor-pointer"
                 >
                   <X className="w-4 h-4" />

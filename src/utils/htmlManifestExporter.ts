@@ -961,7 +961,16 @@ export function printManifestToPdf(
   const html = generateManifestHtml(shipment, format, mappedFields, options);
   const printWindow = window.open('', '_blank');
   if (!printWindow) {
-    alert('Popup blocked. Please allow popups for this site to print PDF.');
+    console.warn('[printManifestToPdf] Popup blocked by browser.');
+    if (typeof document !== 'undefined') {
+      const notice = document.createElement('div');
+      notice.setAttribute('role', 'alert');
+      notice.textContent = 'Popup blocked. Please allow popups for this site to print PDF.';
+      notice.style.cssText =
+        'position:fixed;bottom:20px;right:20px;z-index:99999;background:#b91c1c;color:#fff;padding:10px 14px;border-radius:10px;font:600 12px/1.4 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,0.2);';
+      document.body.appendChild(notice);
+      setTimeout(() => notice.remove(), 4500);
+    }
     return;
   }
   printWindow.document.open();

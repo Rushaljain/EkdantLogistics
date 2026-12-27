@@ -2574,11 +2574,11 @@ export function ContainerBayWorkspace({
                             <ChevronRight className="w-4 h-4 text-content-secondary shrink-0" />
                           )}
                           <FileText className="w-3.5 h-3.5 text-brand-primary shrink-0" />
-                          <span className="text-xs font-bold text-content-primary truncate">
+                          <span className="text-xs font-bold text-content-primary shrink-0 whitespace-nowrap">
                             #{group.invoiceNumber}
                           </span>
                           {group.brandLabel && (
-                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 truncate max-w-[100px]">
+                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 truncate max-w-[80px] hidden xl:inline-block">
                               {group.brandLabel}
                             </span>
                           )}

@@ -21,7 +21,7 @@ import {
   type ActivityCategory,
   type AppActivityLogRecord
 } from '../utils/activityLogger.ts';
-import { VISIBLE_USER_ACCOUNTS } from '../utils/authStore.ts';
+import { DEFAULT_USER_ACCOUNTS, VISIBLE_USER_ACCOUNTS, getActiveAuthSession } from '../utils/authStore.ts';
 import { getVaultStorageStats } from '../utils/documentVault.ts';
 
 interface ActivityLogsPageProps {
@@ -61,12 +61,19 @@ function escapeCsvCell(val: unknown): string {
 }
 
 const ROLE_BY_USERNAME = new Map<string, string>(
-  VISIBLE_USER_ACCOUNTS.map((u) => [u.displayName.toLowerCase(), u.role])
+  DEFAULT_USER_ACCOUNTS.map((u) => [u.displayName.toLowerCase(), u.role])
 );
 
 function getUserRoleTag(username?: string): string {
   if (!username) return 'User';
-  return ROLE_BY_USERNAME.get(username.trim().toLowerCase()) || 'User';
+  const key = username.trim().toLowerCase();
+  const known = ROLE_BY_USERNAME.get(key);
+  if (known) return known;
+  const active = getActiveAuthSession();
+  if (active && active.displayName.trim().toLowerCase() === key && active.role) {
+    return active.role;
+  }
+  return 'User';
 }
 
 export function ActivityLogsPage({ onNavigatePage }: ActivityLogsPageProps): React.JSX.Element {

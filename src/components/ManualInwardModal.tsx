@@ -308,6 +308,7 @@ export function ManualInwardModal({
   const [transferSelectedInvoiceId, setTransferSelectedInvoiceId] = useState<string>('');
   const [transferSelectedTargetKey, setTransferSelectedTargetKey] = useState<string>('');
   const [transferUnitsInput, setTransferUnitsInput] = useState<number | ''>('');
+  const [transferError, setTransferError] = useState<string | null>(null);
   const [transferAck, setTransferAck] = useState<{
     sourcePalletNum: string;
     targetPalletNum: string;
@@ -817,17 +818,19 @@ export function ManualInwardModal({
     setTransferUnitsInput(units > 0 ? units : '');
     setTransferSelectedInvoiceId('CURRENT');
     setTransferSelectedTargetKey('');
+    setTransferError(null);
   };
 
   const handleConfirmTransferUnits = () => {
     if (!transferSourceRow) return;
+    setTransferError(null);
     const unitsToMove = typeof transferUnitsInput === 'number' ? transferUnitsInput : parseInt(String(transferUnitsInput), 10) || 0;
     if (unitsToMove <= 0) {
-      alert('Please enter a valid number of units to transfer (> 0).');
+      setTransferError('Please enter a valid number of units to transfer (> 0).');
       return;
     }
     if (!transferSelectedTargetKey) {
-      alert('Please select a target pallet to receive the units.');
+      setTransferError('Please select a target pallet to receive the units.');
       return;
     }
 
@@ -836,7 +839,7 @@ export function ManualInwardModal({
       : (parseInt(String(transferSourceRow.billedUnits), 10) || 0);
 
     if (unitsToMove > sourceTotalUnits) {
-      alert(`Cannot transfer ${unitsToMove} units. Source pallet only has ${sourceTotalUnits} units.`);
+      setTransferError(`Cannot transfer ${unitsToMove} units. Source pallet only has ${sourceTotalUnits} units.`);
       return;
     }
 
@@ -863,7 +866,7 @@ export function ManualInwardModal({
       // Target is another pallet in the CURRENT inward modal
       const targetRow = palletRows.find((r) => r.id === transferSelectedTargetKey);
       if (!targetRow) {
-        alert('Selected target pallet not found.');
+        setTransferError('Selected target pallet not found.');
         return;
       }
 
@@ -993,13 +996,13 @@ export function ManualInwardModal({
       const freshEntries = getCFSLedgerEntries();
       const targetEntry = freshEntries.find((e) => e.id === transferSelectedInvoiceId);
       if (!targetEntry) {
-        alert('Selected invoice not found in warehouse ledger.');
+        setTransferError('Selected invoice not found in warehouse ledger.');
         return;
       }
 
       const targetPallet = (targetEntry.pallets || []).find((p) => p.id === transferSelectedTargetKey || String(p.palletNumber) === transferSelectedTargetKey);
       if (!targetPallet) {
-        alert('Selected target pallet not found in target invoice.');
+        setTransferError('Selected target pallet not found in target invoice.');
         return;
       }
 
@@ -4107,12 +4110,24 @@ export function ManualInwardModal({
               </div>
               <button
                 type="button"
-                onClick={() => setTransferSourceRow(null)}
+                onClick={() => {
+                  setTransferError(null);
+                  setTransferSourceRow(null);
+                }}
                 className="text-content-muted hover:text-content-primary p-1 rounded-md transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {transferError && (
+              <div
+                role="alert"
+                className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium"
+              >
+                {transferError}
+              </div>
+            )}
 
             {/* Source Pallet Summary */}
             <div className="p-3 rounded-xl bg-surface-secondary/70 border border-divider flex items-center justify-between text-xs font-mono">
