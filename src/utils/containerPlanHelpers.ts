@@ -18,7 +18,8 @@ import {
 } from './inventoryStore.ts';
 import {
   resolveShipmentBrandsLabel,
-  formatIntegerToWordsUpper
+  formatIntegerToWordsUpper,
+  sanitizeLegacyUnNumber
 } from './manifestKeywordReference.ts';
 import { cleanTechnicalName } from './dgTemplates.ts';
 import {
@@ -977,12 +978,7 @@ export function buildStandardBlCargoDescription(s: ExtractedShipmentJSON): strin
     sections.push(sbLines.join('\n'));
   }
 
-  const rawUn = s.unNumber && s.unNumber.trim() ? s.unNumber.trim() : COMPANY_DEFAULTS.unNumber;
-  const rawUnDigits = rawUn.replace(/\D/g, '');
-  const isBatteryCargo = /batter|acid/i.test(`${s.properShippingName || ''} ${s.productDescription || ''}`);
-  const un = (rawUnDigits === '2627' && isBatteryCargo) || rawUnDigits === COMPANY_DEFAULTS.unNumber
-    ? COMPANY_DEFAULTS.unNumber
-    : rawUn;
+  const un = sanitizeLegacyUnNumber(s.unNumber, s.properShippingName, s.productDescription);
   const imo = s.imoClass ? s.imoClass : COMPANY_DEFAULTS.imoClass;
   const pg = s.packingGroup ? s.packingGroup : COMPANY_DEFAULTS.packingGroup;
   sections.push(`UN NO. ${un}\nIMCO CLASS: ${imo}\nPG: ${pg}`);

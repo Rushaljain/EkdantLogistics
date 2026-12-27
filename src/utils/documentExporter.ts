@@ -11,7 +11,8 @@ import {
   buildStandardDgCargoDescription,
   sanitizeDgCargoOverride,
   sanitizeLegacyDeclarant,
-  sanitizeLegacyEmergencyPhone
+  sanitizeLegacyEmergencyPhone,
+  sanitizeLegacyUnNumber
 } from './manifestKeywordReference.ts';
 import { buildStandardBlCargoDescription } from './containerPlanHelpers.ts';
 import {
@@ -72,10 +73,11 @@ export async function generatePopulatedDocxBlob(
       : 0;
     const outerCount = livePalletCount || shipment.totalPallets || shipment.outerPackagingCount || 0;
     const innerCount = liveBoxCount || shipment.totalBoxes || shipment.innerPackageCount || shipment.totalPackages || 0;
-    const rawUnCandidate = val('box_15_un_number', val('un_number', shipment.unNumber || '')).trim();
-    const rawUnDigits = rawUnCandidate.replace(/\D/g, '');
-    const isBatteryCargo = /batter|acid/i.test(`${shipment.properShippingName || ''} ${shipment.productDescription || ''}`);
-    const unNo = !rawUnCandidate || (rawUnDigits === '2627' && isBatteryCargo) || rawUnDigits === COMPANY_DEFAULTS.unNumber ? COMPANY_DEFAULTS.unNumber : rawUnCandidate;
+    const unNo = sanitizeLegacyUnNumber(
+      val('box_15_un_number', val('un_number', shipment.unNumber || '')),
+      shipment.properShippingName,
+      shipment.productDescription
+    );
     const psn = shipment.properShippingName || COMPANY_DEFAULTS.properShippingName;
     const techName = cleanTechnicalName(shipment.productDescription);
     const imoClass = shipment.imoClass || COMPANY_DEFAULTS.imoClass;
@@ -514,10 +516,11 @@ export async function exportManifestToDocx(
           : 0;
         const outerCount = livePalletCount || shipment.totalPallets || shipment.outerPackagingCount || 0;
         const innerCount = liveBoxCount || shipment.totalBoxes || shipment.innerPackageCount || shipment.totalPackages || 0;
-        const rawUnCandidate = val('box_15_un_number', val('un_number', shipment.unNumber || '')).trim();
-        const rawUnDigits = rawUnCandidate.replace(/\D/g, '');
-        const isBatteryCargo = /batter|acid/i.test(`${shipment.properShippingName || ''} ${shipment.productDescription || ''}`);
-        const unNo = !rawUnCandidate || (rawUnDigits === '2627' && isBatteryCargo) || rawUnDigits === COMPANY_DEFAULTS.unNumber ? COMPANY_DEFAULTS.unNumber : rawUnCandidate;
+        const unNo = sanitizeLegacyUnNumber(
+          val('box_15_un_number', val('un_number', shipment.unNumber || '')),
+          shipment.properShippingName,
+          shipment.productDescription
+        );
         const psn = shipment.properShippingName || COMPANY_DEFAULTS.properShippingName;
         const techName = cleanTechnicalName(shipment.productDescription);
         const imoClass = shipment.imoClass || COMPANY_DEFAULTS.imoClass;

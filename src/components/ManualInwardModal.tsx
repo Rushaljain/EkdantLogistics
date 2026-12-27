@@ -236,10 +236,12 @@ export function ManualInwardModal({
     });
   };
 
-  useEffect(() => {
+  const [prevTabIndex, setPrevTabIndex] = useState(activeTabIndex);
+  if (prevTabIndex !== activeTabIndex) {
+    setPrevTabIndex(activeTabIndex);
     setOpenTruckingRowId(null);
     setSyncPromptRowId(null);
-  }, [activeTabIndex]);
+  }
 
   useEffect(() => {
     if (!openTruckingRowId) return;

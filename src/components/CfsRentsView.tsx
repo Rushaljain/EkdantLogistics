@@ -45,7 +45,7 @@ export function CfsRentsView({
   onSelectMonth,
   onEntriesUpdated
 }: CfsRentsViewProps): React.JSX.Element {
-  const todayStr = useMemo(() => formatToDDMMYYYY(new Date()), []);
+  const [todayStr] = useState(() => formatToDDMMYYYY(new Date()));
   const [groupingMode, setGroupingMode] = useState<CfsRentGroupingMode>('dispatch');
   const [dateErrorMsg, setDateErrorMsg] = useState<string | null>(null);
   const [draftStuffingDates, setDraftStuffingDates] = useState<Record<string, string>>({});

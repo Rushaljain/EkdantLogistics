@@ -231,14 +231,23 @@ export function WorkspacePage({
   // Sprint 6: Invoice Selection Modal, Closed-Loop Dispatch & Download Choice
   const [showInvoiceSelectorModal, setShowInvoiceSelectorModal] = useState(false);
   const [showDownloadChoiceModal, setShowDownloadChoiceModal] = useState(false);
-  const [isWorkspaceSaved, setIsWorkspaceSaved] = useState(false);
+  const [savedSignature, setSavedSignature] = useState<string | null>(null);
   const [docZoom, setDocZoom] = useState<number>(100);
   const [savedPlans, setSavedPlans] = useState<SavedContainerPlan[]>(() => getSavedContainerPlans());
   const [showSavedPlansModal, setShowSavedPlansModal] = useState(false);
 
-  useEffect(() => {
-    setIsWorkspaceSaved(false);
-  }, [shipmentJson, dgCustomOverrides, blCustomOverrides, selectedDgFormatId, selectedBlFormatId]);
+  const currentWorkspaceSignature = useMemo(
+    () =>
+      JSON.stringify({
+        shipmentJson,
+        dgCustomOverrides,
+        blCustomOverrides,
+        selectedDgFormatId,
+        selectedBlFormatId
+      }),
+    [shipmentJson, dgCustomOverrides, blCustomOverrides, selectedDgFormatId, selectedBlFormatId]
+  );
+  const isWorkspaceSaved = savedSignature !== null && savedSignature === currentWorkspaceSignature;
 
   useEffect(() => {
     const refreshPlans = () => setSavedPlans(getSavedContainerPlans());
@@ -257,7 +266,7 @@ export function WorkspacePage({
       selectedBlFormatId: plan.selectedBlFormatId
     });
     setShowSavedPlansModal(false);
-    setIsWorkspaceSaved(true);
+    setSavedSignature(currentWorkspaceSignature);
     showWorkspaceToast(`Loaded "${plan.title}"`, 'success');
   };
   const [showDispatchConfirmModal, setShowDispatchConfirmModal] = useState(false);
@@ -845,7 +854,7 @@ export function WorkspacePage({
                   containerSyncRef.current?.();
                 }
                 onSaveWork();
-                setIsWorkspaceSaved(true);
+                setSavedSignature(currentWorkspaceSignature);
               }}
               data-testid="workspace-save-btn"
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center space-x-1.5 cursor-pointer ${

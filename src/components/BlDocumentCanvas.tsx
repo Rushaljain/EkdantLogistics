@@ -524,9 +524,20 @@ export function BlDocumentCanvas({
                       <input
                         id="stage2-containerNumber"
                         type="text"
-                        value={shipmentJson.containerNumber || ''}
+                        value={shipmentJson.containerNumber || shipmentJson.containers?.[0]?.containerNumber || ''}
                         placeholder="Container No"
-                        onChange={(e) => handleUpdate('container_number', e.target.value, 'containerNumber')}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (shipmentJson.containers && shipmentJson.containers.length === 1) {
+                            onUpdateShipment({
+                              ...shipmentJson,
+                              containerNumber: val,
+                              containers: [{ ...shipmentJson.containers[0], containerNumber: val }]
+                            });
+                          } else {
+                            handleUpdate('container_number', val, 'containerNumber');
+                          }
+                        }}
                         className="w-full bg-transparent font-bold text-slate-900 border-0 p-0 focus:outline-none focus:ring-1 focus:ring-sky-500 rounded font-mono text-[10px]"
                       />
                     </td>
@@ -534,9 +545,20 @@ export function BlDocumentCanvas({
                       <input
                         id="stage2-sealNumber"
                         type="text"
-                        value={shipmentJson.sealNumber || ''}
+                        value={shipmentJson.sealNumber || shipmentJson.containers?.[0]?.sealNumber || ''}
                         placeholder="Seal No"
-                        onChange={(e) => handleUpdate('seal_number', e.target.value, 'sealNumber')}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (shipmentJson.containers && shipmentJson.containers.length === 1) {
+                            onUpdateShipment({
+                              ...shipmentJson,
+                              sealNumber: val,
+                              containers: [{ ...shipmentJson.containers[0], sealNumber: val }]
+                            });
+                          } else {
+                            handleUpdate('seal_number', val, 'sealNumber');
+                          }
+                        }}
                         className="w-full bg-transparent font-semibold text-slate-800 border-0 p-0 focus:outline-none focus:ring-1 focus:ring-sky-500 rounded font-mono text-[10px]"
                       />
                     </td>

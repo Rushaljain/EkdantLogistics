@@ -174,7 +174,13 @@ export function ContainerBayWorkspace({
       }));
     }
     return [];
-  }, [shipmentJson.containers, shipmentJson.bookingNumber]);
+  }, [
+    shipmentJson.containers,
+    shipmentJson.bookingNumber,
+    shipmentJson.shippingBillNumbers,
+    shipmentJson.shippingBillDate,
+    shipmentJson.shippingBillEntries
+  ]);
 
   // Multi-Container State
   const [containers, setContainers] = useState<ContainerItem[]>(() => initialContainers);

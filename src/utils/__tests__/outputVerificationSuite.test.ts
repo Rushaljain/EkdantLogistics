@@ -26,7 +26,8 @@ import { buildDispatchVaultGroups } from '../documentVault.ts';
 import { exportCFSMasterReportXlsx, exportCFSStockReportXlsx, exportCFSMovementLogsXlsx } from '../inventoryExcelExporters.ts';
 import { buildCfsRentReports, exportCfsRentsExcel } from '../cfsRentCalculator.ts';
 import { DISPATCHED_CONTAINERS_KEY, type DispatchedContainerRecord } from '../dispatchedContainersStore.ts';
-import { CFS_LEDGER_STORAGE_KEY } from '../inventoryStore.ts';
+import { CFS_LEDGER_STORAGE_KEY, CFS_MOVEMENT_LOGS_STORAGE_KEY, LEGACY_CFS_MOVEMENT_LOGS_KEY, savePersistedMovementLogs } from '../inventoryStore.ts';
+import { sanitizeLegacyUnNumber } from '../manifestKeywordReference.ts';
 import { COMPANY_DEFAULTS } from '../../config/companyDefaults.ts';
 import type {
   CFSLedgerEntry,
@@ -748,5 +749,35 @@ describe('Output Verification Suite — Excel Exporters (Master Report, Stock, M
     expect(ws.getCell('K4').numFmt).toBe('#,##0.00');
     expect(ws.getCell('I4').border?.top?.style).toBe('thin');
     expect(ws.getCell('I5').value).toEqual({ formula: 'SUM(I4:I4)' });
+  });
+});
+
+describe('Output Verification Suite — Year-1+ Safeguards & DRY Sanitizers', () => {
+  beforeEach(() => {
+    installLocalStorageMock();
+  });
+
+  it('sanitizeLegacyUnNumber normalizes stale 2627 for battery cargo without overriding unrelated non-battery cargo', () => {
+    expect(sanitizeLegacyUnNumber('UN 2627', 'BATTERIES, WET, FILLED WITH ACID', 'LEAD ACID')).toBe('2794');
+    expect(sanitizeLegacyUnNumber('2627', '', '')).toBe('2794');
+    expect(sanitizeLegacyUnNumber('', 'BATTERIES, WET', '')).toBe('2794');
+    expect(sanitizeLegacyUnNumber('UN 3480', 'LITHIUM ION BATTERIES', 'LI-ION')).toBe('3480');
+    expect(sanitizeLegacyUnNumber('2627', 'NITRITES, INORGANIC, N.O.S.', 'CHEMICAL')).toBe('2627');
+  });
+
+  it('savePersistedMovementLogs caps localStorage at 2,000 entries and stops double-writing legacy key', () => {
+    const huge = Array.from({ length: 2250 }, (_, i) => ({
+      id: `m-${i}`,
+      timestamp: '2026-12-27T00:00:00.000Z',
+      action: 'INWARD'
+    })) as unknown as InventoryMovementRecord[];
+
+    savePersistedMovementLogs(huge);
+
+    const primaryRaw = localStorage.getItem(CFS_MOVEMENT_LOGS_STORAGE_KEY);
+    const legacyRaw = localStorage.getItem(LEGACY_CFS_MOVEMENT_LOGS_KEY);
+    expect(primaryRaw).not.toBeNull();
+    expect(JSON.parse(primaryRaw!)).toHaveLength(2000);
+    expect(legacyRaw).toBeNull();
   });
 });

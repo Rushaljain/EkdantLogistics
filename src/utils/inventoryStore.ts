@@ -164,9 +164,7 @@ function markMovementLogCloudSyncedQuietly(logId: string, syncedIso: string): vo
       return { ...l, cloudSyncedAt: syncedIso };
     });
     if (touched) {
-      const json = JSON.stringify(next);
-      window.localStorage.setItem(CFS_MOVEMENT_LOGS_STORAGE_KEY, json);
-      window.localStorage.setItem(LEGACY_CFS_MOVEMENT_LOGS_KEY, json);
+      window.localStorage.setItem(CFS_MOVEMENT_LOGS_STORAGE_KEY, JSON.stringify(next));
     }
   } catch {
     // non-fatal cache stamp
@@ -3283,12 +3281,13 @@ export function getPersistedMovementLogs(): InventoryMovementRecord[] {
 
 export const getCFSMovementLogs = getPersistedMovementLogs;
 
+const MAX_LOCAL_MOVEMENT_LOGS = 2000;
+
 export function savePersistedMovementLogs(records: InventoryMovementRecord[]): void {
   if (typeof window === 'undefined') return;
   try {
-    const json = JSON.stringify(records);
-    localStorage.setItem(CFS_MOVEMENT_LOGS_STORAGE_KEY, json);
-    localStorage.setItem(LEGACY_CFS_MOVEMENT_LOGS_KEY, json);
+    const capped = records.length > MAX_LOCAL_MOVEMENT_LOGS ? records.slice(0, MAX_LOCAL_MOVEMENT_LOGS) : records;
+    localStorage.setItem(CFS_MOVEMENT_LOGS_STORAGE_KEY, JSON.stringify(capped));
   } catch (err) {
     console.error('Failed to save movement logs to localStorage:', err);
   }

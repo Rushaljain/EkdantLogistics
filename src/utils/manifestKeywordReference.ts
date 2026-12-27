@@ -504,11 +504,25 @@ export function sanitizeLegacyEmergencyPhone(rawVal?: string): string {
   return val;
 }
 
+/**
+ * Normalizes legacy/stale UN numbers (e.g. 2627) to UN 2794 for wet lead-acid battery cargo.
+ */
+export function sanitizeLegacyUnNumber(
+  rawVal?: string,
+  properShippingName?: string,
+  productDescription?: string
+): string {
+  const cleaned = (rawVal || '').replace(/^(?:UN\s*(?:NO\.?)?\s*[:.-]?\s*)+/i, '').trim();
+  const digits = cleaned.replace(/\D/g, '');
+  const isBatteryCargo = /batter|acid/i.test(`${properShippingName || ''} ${productDescription || ''}`);
+  if (!cleaned || (digits === '2627' && (isBatteryCargo || !properShippingName)) || digits === COMPANY_DEFAULTS.unNumber) {
+    return COMPANY_DEFAULTS.unNumber;
+  }
+  return cleaned;
+}
+
 export function buildStandardDgCargoDescription(shipment: ExtractedShipmentJSON): string {
-  const rawUn = (shipment.unNumber && shipment.unNumber.trim()) ? shipment.unNumber.trim() : COMPANY_DEFAULTS.unNumber;
-  const rawDigits = rawUn.replace(/\D/g, '');
-  const isBatteryCargo = /batter|acid/i.test(`${shipment.properShippingName || ''} ${shipment.productDescription || ''}`);
-  const unNo = (rawDigits === '2627' && isBatteryCargo) || rawDigits === COMPANY_DEFAULTS.unNumber ? COMPANY_DEFAULTS.unNumber : rawUn;
+  const unNo = sanitizeLegacyUnNumber(shipment.unNumber, shipment.properShippingName, shipment.productDescription);
   const unDigits = unNo.replace(/\D/g, '');
   const imdg = IMDG_UN_LOOKUP[unDigits] || IMDG_UN_LOOKUP[COMPANY_DEFAULTS.unNumber];
   const psn = (shipment.properShippingName || imdg?.properShippingName || COMPANY_DEFAULTS.properShippingName).trim();
@@ -817,15 +831,9 @@ export function normalizeShipmentState(raw: ExtractedShipmentJSON): ExtractedShi
 
   // 2. Standard IMDG Code UN-Number Regulatory Enrichment & Prefix Sanitization
   if (clean.unNumber && clean.unNumber.trim()) {
-    // Strip redundant leading "UN" or "UN NO" prefix so raw code is clean
-    clean.unNumber = clean.unNumber.replace(/^(?:UN\s*(?:NO\.?)?\s*[:.-]?\s*)+/i, '').trim();
-    const unDigits = clean.unNumber.replace(/\D/g, '');
-    const isBatteryCargo = /batter|acid/i.test(`${clean.properShippingName || ''} ${clean.productDescription || ''}`);
-    if (unDigits === '2794' || (unDigits === '2627' && (isBatteryCargo || !clean.properShippingName))) {
-      clean.unNumber = '2794';
-    } else if (unDigits.length === 4) {
-      clean.unNumber = unDigits;
-    }
+    const sanitized = sanitizeLegacyUnNumber(clean.unNumber, clean.properShippingName, clean.productDescription);
+    const unDigits = sanitized.replace(/\D/g, '');
+    clean.unNumber = unDigits.length === 4 ? unDigits : sanitized;
     if (clean.dgDeclarantName && /sujoy/i.test(clean.dgDeclarantName)) {
       clean.dgDeclarantName = sanitizeLegacyDeclarant(clean.dgDeclarantName);
     }

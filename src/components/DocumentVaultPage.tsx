@@ -888,11 +888,10 @@ export function DocumentVaultPage({
   };
 
   const renderInvoiceCard = (item: (typeof invoiceRows)[number]) => {
-    const { entry, resolvedSlots, presentCount, totalSlots, containers, cartingStatus } = item;
+    const { entry, resolvedSlots, presentCount, containers, cartingStatus } = item;
     const isExpanded = searchQuery.trim()
       ? !searchCollapsedIds.has(entry.id)
       : expandedInvoiceIds.has(entry.id);
-    const completeRatio = Math.round((presentCount / totalSlots) * 100);
 
     return (
       <div
@@ -948,34 +947,16 @@ export function DocumentVaultPage({
             </div>
           </div>
 
-          {/* 8-Slot Checklist Progress Pill */}
-          <div className="flex items-center space-x-3 shrink-0">
-            <div className="hidden md:flex items-center gap-1">
-              {resolvedSlots.map((slot) => (
-                <span
-                  key={slot.definition.slot}
-                  title={`${slot.definition.label}: ${slot.document ? slot.document.fileName : 'Missing'}`}
-                  className={`w-2.5 h-2.5 rounded-full border ${
-                    slot.document
-                      ? slot.sharedViaContainer
-                        ? 'bg-indigo-500 border-indigo-600'
-                        : 'bg-emerald-500 border-emerald-600'
-                      : 'bg-slate-100 border-slate-300'
-                  }`}
-                />
-              ))}
-            </div>
-
+          {/* Clean Document Count Badge (Matches Dispatches View) */}
+          <div className="flex items-center shrink-0">
             <span
               className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold border ${
-                presentCount === totalSlots
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                  : presentCount > 0
-                  ? 'bg-amber-50 text-amber-800 border-amber-300'
+                presentCount > 0
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                   : 'bg-slate-100 text-slate-600 border-slate-200'
               }`}
             >
-              {presentCount} / {totalSlots} Docs ({completeRatio}%)
+              {presentCount} {presentCount === 1 ? 'Doc' : 'Docs'}
             </span>
           </div>
         </div>
