@@ -518,7 +518,7 @@ export function DispatchedContainersView({
       className="grid grid-cols-1 lg:grid-cols-12 gap-5 pb-20 font-sans"
     >
       {/* LEFT COLUMN: Dispatches List with Expandable Container Dropdowns (5 Cols) */}
-      <div className="lg:col-span-5 bg-surface border border-divider rounded-2xl p-4 space-y-3 shadow-xs flex flex-col">
+      <div className="lg:col-span-5 bg-surface border border-divider rounded-2xl p-4 space-y-3 shadow-xs flex flex-col self-start">
         <div className="flex items-center justify-between pb-3 border-b border-divider">
           <div>
             <h3 className="text-xs font-bold text-content-primary uppercase tracking-wider">
@@ -530,7 +530,7 @@ export function DispatchedContainersView({
           </div>
         </div>
 
-        <div className="space-y-2.5 max-h-[680px] overflow-y-auto pr-1">
+        <div className="space-y-2.5">
           {dispatchGroups.map((group) => {
             const isGroupSelected = selectedGroup?.dispatchKey === group.dispatchKey;
             const isExpanded = searchQuery.trim().length > 0 || expandedKeys.has(group.dispatchKey);
@@ -538,7 +538,7 @@ export function DispatchedContainersView({
             return (
               <div
                 key={group.dispatchKey}
-                className={`rounded-xl border transition-all overflow-hidden ${
+                className={`rounded-xl border transition-all shrink-0 overflow-hidden ${
                   isGroupSelected
                     ? 'border-brand-primary ring-1 ring-brand-primary/25 bg-surface shadow-xs'
                     : 'border-divider bg-surface-secondary/25 hover:border-brand-primary/40'
