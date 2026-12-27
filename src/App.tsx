@@ -235,15 +235,16 @@ export function App(): React.JSX.Element {
     const stopSavedPlansRealtime = subscribeSavedContainerPlansRealtime();
     const stopDispatchedRealtime = subscribeDispatchedContainersRealtime();
 
-    // Lightweight 60s background catch-up while tab is visible & online so PCs stay live
-    // even if a corporate firewall or sleep/wake silently drops a WebSocket connection.
+    // Seamless silent background catch-up while tab is visible & online:
+    // Each call probes a ~100-byte cloud signature first and skips downloads, spinners,
+    // and UI re-renders unless another PC actually added, edited, or deleted a record.
     const heartbeatId = window.setInterval(() => {
       if (document.visibilityState !== 'visible' || !navigator.onLine) return;
-      void hydrateInventoryFromSupabase();
-      void hydrateVaultFromSupabase();
-      void hydrateActivityLogsFromSupabase();
-      void hydrateSavedContainerPlansFromCloud();
-      void hydrateDispatchedContainersFromCloud();
+      void hydrateInventoryFromSupabase({ silent: true });
+      void hydrateVaultFromSupabase({ silent: true });
+      void hydrateActivityLogsFromSupabase({ silent: true });
+      void hydrateSavedContainerPlansFromCloud({ silent: true });
+      void hydrateDispatchedContainersFromCloud({ silent: true });
     }, 60000);
 
     return () => {

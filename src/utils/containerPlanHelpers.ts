@@ -299,8 +299,10 @@ export function deleteSavedContainerPlan(planId: string): SavedContainerPlan[] {
 /**
  * Pulls and merges Saved Container Plans from Supabase Postgres (or legacy Storage fallback).
  */
-export async function hydrateSavedContainerPlansFromCloud(): Promise<SavedContainerPlan[]> {
-  return hydrateItemsFromPostgresOrFallback(SAVED_PLANS_SYNC_CONFIG);
+export async function hydrateSavedContainerPlansFromCloud(
+  options: { silent?: boolean } = {}
+): Promise<SavedContainerPlan[]> {
+  return hydrateItemsFromPostgresOrFallback(SAVED_PLANS_SYNC_CONFIG, options);
 }
 
 /**

@@ -110,6 +110,7 @@ export function subscribeToSyncStatus(listener: (status: CloudSyncStatus) => voi
 }
 
 function updateSyncStatus(status: CloudSyncStatus): void {
+  if (status === currentCloudSyncStatus) return;
   currentCloudSyncStatus = status;
   syncListeners.forEach((l) => {
     try {
@@ -3556,11 +3557,16 @@ function dispatchLedgerSyncEvents(): void {
   window.dispatchEvent(new CustomEvent('ekdant-ledger-updated'));
 }
 
-export async function hydrateInventoryFromSupabase(): Promise<{
+let lastInventoryCloudSignature = '';
+
+export async function hydrateInventoryFromSupabase(
+  options: { silent?: boolean } = {}
+): Promise<{
   entries: CFSLedgerEntry[];
   logs: InventoryMovementRecord[];
   error?: string;
 }> {
+  const silent = Boolean(options.silent);
   if (!supabase || !isSupabaseConfigured()) {
     updateSyncStatus('local');
     return {
@@ -3575,7 +3581,35 @@ export async function hydrateInventoryFromSupabase(): Promise<{
 
   activeInventoryHydrationPromise = (async () => {
     try {
-      updateSyncStatus('syncing');
+      // Lightweight ~150-byte signature probe on silent background checks so idle PCs
+      // skip full downloads, skip status spinner flashes, and trigger zero UI re-renders.
+      if (silent && lastInventoryCloudSignature) {
+        const [ledgerProbe, logsProbe] = await Promise.all([
+          supabase
+            .from('cfs_inventory_ledger')
+            .select('updated_at', { count: 'exact' })
+            .order('updated_at', { ascending: false })
+            .limit(1),
+          supabase
+            .from('cfs_movement_logs')
+            .select('created_at', { count: 'exact' })
+            .order('created_at', { ascending: false })
+            .limit(1)
+        ]);
+        if (!ledgerProbe.error && !logsProbe.error) {
+          const probeSig = `${ledgerProbe.count ?? 0}|${ledgerProbe.data?.[0]?.updated_at || ''}|${logsProbe.count ?? 0}|${logsProbe.data?.[0]?.created_at || ''}`;
+          if (probeSig === lastInventoryCloudSignature) {
+            return {
+              entries: getCFSLedgerEntries(),
+              logs: getPersistedMovementLogs()
+            };
+          }
+        }
+      }
+
+      if (!silent) {
+        updateSyncStatus('syncing');
+      }
 
       // 1. Fetch cloud ledger entries & movement logs concurrently
       const [ledgerRes, logsRes] = await Promise.all([
@@ -3586,12 +3620,26 @@ export async function hydrateInventoryFromSupabase(): Promise<{
       if (ledgerRes.error || logsRes.error) {
         const errMsg = (ledgerRes.error || logsRes.error)?.message || 'Cloud hydration failed';
         console.warn('[Supabase] Hydration fetch error:', errMsg);
-        updateSyncStatus('error');
+        if (!silent) {
+          updateSyncStatus('error');
+        }
         return {
           entries: getCFSLedgerEntries(),
           logs: getPersistedMovementLogs(),
           error: errMsg
         };
+      }
+
+      if (Array.isArray(ledgerRes.data) && Array.isArray(logsRes.data)) {
+        const maxLedgerTs = ledgerRes.data.reduce(
+          (max, r: any) => ((r?.updated_at || '') > max ? String(r.updated_at) : max),
+          ''
+        );
+        const maxLogTs = logsRes.data.reduce(
+          (max, r: any) => ((r?.created_at || '') > max ? String(r.created_at) : max),
+          ''
+        );
+        lastInventoryCloudSignature = `${ledgerRes.data.length}|${maxLedgerTs}|${logsRes.data.length}|${maxLogTs}`;
       }
 
       const cloudNowIso = new Date().toISOString();
@@ -3925,7 +3973,7 @@ export function subscribeInventoryRealtime(): () => void {
       const now = Date.now();
       if (now - lastInventoryCatchUpAtMs < 3000) return;
       lastInventoryCatchUpAtMs = now;
-      void hydrateInventoryFromSupabase();
+      void hydrateInventoryFromSupabase({ silent: true });
     };
 
     const handleVisibility = () => {

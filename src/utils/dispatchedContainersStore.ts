@@ -134,8 +134,10 @@ function saveStoredRecords(
 /**
  * Pulls and merges Dispatched Container records from Supabase Postgres (or legacy Storage fallback).
  */
-export async function hydrateDispatchedContainersFromCloud(): Promise<DispatchedContainerRecord[]> {
-  return hydrateItemsFromPostgresOrFallback(DISPATCHED_CONTAINERS_SYNC_CONFIG);
+export async function hydrateDispatchedContainersFromCloud(
+  options: { silent?: boolean } = {}
+): Promise<DispatchedContainerRecord[]> {
+  return hydrateItemsFromPostgresOrFallback(DISPATCHED_CONTAINERS_SYNC_CONFIG, options);
 }
 
 /**

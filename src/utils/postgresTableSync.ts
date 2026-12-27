@@ -25,6 +25,7 @@ export interface PostgresTableSyncConfig<T extends { id: string }> {
 }
 
 const missingTablesCache = new Set<string>();
+const lastTableSignatures = new Map<string, string>();
 
 function isMissingTableError(err: any): boolean {
   const msg = String(err?.message || err || '').toLowerCase();
@@ -147,8 +148,10 @@ export async function deleteItemFromPostgresOrFallback<T extends { id: string }>
  * a safe one-time auto-migration of any existing local/Storage records into Postgres.
  */
 export async function hydrateItemsFromPostgresOrFallback<T extends { id: string }>(
-  config: PostgresTableSyncConfig<T>
+  config: PostgresTableSyncConfig<T>,
+  options: { silent?: boolean } = {}
 ): Promise<T[]> {
+  const silent = Boolean(options.silent);
   const localItems = readLocalList<T>(config.itemsStorageKey);
   if (!isSupabaseConfigured() || !supabase || typeof window === 'undefined') {
     return localItems;
@@ -156,6 +159,23 @@ export async function hydrateItemsFromPostgresOrFallback<T extends { id: string 
 
   if (!missingTablesCache.has(config.table)) {
     try {
+      // Lightweight ~100-byte signature probe on silent checks so unchanged tables
+      // skip downloading full JSON payloads (including shipmentSnapshot) entirely.
+      const prevSig = lastTableSignatures.get(config.table);
+      if (silent && prevSig) {
+        const probe = await supabase
+          .from(config.table)
+          .select('updated_at', { count: 'exact' })
+          .order('updated_at', { ascending: false })
+          .limit(1);
+        if (!probe.error) {
+          const probeSig = `${probe.count ?? 0}|${probe.data?.[0]?.updated_at || ''}`;
+          if (probeSig === prevSig) {
+            return localItems;
+          }
+        }
+      }
+
       const { data, error } = await supabase
         .from(config.table)
         .select('id, updated_at, payload')
@@ -163,6 +183,7 @@ export async function hydrateItemsFromPostgresOrFallback<T extends { id: string 
         .limit(Math.max(config.maxLocalItems, 250));
 
       if (!error && Array.isArray(data)) {
+        lastTableSignatures.set(config.table, `${data.length}|${data[0]?.updated_at || ''}`);
         const deletedMap = readDeletedTombstones(config.deletedStorageKey);
         const byId = new Map<string, T>();
         const remoteIds = new Set<string>();
@@ -270,7 +291,7 @@ export function createPostgresRealtimeSubscriber<T extends { id: string }>(
         const now = Date.now();
         if (now - lastCatchUpMs < 3000) return;
         lastCatchUpMs = now;
-        void hydrateItemsFromPostgresOrFallback(config);
+        void hydrateItemsFromPostgresOrFallback(config, { silent: true });
       };
 
       const handleVisibility = () => {

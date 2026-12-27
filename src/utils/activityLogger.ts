@@ -189,7 +189,12 @@ export function logAppActivity(input: LogAppActivityInput): AppActivityLogRecord
 
 let activeActivityHydrationPromise: Promise<AppActivityLogRecord[]> | null = null;
 
-export async function hydrateActivityLogsFromSupabase(): Promise<AppActivityLogRecord[]> {
+let lastActivityCloudSignature = '';
+
+export async function hydrateActivityLogsFromSupabase(
+  options: { silent?: boolean } = {}
+): Promise<AppActivityLogRecord[]> {
+  const silent = Boolean(options.silent);
   const localLogs = getAppActivityLogs();
   if (!supabase || !isSupabaseConfigured()) return localLogs;
 
@@ -197,6 +202,20 @@ export async function hydrateActivityLogsFromSupabase(): Promise<AppActivityLogR
 
   activeActivityHydrationPromise = (async () => {
     try {
+      if (silent && lastActivityCloudSignature) {
+        const probe = await supabase
+          .from(ACTIVITY_TABLE)
+          .select('created_at', { count: 'exact' })
+          .order('created_at', { ascending: false })
+          .limit(1);
+        if (!probe.error) {
+          const probeSig = `${probe.count ?? 0}|${probe.data?.[0]?.created_at || ''}`;
+          if (probeSig === lastActivityCloudSignature) {
+            return getAppActivityLogs();
+          }
+        }
+      }
+
       const { data, error } = await supabase
         .from(ACTIVITY_TABLE)
         .select('*')
@@ -208,6 +227,10 @@ export async function hydrateActivityLogsFromSupabase(): Promise<AppActivityLogR
           console.warn('[ActivityLogger] Cloud fetch error:', error.message);
         }
         return getAppActivityLogs();
+      }
+
+      if (Array.isArray(data)) {
+        lastActivityCloudSignature = `${data.length}|${data[0]?.created_at || ''}`;
       }
 
       const byId = new Map<string, AppActivityLogRecord>();
@@ -273,7 +296,7 @@ export function subscribeActivityLogsRealtime(): () => void {
       const now = Date.now();
       if (now - lastActivityCatchUpAtMs < 3000) return;
       lastActivityCatchUpAtMs = now;
-      void hydrateActivityLogsFromSupabase();
+      void hydrateActivityLogsFromSupabase({ silent: true });
     };
 
     window.addEventListener('focus', triggerCatchUp);

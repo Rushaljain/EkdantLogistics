@@ -33,6 +33,7 @@ export function getVaultCloudStatus(): { status: VaultCloudStatus; message: stri
 }
 
 function setVaultCloudStatus(status: VaultCloudStatus, message = ''): void {
+  if (status === currentVaultCloudStatus && message === currentVaultCloudMessage) return;
   currentVaultCloudStatus = status;
   currentVaultCloudMessage = message;
   if (typeof window !== 'undefined') {
@@ -656,7 +657,12 @@ async function deleteVaultRecordFromCloud(
   }
 }
 
-export async function hydrateVaultFromSupabase(): Promise<VaultDocumentRecord[]> {
+let lastVaultCloudSignature = '';
+
+export async function hydrateVaultFromSupabase(
+  options: { silent?: boolean } = {}
+): Promise<VaultDocumentRecord[]> {
+  const silent = Boolean(options.silent);
   if (!supabase || !isSupabaseConfigured()) {
     setVaultCloudStatus('local');
     return getVaultIndex();
@@ -668,7 +674,24 @@ export async function hydrateVaultFromSupabase(): Promise<VaultDocumentRecord[]>
 
   activeVaultHydrationPromise = (async () => {
     try {
-      setVaultCloudStatus('syncing');
+      // Lightweight signature probe on silent checks so unchanged Vault skips download & UI flicker
+      if (silent && lastVaultCloudSignature) {
+        const probe = await supabase
+          .from(VAULT_TABLE)
+          .select('updated_at', { count: 'exact' })
+          .order('updated_at', { ascending: false })
+          .limit(1);
+        if (!probe.error) {
+          const probeSig = `${probe.count ?? 0}|${probe.data?.[0]?.updated_at || ''}`;
+          if (probeSig === lastVaultCloudSignature) {
+            return getVaultIndex();
+          }
+        }
+      }
+
+      if (!silent) {
+        setVaultCloudStatus('syncing');
+      }
       const { data, error } = await supabase
         .from(VAULT_TABLE)
         .select('*')
@@ -679,8 +702,14 @@ export async function hydrateVaultFromSupabase(): Promise<VaultDocumentRecord[]>
           setVaultCloudStatus('setup_needed', 'Run supabase/migrations/002_document_vault.sql for multi-PC sync');
           return getVaultIndex();
         }
-        setVaultCloudStatus('error', error.message);
+        if (!silent) {
+          setVaultCloudStatus('error', error.message);
+        }
         return getVaultIndex();
+      }
+
+      if (Array.isArray(data)) {
+        lastVaultCloudSignature = `${data.length}|${data[0]?.updated_at || ''}`;
       }
 
       const { merged, prunedRecords } = await enqueueVaultMutation(async () => {
@@ -885,7 +914,7 @@ export function subscribeVaultRealtime(): () => void {
       const now = Date.now();
       if (now - lastVaultCatchUpAtMs < 3000) return;
       lastVaultCatchUpAtMs = now;
-      void hydrateVaultFromSupabase();
+      void hydrateVaultFromSupabase({ silent: true });
     };
 
     const handleVisibility = () => {
