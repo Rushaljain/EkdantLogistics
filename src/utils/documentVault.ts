@@ -14,6 +14,7 @@ import { getCurrentOperatorName, recordUserActivity } from './authStore.ts';
 import { logAppActivity } from './activityLogger.ts';
 import { getDispatchedContainers } from './dispatchedContainersStore.ts';
 import { parseShippingBillPairs } from './containerPlanHelpers.ts';
+import { safeWriteLocalStorageWithRetention } from './retentionPolicy.ts';
 
 export const VAULT_INDEX_STORAGE_KEY = 'ekdant_document_vault_index_v1';
 const VAULT_DB_NAME = 'ekdant_document_vault_db_v1';
@@ -174,7 +175,10 @@ export function getVaultIndex(): VaultDocumentRecord[] {
 function saveVaultIndex(records: VaultDocumentRecord[]): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(VAULT_INDEX_STORAGE_KEY, JSON.stringify(records));
+    safeWriteLocalStorageWithRetention(VAULT_INDEX_STORAGE_KEY, records, {
+      isActive: () => false,
+      getDate: (r) => r.updatedAt || r.createdAt
+    });
     window.dispatchEvent(new CustomEvent('ekdant-vault-updated'));
   } catch (err) {
     console.error('[DocumentVault] Failed to save index:', err);

@@ -55,20 +55,30 @@ const WarehouseInventoryHub = React.lazy(() => import('./components/WarehouseInv
 const DocumentVaultPage = React.lazy(() => import('./components/DocumentVaultPage.tsx').then((m) => ({ default: m.DocumentVaultPage })));
 const ActivityLogsPage = React.lazy(() => import('./components/ActivityLogsPage.tsx').then((m) => ({ default: m.ActivityLogsPage })));
 import {
+  hydrateInventoryFromSupabase,
   syncStage2FieldsToLedger,
   subscribeInventoryRealtime
 } from './utils/inventoryStore.ts';
 import {
+  hydrateVaultFromSupabase,
   subscribeVaultRealtime
 } from './utils/documentVault.ts';
-import { logAppActivity, subscribeActivityLogsRealtime } from './utils/activityLogger.ts';
+import {
+  hydrateActivityLogsFromSupabase,
+  logAppActivity,
+  subscribeActivityLogsRealtime
+} from './utils/activityLogger.ts';
 import {
   hydrateSavedContainerPlansFromCloud,
   getSavedContainerPlans,
+  subscribeSavedContainerPlansRealtime,
   upsertSavedContainerPlan,
   type SavedContainerPlan
 } from './utils/containerPlanHelpers.ts';
-import { hydrateDispatchedContainersFromCloud } from './utils/dispatchedContainersStore.ts';
+import {
+  hydrateDispatchedContainersFromCloud,
+  subscribeDispatchedContainersRealtime
+} from './utils/dispatchedContainersStore.ts';
 import { sanitizeGeminiKey } from './utils/documentParser.ts';
 import {
   getActiveAuthSession,
@@ -216,26 +226,33 @@ export function App(): React.JSX.Element {
     };
   }, []);
 
-  // Gate Warehouse Inventory, Document Vault & Activity Logs cloud sync behind an authenticated session
+  // Gate all real-time multi-PC auto-sync subscriptions behind an authenticated session
   useEffect(() => {
     if (!authSession?.userId) return;
     const stopInventoryRealtime = subscribeInventoryRealtime();
     const stopVaultRealtime = subscribeVaultRealtime();
     const stopActivityRealtime = subscribeActivityLogsRealtime();
+    const stopSavedPlansRealtime = subscribeSavedContainerPlansRealtime();
+    const stopDispatchedRealtime = subscribeDispatchedContainersRealtime();
 
-    const syncSavedCollections = () => {
+    // Lightweight 60s background catch-up while tab is visible & online so PCs stay live
+    // even if a corporate firewall or sleep/wake silently drops a WebSocket connection.
+    const heartbeatId = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      void hydrateInventoryFromSupabase();
+      void hydrateVaultFromSupabase();
+      void hydrateActivityLogsFromSupabase();
       void hydrateSavedContainerPlansFromCloud();
       void hydrateDispatchedContainersFromCloud();
-    };
-    syncSavedCollections();
-    const handleFocusSync = () => syncSavedCollections();
-    window.addEventListener('focus', handleFocusSync);
+    }, 60000);
 
     return () => {
-      window.removeEventListener('focus', handleFocusSync);
+      window.clearInterval(heartbeatId);
       stopInventoryRealtime();
       stopVaultRealtime();
       stopActivityRealtime();
+      stopSavedPlansRealtime();
+      stopDispatchedRealtime();
     };
   }, [authSession?.userId]);
 

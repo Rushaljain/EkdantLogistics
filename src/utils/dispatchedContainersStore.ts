@@ -32,7 +32,13 @@ import {
   type ShippingBillPair
 } from './containerPlanHelpers.ts';
 import { logAppActivity } from './activityLogger.ts';
-import { hydrateCollectionFromCloud, pushCollectionToCloud } from './cloudJsonSync.ts';
+import {
+  createPostgresRealtimeSubscriber,
+  hydrateItemsFromPostgresOrFallback,
+  upsertItemToPostgresOrFallback,
+  type PostgresTableSyncConfig
+} from './postgresTableSync.ts';
+import { safeWriteLocalStorageWithRetention } from './retentionPolicy.ts';
 
 export const DISPATCHED_CONTAINERS_KEY = 'ekdant_dispatched_containers_v1';
 const DISPATCHED_CONTAINERS_DELETED_KEY = 'ekdant_dispatched_containers_deleted_v1';
@@ -80,37 +86,56 @@ function loadStoredRecords(): DispatchedContainerRecord[] {
   }
 }
 
-function saveStoredRecords(records: DispatchedContainerRecord[]): void {
+const DISPATCHED_CONTAINERS_SYNC_CONFIG: PostgresTableSyncConfig<DispatchedContainerRecord> = {
+  table: 'cfs_dispatched_containers',
+  channelName: 'ekdant-dispatched-containers-live-sync',
+  itemsStorageKey: DISPATCHED_CONTAINERS_KEY,
+  deletedStorageKey: DISPATCHED_CONTAINERS_DELETED_KEY,
+  legacyRemotePath: DISPATCHED_CONTAINERS_CLOUD_PATH,
+  eventName: 'ekdant-dispatched-containers-updated',
+  maxLocalItems: 150,
+  getTimestamp: (r) => r.updatedAt || r.dispatchedAt || '',
+  isActiveForRetention: () => false,
+  buildRowColumns: (r) => ({
+    container_number: r.containerNumber || '',
+    consignee_name: r.consigneeName || '',
+    stuffing_date: r.stuffingDate || ''
+  })
+};
+
+/**
+ * Subscribes to live Supabase Realtime updates for Dispatched Containers across PCs.
+ */
+export const subscribeDispatchedContainersRealtime = createPostgresRealtimeSubscriber(
+  DISPATCHED_CONTAINERS_SYNC_CONFIG
+);
+
+function saveStoredRecords(
+  records: DispatchedContainerRecord[],
+  changedRecords?: DispatchedContainerRecord[]
+): void {
   if (typeof window === 'undefined') return;
   const trimmed = records.slice(0, 150);
   try {
-    window.localStorage.setItem(DISPATCHED_CONTAINERS_KEY, JSON.stringify(trimmed));
+    safeWriteLocalStorageWithRetention(DISPATCHED_CONTAINERS_KEY, trimmed, {
+      isActive: () => false,
+      getDate: (r) => r.stuffingDate || r.updatedAt || r.dispatchedAt
+    });
     window.dispatchEvent(new Event('ekdant-dispatched-containers-updated'));
   } catch (err) {
     console.warn('[dispatchedContainersStore] Failed saving records:', err);
   }
-  void pushCollectionToCloud({
-    remotePath: DISPATCHED_CONTAINERS_CLOUD_PATH,
-    localItems: trimmed,
-    deletedStorageKey: DISPATCHED_CONTAINERS_DELETED_KEY,
-    maxItems: 150,
-    getTimestamp: (r) => r.updatedAt || r.dispatchedAt || ''
+  const toPush = changedRecords && changedRecords.length > 0 ? changedRecords : trimmed.slice(0, 5);
+  toPush.forEach((rec) => {
+    void upsertItemToPostgresOrFallback(DISPATCHED_CONTAINERS_SYNC_CONFIG, rec, trimmed);
   });
 }
 
 /**
- * Pulls and merges Dispatched Container records from Supabase cloud storage across all PCs.
+ * Pulls and merges Dispatched Container records from Supabase Postgres (or legacy Storage fallback).
  */
 export async function hydrateDispatchedContainersFromCloud(): Promise<DispatchedContainerRecord[]> {
-  const merged = await hydrateCollectionFromCloud<DispatchedContainerRecord>({
-    remotePath: DISPATCHED_CONTAINERS_CLOUD_PATH,
-    itemsStorageKey: DISPATCHED_CONTAINERS_KEY,
-    deletedStorageKey: DISPATCHED_CONTAINERS_DELETED_KEY,
-    eventName: 'ekdant-dispatched-containers-updated',
-    maxItems: 150,
-    getTimestamp: (r) => r.updatedAt || r.dispatchedAt || ''
-  });
-  return merged || loadStoredRecords();
+  return hydrateItemsFromPostgresOrFallback(DISPATCHED_CONTAINERS_SYNC_CONFIG);
 }
 
 /**
@@ -155,6 +180,7 @@ export function saveDispatchedContainersFromShipment(
     if (k) nextByCont.set(k, rec);
   });
 
+  const changedRecords: DispatchedContainerRecord[] = [];
   containers.forEach((cont, cIdx) => {
     const contNo = (cont.containerNumber || dispatchedShipment.containerNumber || `CONTAINER-${cIdx + 1}`).trim().toUpperCase();
     const scoped = containers.length > 1
@@ -198,12 +224,13 @@ export function saveDispatchedContainersFromShipment(
     };
 
     nextByCont.set(contNo, record);
+    changedRecords.push(record);
   });
 
   const merged = Array.from(nextByCont.values()).sort((a, b) =>
     (b.updatedAt || b.dispatchedAt || '').localeCompare(a.updatedAt || a.dispatchedAt || '')
   );
-  saveStoredRecords(merged);
+  saveStoredRecords(merged, changedRecords);
   return merged;
 }
 
@@ -537,7 +564,7 @@ export function regenerateDispatchedContainerDocuments(
   const nextStored = allStored.some((r) => normalizeContKey(r.containerNumber) === contKey)
     ? allStored.map((r) => (normalizeContKey(r.containerNumber) === contKey ? updatedRecord : r))
     : [updatedRecord, ...allStored];
-  saveStoredRecords(nextStored);
+  saveStoredRecords(nextStored, [updatedRecord]);
 
   logAppActivity({
     category: 'DISPATCH',

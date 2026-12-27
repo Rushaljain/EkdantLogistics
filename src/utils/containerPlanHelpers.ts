@@ -23,16 +23,44 @@ import {
 } from './manifestKeywordReference.ts';
 import { cleanTechnicalName } from './dgTemplates.ts';
 import {
-  hydrateCollectionFromCloud,
-  pushCollectionToCloud,
   readDeletedTombstones,
   writeDeletedTombstones
 } from './cloudJsonSync.ts';
+import {
+  createPostgresRealtimeSubscriber,
+  deleteItemFromPostgresOrFallback,
+  hydrateItemsFromPostgresOrFallback,
+  upsertItemToPostgresOrFallback,
+  type PostgresTableSyncConfig
+} from './postgresTableSync.ts';
 
 export const SAVED_CONTAINER_PLANS_KEY = 'ekdant_saved_container_plans_v1';
 const SAVED_CONTAINER_PLANS_DELETED_KEY = 'ekdant_saved_container_plans_deleted_v1';
 const SAVED_CONTAINER_PLANS_CLOUD_PATH = '__sync__/saved_container_plans_v1.json';
 export const SAVED_PLANS_UPDATED_EVENT = 'ekdant-saved-plans-updated';
+
+const SAVED_PLANS_SYNC_CONFIG: PostgresTableSyncConfig<SavedContainerPlan> = {
+  table: 'cfs_saved_container_plans',
+  channelName: 'ekdant-saved-plans-live-sync',
+  itemsStorageKey: SAVED_CONTAINER_PLANS_KEY,
+  deletedStorageKey: SAVED_CONTAINER_PLANS_DELETED_KEY,
+  legacyRemotePath: SAVED_CONTAINER_PLANS_CLOUD_PATH,
+  eventName: SAVED_PLANS_UPDATED_EVENT,
+  maxLocalItems: 30,
+  getTimestamp: (p) => p.updatedAt || '',
+  isActiveForRetention: () => true,
+  buildRowColumns: (p) => ({
+    title: p.title || '',
+    customer: p.customer || ''
+  })
+};
+
+/**
+ * Subscribes to live Supabase Realtime updates for Saved Container Plans across PCs.
+ */
+export const subscribeSavedContainerPlansRealtime = createPostgresRealtimeSubscriber(
+  SAVED_PLANS_SYNC_CONFIG
+);
 
 export interface SavedContainerPlan {
   id: string;
@@ -244,13 +272,7 @@ export function upsertSavedContainerPlan(plan: SavedContainerPlan): SavedContain
   } catch (err) {
     console.warn('[containerPlanHelpers] Failed saving container plan:', err);
   }
-  void pushCollectionToCloud({
-    remotePath: SAVED_CONTAINER_PLANS_CLOUD_PATH,
-    localItems: next,
-    deletedStorageKey: SAVED_CONTAINER_PLANS_DELETED_KEY,
-    maxItems: 30,
-    getTimestamp: (p) => p.updatedAt || ''
-  });
+  void upsertItemToPostgresOrFallback(SAVED_PLANS_SYNC_CONFIG, plan, next);
   return next;
 }
 
@@ -270,29 +292,15 @@ export function deleteSavedContainerPlan(planId: string): SavedContainerPlan[] {
   } catch (err) {
     console.warn('[containerPlanHelpers] Failed deleting saved container plan:', err);
   }
-  void pushCollectionToCloud({
-    remotePath: SAVED_CONTAINER_PLANS_CLOUD_PATH,
-    localItems: next,
-    deletedStorageKey: SAVED_CONTAINER_PLANS_DELETED_KEY,
-    maxItems: 30,
-    getTimestamp: (p) => p.updatedAt || ''
-  });
+  void deleteItemFromPostgresOrFallback(SAVED_PLANS_SYNC_CONFIG, planId, next);
   return next;
 }
 
 /**
- * Pulls and merges Saved Container Plans from Supabase cloud storage across all PCs.
+ * Pulls and merges Saved Container Plans from Supabase Postgres (or legacy Storage fallback).
  */
 export async function hydrateSavedContainerPlansFromCloud(): Promise<SavedContainerPlan[]> {
-  const merged = await hydrateCollectionFromCloud<SavedContainerPlan>({
-    remotePath: SAVED_CONTAINER_PLANS_CLOUD_PATH,
-    itemsStorageKey: SAVED_CONTAINER_PLANS_KEY,
-    deletedStorageKey: SAVED_CONTAINER_PLANS_DELETED_KEY,
-    eventName: SAVED_PLANS_UPDATED_EVENT,
-    maxItems: 30,
-    getTimestamp: (p) => p.updatedAt || ''
-  });
-  return merged || getSavedContainerPlans();
+  return hydrateItemsFromPostgresOrFallback(SAVED_PLANS_SYNC_CONFIG);
 }
 
 /**

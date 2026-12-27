@@ -42,6 +42,7 @@ import {
 import { supabase, isSupabaseConfigured } from './supabaseClient.ts';
 import { getCurrentOperatorName, recordUserActivity } from './authStore.ts';
 import { logAppActivity } from './activityLogger.ts';
+import { safeWriteLocalStorageWithRetention } from './retentionPolicy.ts';
 
 /**
  * Preserves exact decimal weight precision with 0.00 kg drift
@@ -1284,7 +1285,18 @@ export function saveCFSLedgerEntries(entries: CFSLedgerEntry[]): void {
   if (typeof window === 'undefined') return;
   try {
     const cleaned = entries.map((e) => recomputeCFSDerivedFields(e));
-    window.localStorage.setItem(CFS_LEDGER_STORAGE_KEY, JSON.stringify(cleaned));
+    safeWriteLocalStorageWithRetention(CFS_LEDGER_STORAGE_KEY, cleaned, {
+      // Always keep active, pending, in-warehouse, or open-shortfall invoices cached locally;
+      // only trim closed/fully-dispatched records older than 180 days when nearing storage limits.
+      isActive: (e) => {
+        const hasBalance = (e.balancePallets || 0) > 0 || (e.balanceBatteries || 0) > 0;
+        const hasOpenShortfall = (e.shortfallPallets || 0) > 0 || (e.shortfallBatteries || 0) > 0;
+        const hasFloorStock = (e.pallets || []).some((p) => p.status !== 'STUFFED_DISPATCHED');
+        const notDispatched = (e.actualStuffedPallets || 0) === 0;
+        return hasBalance || hasOpenShortfall || hasFloorStock || notDispatched;
+      },
+      getDate: (e) => e.stuffingDate || e.updatedAt || e.invoiceDate || e.createdAt
+    });
     window.dispatchEvent(new CustomEvent('cfs_ledger_updated'));
   } catch (err) {
     console.warn('[CFSLedger] Failed to save to localStorage:', err);
