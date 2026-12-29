@@ -52,6 +52,8 @@ export const DEFAULT_USER_ACCOUNTS: ReadonlyArray<{
   { id: 'deepali', username: 'Deepali', displayName: 'Deepali', role: 'User', email: 'deepali@ekdant.internal' },
   { id: 'sanskruti', username: 'Sanskruti', displayName: 'Sanskruti', role: 'User', email: 'sanskruti@ekdant.internal' },
   { id: 'vinod', username: 'Vinod', displayName: 'Vinod', role: 'User', email: 'vinod@ekdant.internal' },
+  { id: 'sanjay', username: 'Sanjay', displayName: 'Sanjay', role: 'User', email: 'sanjay@atls.co.in' },
+  { id: 'girish', username: 'Girish', displayName: 'Girish', role: 'User', email: 'girish@atls.co.in' },
   { id: 'rushal', username: 'Rushal', displayName: 'Rushal', role: 'IT', email: 'rushal@ekdant.internal', ghost: true }
 ];
 
